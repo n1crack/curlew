@@ -107,7 +107,7 @@ pub fn Canvas.resize(mut c: Canvas, w: i64, h: i64) {
 
 /// Gives the picture's memory back while nothing happens. After `wake` everything has to be drawn again.
 pub fn Canvas.sleep(mut c: Canvas, mac: bool) needs { Mac } {
-    if mac { Mac.forget(mut c.px.slice_mut(0, c.px.len())) }
+    if std.os.target() is .MacOs && mac { Mac.forget(mut c.px.slice_mut(0, c.px.len())) }
     c.px = std.bytes.Bytes.new()
 }
 pub fn Canvas.asleep(c: Canvas) -> bool { c.px.len() == 0 }
