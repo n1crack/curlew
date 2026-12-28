@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs Curlew for the current user:
-#   curl -fsSL https://n1crack.github.io/curlew/install.sh | sh
+#   curl -fsSL https://usecurlew.com/install.sh | sh
 #
 # It downloads the latest release from GitHub, checks its SHA-256 sum, and writes
 #   ~/.local/bin/curlew                                       the program

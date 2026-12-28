@@ -8,7 +8,7 @@
 <p align="center">A small, fast API client: a desktop window, a command line and an MCP server in one file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
 ```sh
-curl -fsSL https://n1crack.github.io/curlew/install.sh | sh
+curl -fsSL https://usecurlew.com/install.sh | sh
 ```
 
 <img src="docs/assets/demo.gif" width="1200" alt="Curlew's window in use: a saved request is opened and sent, a word is found in its answer, and an address with JSON values is typed and sent.">
@@ -61,7 +61,7 @@ These are medians on Linux x86-64 under WSL2, against a server on the same machi
 ## Install
 
 ```sh
-curl -fsSL https://n1crack.github.io/curlew/install.sh | sh
+curl -fsSL https://usecurlew.com/install.sh | sh
 curlew example.com
 ```
 
