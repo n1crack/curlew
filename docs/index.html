@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Curlew: a small, fast API client</title>
-<meta name="description" content="An API client with a desktop window, a command line and an MCP server. One 3.4 MB file, no account.">
+<meta name="description" content="An API client with a desktop window, a command line and an MCP server. One 4 MB file, no account.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Curlew: a small, fast API client">
-<meta property="og:description" content="A desktop window, a command line and an MCP server for AI agents, in one 3.4 MB file. No account.">
+<meta property="og:description" content="A desktop window, a command line and an MCP server for AI agents, in one 4 MB file. No account.">
 <meta property="og:url" content="https://usecurlew.com/">
 <meta property="og:image" content="https://usecurlew.com/assets/social.png">
 <meta property="og:image:width" content="1280">
@@ -18,12 +18,6 @@
 <meta name="theme-color" content="#0f1917" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="https://usecurlew.com/">
 <link rel="icon" type="image/svg+xml" href="assets/icon-small.svg">
-<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-NQZZBMQT"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-</script>
 <style>
 :root{--bg:#fbf8f1;--sunk:#f1e7d3;--line:#e2d8c3;--text:#13201d;--mute:#5c6b66;--link:#8a5504;--bill:#c9820f;--head:#13201d;--bar:#cbbd9e}
 @media (prefers-color-scheme:dark){:root{--bg:#0f1917;--sunk:#17231f;--line:#2c3d38;--text:#ede6d6;--mute:#9ba8a1;--link:#e9a932;--bill:#e9a932;--head:#f1e7d3;--bar:#41564f}}
@@ -118,24 +112,25 @@ footer span{margin-right:auto}
   <div class="hero">
     <h1>API requests, without the weight</h1>
     <div id="install">
-      <p class="lead">Curlew is an API client with a desktop window, a command line and an MCP server for AI agents. All of it is one 3.4 MB file, and you don't need an account.</p>
+      <p class="lead">Curlew is an API client with a desktop window, a command line and an MCP server for AI agents. All of it is one 4 MB file, and you don't need an account.</p>
       <div class="get"><code tabindex="0">curl -fsSL https://usecurlew.com/install.sh | sh</code><button type="button" id="copy" hidden>Copy</button></div>
-      <p class="note">For Linux and WSL2, without sudo. <a href="install.sh">Read the script</a> or <a href="https://github.com/n1crack/curlew/releases/latest">download the file</a>.</p>
+      <p class="note">For Linux, WSL2 and Macs with an Apple chip, without sudo. <a href="install.sh">Read the script</a> or <a href="https://github.com/n1crack/curlew/releases/latest">download the file</a>.</p>
     </div>
   </div>
   <div class="shot">
-    <picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png"><img src="assets/window-light.png" width="1200" height="700" alt="The Curlew window: saved requests and history on the left, a POST request in the middle, and its coloured JSON answer on the right."></picture>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png"><img src="assets/window-light.png" width="1200" height="760" alt="The Curlew window: saved requests on the left, a POST request in the middle, and its coloured JSON answer on the right."></picture>
     <button type="button" id="film" hidden>Watch it work</button>
   </div>
 </div>
 <section id="window"><div class="wrap two">
   <div>
     <h2>A window that opens in a blink</h2>
-    <p><code>curlew window</code> shows its first picture in about 10 ms, then rests at 7 MB of memory and no CPU. There is no browser engine inside. Curlew draws every pixel itself, and only the ones that changed.</p>
+    <p><code>curlew window</code> shows its first picture in about 10 ms, then rests at 11 MB of memory and no CPU on Linux. There is no browser engine inside. Curlew draws every pixel itself, and only the ones that changed.</p>
     <p>The history shows what you sent, what your terminal sent and what your agent sent.</p>
+    <p>Bring your Postman collection or OpenAPI file, and send a whole folder at once.</p>
   </div>
   <dl class="keys">
-    <dt><kbd>Ctrl K</kbd></dt><dd>Find any command</dd>
+    <dt><kbd>Ctrl K</kbd></dt><dd>Find any command (on a Mac, <kbd>Cmd</kbd>)</dd>
     <dt><kbd>Ctrl P</kbd></dt><dd>Open a saved request</dd>
     <dt><kbd>Ctrl E</kbd></dt><dd>Switch environment</dd>
     <dt><kbd>Ctrl F</kbd></dt><dd>Find in the answer</dd>
@@ -200,15 +195,15 @@ Content-Type: application/json</span>
         <tr><th scope="row">Bruno CLI</th><td style="--share:1.0000">1,032 ms</td><td style="--share:1.0000">248 MB</td></tr>
       </tbody>
     </table>
-    <p class="note">Bars are to scale, but never thinner than 2 pixels. Medians on Linux x86-64 under WSL2, with the server on the same machine. Over the internet, the network decides most of the time. <a href="https://github.com/n1crack/curlew/blob/main/docs/BENCHMARKS.md">Method and all results</a></p>
+    <p class="note">Bars are to scale, but never thinner than 2 pixels. Medians of version 0.1.0 on Linux x86-64 under WSL2, with the server on the same machine. Over the internet, the network decides most of the time. <a href="https://github.com/n1crack/curlew/blob/main/docs/BENCHMARKS.md">Method and all results</a></p>
 </div></section>
 <div class="sunk"><section id="limits"><div class="wrap">
   <h2>Before you use it</h2>
   <dl class="limits">
     <div><dt>Keep production keys out of it</dt><dd>The TLS code hasn't had an independent security audit.</dd></div>
     <div><dt>TLS 1.3 only</dt><dd>HTTPS servers that stop at TLS 1.2 don't work yet. Support is planned.</dd></div>
-    <div><dt>Linux only for now</dt><dd>It runs on x86-64 and ARM64, including WSL2. Windows and macOS are planned.</dd></div>
-    <div><dt>The window is new</dt><dd>It needs X11 or XWayland, and scales in whole steps: 100% or 200%.</dd></div>
+    <div><dt>Linux and Mac for now</dt><dd>Linux on x86-64 and ARM64, including WSL2, and macOS 15 or newer on Apple chips. Windows is planned.</dd></div>
+    <div><dt>The window is new</dt><dd>On Linux it needs X11 or XWayland, and scales in whole steps: 100% or 200%.</dd></div>
   </dl>
   <p><a href="https://github.com/n1crack/curlew/blob/main/docs/ROADMAP.md">See the roadmap</a>, or <a href="https://github.com/n1crack/curlew/issues">tell us what is missing</a>.</p>
 </div></section></div>

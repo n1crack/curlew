@@ -18,7 +18,7 @@
 </p>
 
 ```sh
-curl -fsSL https://usecurlew.com/install.sh | sh    # Linux and WSL2
+curl -fsSL https://usecurlew.com/install.sh | sh    # Linux, WSL2 and macOS
 ```
 
 <img src="docs/assets/demo.gif" width="1200" alt="Curlew's window in use: a saved request is opened and sent, a word is found in its answer, and an address with JSON values is typed and sent.">
@@ -27,7 +27,7 @@ curl -fsSL https://usecurlew.com/install.sh | sh    # Linux and WSL2
 
 ## Why Curlew
 
-- **Light.** One 3.4 MB file that runs on any Linux. No browser engine, runtime or background service.
+- **Light.** One 4 MB file that runs on any Linux. No browser engine, runtime or background service.
 - **Quick.** It starts in less than a millisecond and was faster than curl in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API without ever being told your keys.
@@ -64,7 +64,7 @@ Nine command-line API clients, one machine, the same requests. Lower is better e
 - **1 MB of JSON is formatted and coloured in 56 ms**, level with curlie; HTTPie takes 922 ms.
 - **The MCP server sits at 3 MB** and answers a tool call, request included, in 0.5 ms.
 
-These are medians on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
+These are medians of version 0.1.0 on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
 
 [All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2026-12-28/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
 
@@ -75,11 +75,15 @@ curl -fsSL https://usecurlew.com/install.sh | sh
 curlew example.com
 ```
 
-This puts one file in `~/.local/bin` and, on a desktop, adds Curlew to your applications. It checks the download's SHA-256 sum and never uses `sudo`. You can [read the script](docs/install.sh) first, or take the file from the [releases](https://github.com/n1crack/curlew/releases) yourself.
+This puts one file in `~/.local/bin` and, on a desktop, adds Curlew to your applications. On a Mac it's `Curlew.app` in `~/Applications`, with the command linked to it. It checks the download's SHA-256 sum and never uses `sudo`. You can [read the script](docs/install.sh) first, or take the file from the [releases](https://github.com/n1crack/curlew/releases) yourself.
 
-It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, because the program needs no system libraries. HTTPS uses your system's list of trusted certificates (`ca-certificates`). Windows and macOS are planned; see the [roadmap](docs/ROADMAP.md).
+It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, because the program needs no system libraries. HTTPS uses your system's list of trusted certificates (`ca-certificates`). 
 
-To remove it: `rm ~/.local/bin/curlew ~/.local/share/applications/curlew.desktop`. Your requests stay in `~/.config/curlew`.
+On a **Mac** it needs an Apple chip and macOS 15 or newer. The window is a real Mac window, with a menu bar and `Cmd` in place of `Ctrl`.
+
+Windows is planned; see the [roadmap](docs/ROADMAP.md).
+
+To remove it: `rm ~/.local/bin/curlew ~/.local/share/applications/curlew.desktop`. On a Mac: `rm -r ~/.local/bin/curlew ~/Applications/Curlew.app`. Your requests stay in `~/.config/curlew`.
 
 <details>
 <summary>Build it yourself</summary>
@@ -92,7 +96,7 @@ cd curlew
 blood build curlew.main -o ./curlew
 ```
 
-`tools/release.sh` builds the static programs of a release.
+`tools/release.sh` builds the static programs of a release, and `tools/mac.sh` the Mac app.
 
 </details>
 
@@ -130,17 +134,23 @@ curlew window                 # an empty request
 curlew window users/add       # a saved one
 ```
 
-It shows its first picture in about 10 ms, uses 7 MB of memory and no CPU while it waits. There is no browser engine in it, and it doesn't need the graphics card.
+It shows its first picture in about 10 ms, uses 11 MB of memory and no CPU while it waits. On a Mac with a sharp screen it takes about 100 MB. There is no browser engine in it, and it doesn't need the graphics card.
 
-Type an address and press Enter. After the address you can add the same items as on the command line: Tab adds one, Enter adds it and sends.
+Type an address and press Enter. After the address you can add the same items as on the command line: Tab adds one, Enter adds it and sends. The panel on the right shows the request as it will be sent, then the answer. Redirects are followed, and each step is listed.
+
+Requests open in tabs. `Ctrl S` saves at once under a name made from the address; double-click a name to change it, and drag requests and folders into the order you like. "Send all" sends a whole folder at once and shows a square for each answer.
 
 | Key | What it does |
 |---|---|
 | `Ctrl K` | every command |
-| `Ctrl P`, `Ctrl S`, `Ctrl N` | open, save, new |
+| `Ctrl P`, `Ctrl S`, `Ctrl N`, `Ctrl W` | open, save, new, close |
 | `Ctrl E`, `Alt M` | environment, method |
-| `Ctrl Shift E` | edit the values of the environment |
+| `Ctrl Shift E` | variables and environments |
 | `F2` | rename the request |
+| `Ctrl H` | history |
+| `Ctrl O`, `Ctrl Shift O` | import a Postman or OpenAPI file, export |
+| `Ctrl B`, `Alt R` | show or hide the list, the answer |
+| `Alt S` | send all requests of the folder |
 | `Ctrl Shift A` | save the answer to a file |
 | `Ctrl V` | paste a cURL command into the address to read it |
 | `Ctrl Shift C` | copy the request as cURL |
@@ -149,13 +159,16 @@ Type an address and press Enter. After the address you can add the same items as
 | `Ctrl +`, `Ctrl -` | 200%, 100% (Linux) |
 | `F6`, `Esc` | next part, cancel or back to the address |
 
-The history on the left also lists what your terminal and your agent sent, the moment they send it. When you change a request file in your editor, the window reads it again.
+On a Mac, `Ctrl` is `Cmd` and `Alt` is `Option`.
+
+The history also lists what your terminal and your agent sent, the moment they send it. When you change a request file in your editor, the window reads it again.
 
 ## Save requests
 
 ```sh
 curlew POST '{{host}}/users' name=Ada --save users/add
 curlew run users/add --env dev
+curlew run users/                 # the whole folder at once
 curlew list
 ```
 
@@ -181,6 +194,16 @@ token = abc123
 A variable without a value stops the request; it is never sent empty.
 
 Curlew uses the nearest `.curlew` folder, starting in the current one and going up, so run `mkdir .curlew` once in your project. Without one, it uses `~/.config/curlew`. Add `.curlew/env/*.secret.env` to your `.gitignore`.
+
+## From Postman and OpenAPI
+
+```sh
+curlew import shop.postman_collection.json
+curlew import openapi.json
+curlew export users > users.postman_collection.json
+```
+
+The requests go into a folder of their own and their variables into an environment. Curlew names what it had to leave out, such as file uploads. OpenAPI files have to be JSON; YAML isn't read yet.
 
 ## From and to cURL
 
@@ -224,11 +247,11 @@ What this protects, and what it doesn't:
 - Answers shown in a terminal or read with `--include` or `--follow` are held in memory, up to 64 MB. Piped ones are streamed.
 - No file uploads, live streams, WebSockets, GraphQL helpers or proxies yet.
 - No way to accept a self-signed certificate yet.
-- The window needs X11 or XWayland, and scales in whole steps: 100% or 200%. It draws Latin, Greek and Cyrillic letters only.
+- On Linux the window needs X11 or XWayland, and scales in whole steps: 100% or 200%. Everywhere it draws Latin, Greek and Cyrillic letters only.
 
 ## Feedback
 
-Something broken, or missing before you could use Curlew for a day? [Open an issue](https://github.com/n1crack/curlew/issues). `curlew --version` and the name of your Linux help.
+Something broken, or missing before you could use Curlew for a day? [Open an issue](https://github.com/n1crack/curlew/issues). `curlew --version` and the name of your system help.
 
 ## Development
 
@@ -252,6 +275,7 @@ python3 bench/run.py ./curlew --quick
 | `src/mcp.blood` | MCP server |
 | `src/paint.blood` | Colours, sizes, safe terminal text |
 | `src/window/` | The window: X11, drawing, text editing, and what keys and clicks do |
+| `src/mac/` | The Mac's own window, menus and file dialogs |
 | `tests/e2e.py` | The real program against a local server |
 | `tests/screen.py` | A pretend display, so the window is tested without a real one |
 | `tools/` | All checks, the release build, the font baker, the pictures for the docs |
