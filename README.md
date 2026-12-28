@@ -257,10 +257,6 @@ python3 bench/run.py ./curlew --quick
 | `tools/` | All checks, the release build, the font baker, the pictures for the docs |
 | `bench/` | Benchmarks, their raw results and charts, and an installer for the other tools |
 
-## The name
-
-A curlew is a wading bird with a long, curved bill. It flies a long way and comes back, like a request, and its name starts with `curl`.
-
 ## License
 
 [MIT](LICENSE). The window contains letters drawn from [Inter](tools/fonts/Inter-OFL.txt) and [JetBrains Mono](tools/fonts/JetBrainsMono-OFL.txt), both under the SIL Open Font License 1.1.
