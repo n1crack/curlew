@@ -135,7 +135,7 @@ priv fn show(a: curlew.send.Answer, l: Line) needs { std.sys.Stdio } fails { std
         if tty { out.push_str("${curlew.paint.status_color(a.status)}${curlew.paint.BOLD}") }
         out.push_str("HTTP ${a.status}")
         if tty { out.push_str("${curlew.paint.RESET}${curlew.paint.DIM}") }
-        out.push_str("  ${curlew.paint.time(a.ms)}  ${curlew.paint.size(a.body.len())}\n")
+        out.push_str("  ${curlew.paint.time(a.ms)}  ${curlew.paint.size(a.size)}\n")
         for h in a.headers {
             out.push_bytes(curlew.paint.safe(std.bytes.of_str("${h.0}: ${h.1}")))
             out.push_str("\n")
@@ -145,12 +145,11 @@ priv fn show(a: curlew.send.Answer, l: Line) needs { std.sys.Stdio } fails { std
     }
     if !tty {
         // Piped: the bytes exactly as the server sent them
-        out.push_bytes(a.body)
-        let _ = std.sys.Stdio.write_out_or_broken_pipe(out)?
+        if out.is_empty() || std.sys.Stdio.write_out_or_broken_pipe(out)? { let _ = std.sys.Stdio.write_out_or_broken_pipe(a.body)? }
         return
     }
     if curlew.paint.is_binary(a.body) {
-        out.push_str("(binary, ${curlew.paint.size(a.body.len())}; send the output to a file to keep it)\n")
+        out.push_str("(binary, ${curlew.paint.size(a.size)}; send the output to a file to keep it)\n")
     } else {
         let pretty = std.bytes.Bytes.new()
         let nice = a.is_json()
@@ -239,9 +238,11 @@ fn act(l: Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Stdi
         std.sys.Stdio.write_out("${curlew.curl.write(ready)}\n")?
         return 0
     }
-    let a = curlew.send.send(ready, options)?
-    show(a, l)?
-    store.record(curlew.store.Entry { at: std.time.format_rfc3339(std.sys.Clock.wall()), method: r.method.clone(), url: curlew.store.bare(r.url), status: a.status, ms: a.ms, bytes: a.body.len() })
+    // Redirects and the status line need the whole answer first; a plain pipe doesn't
+    let streams = !l.follow && !l.include && !std.sys.Stdio.is_tty(1)
+    let a = if streams { curlew.send.stream(ready, options)? } else { curlew.send.send(ready, options)? }
+    if !streams { show(a, l)? }
+    store.record(curlew.store.Entry { at: std.time.format_rfc3339(std.sys.Clock.wall()), method: r.method.clone(), url: curlew.store.bare(r.url), status: a.status, ms: a.ms, bytes: a.size })
     if l.fail_status && a.status >= 500 { return 5 }
     if l.fail_status && a.status >= 400 { return 4 }
     0
@@ -250,8 +251,9 @@ fn act(l: Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Stdi
 pub fn main() -> u8 {
     provide {
         std.sys.Host,
+        std.tasks.PoolTasks,
         http.DnsLookup,
-        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 262_144 }),
         http.Client.Decompress(67_108_864),
     } {
         try { act(read_line(std.os.args())?)? } catch {

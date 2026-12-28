@@ -62,7 +62,7 @@ priv fn told(a: curlew.send.Answer, most: u64) -> str {
 }
 
 priv fn note(s: Setup, r: curlew.request.Request, a: curlew.send.Answer) needs { std.sys.Fs, std.sys.Clock } {
-    s.store.record(curlew.store.Entry { at: std.time.format_rfc3339(std.sys.Clock.wall()), method: r.method.clone(), url: curlew.store.bare(r.url), status: a.status, ms: a.ms, bytes: a.body.len() })
+    s.store.record(curlew.store.Entry { at: std.time.format_rfc3339(std.sys.Clock.wall()), method: r.method.clone(), url: curlew.store.bare(r.url), status: a.status, ms: a.ms, bytes: a.size })
 }
 
 /// Runs one tool and gives its text.

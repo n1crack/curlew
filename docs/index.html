@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Curlew: a small, fast API client</title>
-<meta name="description" content="An API client for your terminal and your AI agents. One 2.4 MB file, no account.">
+<meta name="description" content="An API client for your terminal and your AI agents. One 2.7 MB file, no account.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="assets/icon-small.svg">
 <style>
@@ -38,7 +38,7 @@ table{width:100%;border-collapse:collapse;margin-top:2rem;font-variant-numeric:t
 th,td{text-align:left;padding:.8rem 1rem .8rem 0;border-bottom:1px solid var(--line)}
 thead th,td{white-space:nowrap}
 tbody th{font-weight:400}
-td:nth-child(2){font-weight:700}
+.own th,.own td{font-weight:700}
 .note{color:var(--mute);font-size:.95rem}
 .sunk{background:var(--sunk)}
 ul{padding-left:1.1rem;margin-top:1rem;max-width:36rem}li{margin-top:.4rem}
@@ -52,7 +52,7 @@ footer{padding-block:2.5rem;color:var(--mute);border-top:1px solid var(--line)}
   <header class="hero">
     <svg class="bird" viewBox="0 60 512 370" aria-hidden="true"><path class="h" fill-rule="evenodd" d="M253.5 156 L207.1 225.8 A54 54 0 1 0 196.5 282.8 L253.5 336 A132 132 0 1 1 253.5 156Z M182.9 153.9 a13 13 0 1 0 -26 0 a13 13 0 1 0 26 0Z"/><path class="b" d="M184.4 116.9 C370.3 156.4 441.4 250.1 475 386 A12 12 0 0 1 451.7 391.8 C426.9 286.3 341.6 211.4 253.5 156 A132 132 0 0 0 184.4 116.9Z"/></svg>
     <h1>API requests, without the weight</h1>
-    <p>Curlew is an API client for your terminal and your AI agents. It's one 2.4 MB file, and you don't need an account.</p>
+    <p>Curlew is an API client for your terminal and your AI agents. It's one 2.7 MB file, and you don't need an account.</p>
     <a class="go" href="https://github.com/n1crack/curlew#install">Build it from source</a>
   </header>
 <pre class="term" tabindex="0" aria-label="Example: sending a request"><span class="p">$</span> curlew :3000/users name=Ada age:=36
@@ -68,13 +68,19 @@ Content-Type: application/json</span>
   <section>
     <h2>It costs almost nothing to run</h2>
     <table>
-      <thead><tr><th scope="col">One local GET</th><th scope="col">Curlew</th><th scope="col">curl 8.18</th></tr></thead>
+      <thead><tr><th scope="col">One local GET</th><th scope="col">Time</th><th scope="col">Peak memory</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Whole command</th><td>1.9 ms</td><td>6.4 ms</td></tr>
-        <tr><th scope="row">Peak memory</th><td>3.4 MB</td><td>12.5 MB</td></tr>
+        <tr class=own><th scope="row">Curlew</th><td>3.5 ms</td><td>4.0 MB</td></tr>
+        <tr><th scope="row">wget</th><td>5.7 ms</td><td>6.0 MB</td></tr>
+        <tr><th scope="row">curl</th><td>8.9 ms</td><td>12.5 MB</td></tr>
+        <tr><th scope="row">xh</th><td>11.3 ms</td><td>6.7 MB</td></tr>
+        <tr><th scope="row">Restish</th><td>44.4 ms</td><td>27.9 MB</td></tr>
+        <tr><th scope="row">HTTPie</th><td>302 ms</td><td>43.2 MB</td></tr>
+        <tr><th scope="row">Newman (Postman)</th><td>778 ms</td><td>150 MB</td></tr>
+        <tr><th scope="row">Bruno CLI</th><td>1,460 ms</td><td>248 MB</td></tr>
       </tbody>
     </table>
-    <p class="note">Medians on Linux x86-64 under WSL2. curl does far more and loads more libraries to do it.</p>
+    <p class="note">Medians on Linux x86-64 under WSL2, with the server on the same machine. <a href="https://github.com/n1crack/curlew/blob/main/docs/BENCHMARKS.md">Method and all results</a></p>
   </section>
 </div>
 <div class="sunk"><section class="wrap two">

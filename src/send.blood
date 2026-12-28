@@ -13,6 +13,7 @@ pub struct Answer {
     url: str
     headers: Vec<(str, str)> = []
     body: Vec<u8> = []
+    size: u64 = 0
     ms: u64 = 0
 }
 
@@ -35,25 +36,53 @@ priv fn method(name: str) -> http.Method {
     }
 }
 
+priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fails { http.InvalidHeader } {
+    let q = http.ClientRequest.new(method(r.method), r.url)
+        .with_timeout(http.ClientTimeout { connect_ms: std.num.min(o.timeout_ms, 10_000), headers_ms: o.timeout_ms, total_ms: o.timeout_ms, idle_ms: o.timeout_ms })
+        .with_max_response_bytes(o.max_bytes)
+    if !r.body.is_empty() { q = q.with_bytes_body(std.bytes.of_str(r.body)) }
+    if r.header("user-agent").is_none() { q = q.with_header("User-Agent", "curlew/0.1")? }
+    if r.header("accept").is_none() { q = q.with_header("Accept", "*/*")? }
+    for h in r.headers { q = q.with_added_header(h.0, h.1)? }
+    q
+}
+
+const BAD_HEADER: str = "A header has a character that isn't allowed"
+
 /// `r` must already have its variables filled in.
 pub fn send(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
     let started = std.sys.Clock.now()
     let resp = try {
-        let q = http.ClientRequest.new(method(r.method), r.url)
-            .with_timeout(http.ClientTimeout { connect_ms: std.num.min(o.timeout_ms, 10_000), headers_ms: o.timeout_ms, total_ms: o.timeout_ms, idle_ms: o.timeout_ms })
-            .with_max_response_bytes(o.max_bytes)
-        if !r.body.is_empty() { q = q.with_bytes_body(std.bytes.of_str(r.body)) }
-        if r.header("user-agent").is_none() { q = q.with_header("User-Agent", "curlew/0.1")? }
-        if r.header("accept").is_none() { q = q.with_header("Accept", "*/*")? }
-        for h in r.headers { q = q.with_added_header(h.0, h.1)? }
+        let q = prepared(r, o)?
         if o.follow { http.execute_with_redirects(q, http.RedirectConfig {})? } else { http.Client.execute(q)? }
     } catch {
-        http.InvalidHeader.EmptyName | http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => fail curlew.request.Problem { text: "A header has a character that isn't allowed" },
+        http.InvalidHeader.EmptyName | http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => fail curlew.request.Problem { text: BAD_HEADER },
         e => fail curlew.request.Problem { text: e.describe() },
     }
     let a = Answer { status: resp.status.to_u64(), url: if resp.url.is_empty() { r.url.clone() } else { resp.url.clone() }, ms: (std.sys.Clock.now() - started) / 1_000_000 }
     for h in resp.headers.entries() { a.headers.push((h.name.clone(), std.text.from_utf8_lossy(h.value))) }
-    a.body = resp.bytes().to_vec()
+    a.size = resp.body.len()
+    a.body = std.mem.take(mut resp.body)
+    a
+}
+
+/// Sends the request and hands the body to stdout piece by piece, so its size doesn't matter.
+/// The answer that comes back has no body, only its size.
+pub fn stream(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    let q = prepared(r, o) catch { _ => fail curlew.request.Problem { text: BAD_HEADER } }
+    let opened = http.Client.open(q) catch { e => fail curlew.request.Problem { text: e.describe() } }
+    let (status, headers, handle) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move handle)
+    let a = Answer { status: status.to_u64(), url: r.url.clone() }
+    for h in headers.entries() { a.headers.push((h.name.clone(), std.text.from_utf8_lossy(h.value))) }
+    while true {
+        let part = http.Client.read_body(mut handle, 262_144) catch { e => fail curlew.request.Problem { text: e.describe() } }
+        a.size += part.data.len()
+        if !part.data.is_empty() && !std.sys.Stdio.write_out_or_broken_pipe(part.data)? { break }
+        if part.done { break }
+    }
+    a.ms = (std.sys.Clock.now() - started) / 1_000_000
     a
 }
 
@@ -72,5 +101,16 @@ test "the answer carries status, headers and body" {
 test "a bad header is a problem, not a crash" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
         assert (try send(curlew.request.Request { url: "https://x.dev", headers: [("X-A", "a\nb")] }, Options {})).is_err()
+    }
+}
+
+test "a streamed body reaches stdout whole" {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_chunk_size(3)
+        http.ClientStubCtrl.on_get("/f", 200, "0123456789")
+        let a = stream(curlew.request.Request { url: "https://x.dev/f" }, Options {})?
+        assert std.sys.Stdio.Capture.stdout_text()? == "0123456789"
+        assert a.size == 10
+        assert a.body.is_empty()
     }
 }

@@ -15,22 +15,46 @@ curlew api.example.com/users name=Ada age:=36
 
 ## Why Curlew
 
-- **Light.** One 2.4 MB file that needs only the C library. No browser engine, runtime or background service.
-- **Quick.** It starts in under a millisecond, so it feels like part of the shell.
+- **Light.** One 2.7 MB file that needs only the C library. No browser engine, runtime or background service.
+- **Quick.** It starts in about a millisecond and was faster than curl in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API without ever being told your keys.
 - **No account.** Nothing is synced, and Curlew sends no usage data.
 
-### Measured
+## Benchmarks
 
-One GET to a server on the same machine, Linux x86-64 under WSL2:
+Nine command-line API clients, one machine, the same requests. Lower is better everywhere.
 
-| | Curlew 0.1.0 | curl 8.18 |
-|---|---|---|
-| Whole command, median of 60 | 1.9 ms | 6.4 ms |
-| Peak memory, median of 5 | 3.4 MB | 12.5 MB |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-time-dark.svg">
+  <img src="docs/assets/bench-time-light.svg" alt="Bar chart: time for one GET request. The numbers are in the table below." width="760">
+</picture>
 
-curl does far more than Curlew and loads more libraries to do it. The table shows what one request costs you, not which tool is better.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-memory-dark.svg">
+  <img src="docs/assets/bench-memory-light.svg" alt="Bar chart: peak memory for one GET request. The numbers are in the table below." width="760">
+</picture>
+
+| | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
+|---|---:|---:|---:|---:|---:|---:|
+| **Curlew** | **3.5 ms** | **1.9 ms** | **17.7 ms** | **49.8 ms** | **4.0 MB** | **4.5 MB** |
+| wget | 5.7 ms | 3.2 ms | 20.0 ms | n/a | 6.0 MB | 6.0 MB |
+| curl | 8.9 ms | 5.8 ms | 22.1 ms | n/a | 12.5 MB | 12.7 MB |
+| xh | 11.3 ms | 6.9 ms | 67.7 ms | 563 ms | 6.7 MB | 57.2 MB |
+| curlie | 12.4 ms | 7.7 ms | 23.3 ms | 59.3 ms | 12.5 MB | 12.6 MB |
+| Restish | 44.4 ms | 27.5 ms | 703 ms | 4,327 ms | 27.9 MB | 608 MB |
+| HTTPie | 302 ms | 234 ms | 285 ms | 768 ms | 43.2 MB | 43.7 MB |
+| Newman (Postman) | 778 ms | 655 ms | n/a | n/a | 150 MB | n/a |
+| Bruno CLI | 1,460 ms | 1,129 ms | n/a | n/a | 248 MB | n/a |
+
+- **A small GET takes 3.5 ms**, start to finish: 2.6 times faster than curl, 87 times faster than HTTPie and 224 times faster than Newman.
+- **A 50 MB download needs 4.5 MB of memory**, because Curlew passes the data on as it arrives.
+- **1 MB of JSON is formatted and coloured in 49.8 ms**; HTTPie takes 768 ms.
+- **The MCP server sits at 3.9 MB** and answers a tool call, request included, in 0.5 ms.
+
+These are medians on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
+
+[All results, versions and method](docs/BENCHMARKS.md). Run it yourself: `python3 bench/run.py ./curlew`
 
 ## Install
 
@@ -143,7 +167,8 @@ What this protects, and what it doesn't:
 
 - HTTPS needs a server with TLS 1.3. Servers that stop at TLS 1.2 fail with a handshake error.
 - HTTP/1.1 over IPv4 only, with a new connection for each request.
-- No file uploads, streaming, WebSockets, GraphQL helpers or proxies yet.
+- Answers shown in a terminal or read with `--include` or `--follow` are held in memory, up to 64 MB. Piped ones are streamed.
+- No file uploads, live streams, WebSockets, GraphQL helpers or proxies yet.
 - No desktop window yet. It's next on the [roadmap](docs/ROADMAP.md).
 
 ## Development
@@ -151,6 +176,7 @@ What this protects, and what it doesn't:
 ```sh
 blood test
 blood lint
+python3 bench/run.py ./curlew --quick
 ```
 
 | File | Contents |
