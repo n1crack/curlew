@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Compare Curlew with other command-line HTTP clients on this machine.
 
-    python3 bench/run.py ./curlew [--tool curl=/usr/bin/curl] [--tool http=...] [--quick]
+    python3 bench/run.py ./curlew [--tool curl=/usr/bin/curl] [--tool http=...] [--quick] [--out FOLDER]
+
+`--out` writes every single run to runs.csv, the medians to medians.json, and the machine and versions to machine.json.
+`--benchexec` measures again with BenchExec, which reads CPU time and memory from the kernel's control groups.
 
 Known tools: curl, wget, xh, curlie, hurl, http (HTTPie), restish, newman (Postman), bru (Bruno).
 Tools on PATH are found by themselves.
 Everything talks to a small server inside this script, so the network plays no part.
 Runs of the tools are interleaved, and every number is a median. Needs Linux and /usr/bin/time.
 """
-import argparse, http.server, json, os, pty, resource, shutil, statistics, subprocess, sys, tempfile, threading, time
+import argparse, csv, datetime, http.server, json, logging, os, platform, pty, resource, shutil, statistics, subprocess, sys, tempfile, threading, time
 
 SMALL = json.dumps({"id": 7, "name": "Ada", "admin": True}).encode()
 ROWS = json.dumps([{"id": i, "name": f"user {i}", "email": f"user{i}@example.com", "score": i * 1.5, "active": i % 2 == 0, "tags": ["a", "b"]} for i in range(9500)]).encode()
@@ -102,6 +105,43 @@ def cpu():
     return (r.ru_utime + r.ru_stime) * 1000
 
 
+def machine(paths, env):
+    """What someone needs to compare their numbers with these."""
+    def first(*cmd):
+        done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+        return (done.stdout or done.stderr).strip().split("\n")[0]
+    with open("/proc/cpuinfo") as f: cpus = [line.split(":", 1)[1].strip() for line in f if line.startswith("model name")]
+    with open("/proc/meminfo") as f: memory = int(f.readline().split()[1]) // 1024
+    return {"date": datetime.date.today().isoformat(), "cpu": cpus[0] if cpus else platform.machine(), "threads": os.cpu_count(), "memory_mb": memory, "kernel": platform.release(), "python": platform.python_version(),
+            "versions": {n: first(p, *TOOLS[n]["start"]) for n, p in paths.items()}}
+
+
+def second_opinion(paths, home, url, env, runs, rows):
+    """The same requests, measured by BenchExec. `true` does nothing, so it shows what measuring itself costs."""
+    try: from benchexec.runexecutor import RunExecutor
+    except ImportError: sys.exit("BenchExec isn't installed for this Python: pip install benchexec")
+    logging.disable(logging.WARNING)
+    judge, out = RunExecutor(use_namespaces=False), {}
+    for case in ("get", "post", "big"):
+        cmds = {"true": ["/bin/true"]} | {n: [p, *(x.replace("{u}", url).replace("{h}", home) for x in TOOLS[n][case])] for n, p in paths.items() if case in TOOLS[n]}
+        seen = {n: [] for n in cmds}
+        for i in range(runs + 1):
+            for n, c in cmds.items():
+                if len(seen[n]) >= 7 and sum(s[1] for s in seen[n]) > SLOW_MS: continue
+                got = judge.execute_run(c, os.devnull, environments={"keepEnv": {}, "newEnv": env}, workingDir=home)
+                if "exitcode" not in got or got["exitcode"].raw != 0: sys.exit(f"{n} failed on {case} under BenchExec: {got}")
+                if "memory" not in got or "cputime" not in got: sys.exit("BenchExec can't use control groups here. Start this with: systemd-run --user --scope -p Delegate=yes python3 bench/run.py ...")
+                if i:
+                    seen[n].append((float(got["cputime"]) * 1000, float(got["walltime"]) * 1000, float(got["memory"]) / 1048576))
+                    rows.append(["benchexec", case, n, len(seen[n]), *(round(v, 3) for v in (seen[n][-1][1], seen[n][-1][0], seen[n][-1][2]))])
+        print(f"\n{TITLES[case]}, by BenchExec", flush=True)
+        for n, all in seen.items():
+            work, wall, mb = (statistics.median(column) for column in zip(*all))
+            out.setdefault(case, {})[n] = {"cpu_ms": work, "wall_ms": wall, "mb": mb, "runs": len(all)}
+            print(f"  {n:8} {work:8.1f} ms CPU   {mb:7.1f} MB   {len(all):3} runs   ({wall:.1f} ms with BenchExec's own work)", flush=True)
+    return out
+
+
 def mcp(path, env, url, calls):
     """Idle memory of the MCP server, and the median round trip of one send_request call."""
     p = subprocess.Popen([path, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
@@ -123,9 +163,9 @@ def mcp(path, env, url, calls):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("curlew"); ap.add_argument("--tool", action="append", default=[]); ap.add_argument("--quick", action="store_true"); ap.add_argument("--json"); ap.add_argument("--only", choices=[*TITLES, "mcp"], action="append")
+    ap.add_argument("curlew"); ap.add_argument("--tool", action="append", default=[]); ap.add_argument("--quick", action="store_true"); ap.add_argument("--out"); ap.add_argument("--benchexec", action="store_true"); ap.add_argument("--only", choices=[*TITLES, "mcp"], action="append")
     a = ap.parse_args()
-    if a.json: a.json = os.path.abspath(a.json)
+    if a.out: a.out = os.path.abspath(a.out)
     paths = {"curlew": os.path.abspath(a.curlew)}
     given = dict(t.split("=", 1) for t in a.tool)
     for name in list(TOOLS)[1:]:
@@ -139,7 +179,7 @@ def main():
         if os.path.realpath(p).startswith("/mnt/"): print(f"Note: {n} is on a Windows disk, which makes it start slowly. Copy it to a Linux one first.")
     write_collections(home, url)
     os.chdir(home)  # Bruno only runs inside its collection
-    out = {}
+    out, rows = {}, []
     for case, title in TITLES.items():
         if a.only and case not in a.only: continue
         runs = {"start": 60, "get": 60, "post": 60, "big": 9, "pretty": 15}[case]
@@ -158,16 +198,27 @@ def main():
                 if i:  # the first round only warms the disk cache
                     took[n].append(t * 1000)
                     work[n].append(cpu() - before)
+                    rows.append(["run.py", case, n, len(took[n]), round(took[n][-1], 3), round(work[n][-1], 3), ""])
         print(f"\n{title}", flush=True)
         for n, c in cmds.items():
-            mb = statistics.median(peak(c, env, case == "pretty") for _ in range(3 if statistics.median(took[n]) > 200 else 5))
+            peaks = [peak(c, env, case == "pretty") for _ in range(3 if statistics.median(took[n]) > 200 else 5)]
+            rows += [["time", case, n, i + 1, "", "", round(mb, 3)] for i, mb in enumerate(peaks)]
+            mb = statistics.median(peaks)
             r = out.setdefault(case, {})[n] = {"ms": statistics.median(took[n]), "mb": mb, "cpu_ms": statistics.median(work[n]), "runs": len(took[n])}
             print(f"  {n:8} {r['ms']:8.1f} ms   {r['mb']:7.1f} MB   {r['cpu_ms']:7.1f} ms CPU   {len(took[n]):3} runs", flush=True)
     if not a.only or "mcp" in a.only:
         rss, ms = mcp(paths["curlew"], env, url, 20 if a.quick else 200)
         out["mcp"] = {"idle_mb": rss, "call_ms": ms}
         print(f"\nMCP server: {rss:.1f} MB after the calls, {ms:.2f} ms per request")
-    if a.json: json.dump(out, open(a.json, "w"), indent=1)
+    if a.benchexec: out["benchexec"] = second_opinion(paths, home, url, env, 5 if a.quick else 20, rows)
+    if a.out:
+        os.makedirs(a.out, exist_ok=True)
+        with open(a.out + "/runs.csv", "w", newline="") as f:
+            table = csv.writer(f, lineterminator="\n")
+            table.writerow(["measured_by", "test", "tool", "run", "time_ms", "cpu_ms", "peak_memory_mb"])
+            table.writerows(rows)
+        for name, what in (("medians", out), ("machine", machine(paths, env))):
+            with open(f"{a.out}/{name}.json", "w") as f: json.dump(what, f, indent=1); f.write("\n")
     shutil.rmtree(home)
 
 

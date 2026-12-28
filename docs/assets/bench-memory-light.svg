@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 392" role="img" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
-<title>Peak memory for one GET request: Curlew 4.5 MB, wget 6.1 MB, xh 6.7 MB, curl 12.5 MB, curlie 12.5 MB, Restish 27.8 MB, HTTPie 43.3 MB, Newman (Postman) 150 MB, Bruno CLI 248 MB</title>
+<title>Peak memory for one GET request: Curlew 4.6 MB, wget 6.1 MB, xh 6.7 MB, curl 12.5 MB, curlie 12.5 MB, Restish 28.3 MB, HTTPie 40.3 MB, Newman (Postman) 149 MB, Bruno CLI 248 MB</title>
 <rect width="760" height="392" rx="12" fill="#FBF8F1"/>
 <text x="24" y="38" font-size="18" font-weight="650" fill="#13201D">Peak memory for one GET request</text>
 <text x="736" y="38" font-size="13" text-anchor="end" fill="#5C6B66">MB, lower is better</text>
 <path d="M160 64V376" stroke="#E2D8C3"/>
 <text x="148" y="85" font-size="14" text-anchor="end" font-weight="700" fill="#13201D">Curlew</text>
-<path d="M160 70h4.7a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-4.7z" fill="#C9820F"/>
-<text x="178.7" y="85" font-size="14" font-weight="700" fill="#13201D">4.5</text>
+<path d="M160 70h4.9a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-4.9z" fill="#C9820F"/>
+<text x="178.9" y="85" font-size="14" font-weight="700" fill="#13201D">4.6</text>
 <text x="148" y="119" font-size="14" text-anchor="end" font-weight="400" fill="#13201D">wget</text>
-<path d="M160 104h7.8a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-7.8z" fill="#A9B1AB"/>
-<text x="181.8" y="119" font-size="14" font-weight="400" fill="#13201D">6.1</text>
+<path d="M160 104h7.7a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-7.7z" fill="#A9B1AB"/>
+<text x="181.7" y="119" font-size="14" font-weight="400" fill="#13201D">6.1</text>
 <text x="148" y="153" font-size="14" text-anchor="end" font-weight="400" fill="#13201D">xh</text>
-<path d="M160 138h9.0a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-9.0z" fill="#A9B1AB"/>
-<text x="183.0" y="153" font-size="14" font-weight="400" fill="#13201D">6.7</text>
+<path d="M160 138h8.9a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-8.9z" fill="#A9B1AB"/>
+<text x="182.9" y="153" font-size="14" font-weight="400" fill="#13201D">6.7</text>
 <text x="148" y="187" font-size="14" text-anchor="end" font-weight="400" fill="#13201D">curl</text>
 <path d="M160 172h20.2a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-20.2z" fill="#A9B1AB"/>
 <text x="194.2" y="187" font-size="14" font-weight="400" fill="#13201D">12.5</text>
@@ -20,14 +20,14 @@
 <path d="M160 206h20.2a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-20.2z" fill="#A9B1AB"/>
 <text x="194.2" y="221" font-size="14" font-weight="400" fill="#13201D">12.5</text>
 <text x="148" y="255" font-size="14" text-anchor="end" font-weight="400" fill="#13201D">Restish</text>
-<path d="M160 240h49.8a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-49.8z" fill="#A9B1AB"/>
-<text x="223.8" y="255" font-size="14" font-weight="400" fill="#13201D">27.8</text>
+<path d="M160 240h50.7a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-50.7z" fill="#A9B1AB"/>
+<text x="224.7" y="255" font-size="14" font-weight="400" fill="#13201D">28.3</text>
 <text x="148" y="289" font-size="14" text-anchor="end" font-weight="400" fill="#13201D">HTTPie</text>
-<path d="M160 274h79.8a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-79.8z" fill="#A9B1AB"/>
-<text x="253.8" y="289" font-size="14" font-weight="400" fill="#13201D">43.3</text>
+<path d="M160 274h74.0a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-74.0z" fill="#A9B1AB"/>
+<text x="248.0" y="289" font-size="14" font-weight="400" fill="#13201D">40.3</text>
 <text x="148" y="323" font-size="14" text-anchor="end" font-weight="400" fill="#13201D">Newman (Postman)</text>
-<path d="M160 308h285.9a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-285.9z" fill="#A9B1AB"/>
-<text x="459.9" y="323" font-size="14" font-weight="400" fill="#13201D">150</text>
+<path d="M160 308h284.5a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-284.5z" fill="#A9B1AB"/>
+<text x="458.5" y="323" font-size="14" font-weight="400" fill="#13201D">149</text>
 <text x="148" y="357" font-size="14" text-anchor="end" font-weight="400" fill="#13201D">Bruno CLI</text>
 <path d="M160 342h476.0a4.0 4.0 0 0 1 4.0 4.0v12.0a4.0 4.0 0 0 1 -4.0 4.0h-476.0z" fill="#A9B1AB"/>
 <text x="650.0" y="357" font-size="14" font-weight="400" fill="#13201D">248</text>

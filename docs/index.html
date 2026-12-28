@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Curlew: a small, fast API client</title>
-<meta name="description" content="An API client with a desktop window, a command line and an MCP server. One 3.2 MB file, no account.">
+<meta name="description" content="An API client with a desktop window, a command line and an MCP server. One 3.3 MB file, no account.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="assets/icon-small.svg">
 <style>
@@ -56,7 +56,7 @@ footer{padding-block:2.5rem;color:var(--mute);border-top:1px solid var(--line)}
   <header class="hero">
     <div>
     <h1>API requests, without the weight</h1>
-    <p>Curlew is an API client with a desktop window, a command line and an MCP server for AI agents. All of it is one 3.2 MB file, and you don't need an account.</p>
+    <p>Curlew is an API client with a desktop window, a command line and an MCP server for AI agents. All of it is one 3.3 MB file, and you don't need an account.</p>
     <a class="go" href="https://github.com/n1crack/curlew#install">Build it from source</a>
     </div>
     <a class="shot" href="assets/window-dark.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png"><img src="assets/window-light.png" width="1200" height="700" alt="The Curlew window: saved requests and history on the left, a POST request in the middle, and its coloured JSON answer on the right."></picture></a>
@@ -78,14 +78,14 @@ Content-Type: application/json</span>
     <table>
       <thead><tr><th scope="col">One local GET</th><th scope="col">Time</th><th scope="col">Peak memory</th></tr></thead>
       <tbody>
-        <tr class=own><th scope="row">Curlew</th><td>2.0 ms</td><td>4.5 MB</td></tr>
-        <tr><th scope="row">wget</th><td>3.2 ms</td><td>6.1 MB</td></tr>
-        <tr><th scope="row">curl</th><td>6.0 ms</td><td>12.5 MB</td></tr>
-        <tr><th scope="row">xh</th><td>6.9 ms</td><td>6.7 MB</td></tr>
-        <tr><th scope="row">Restish</th><td>28.5 ms</td><td>27.8 MB</td></tr>
-        <tr><th scope="row">HTTPie</th><td>234 ms</td><td>43.3 MB</td></tr>
-        <tr><th scope="row">Newman (Postman)</th><td>637 ms</td><td>150 MB</td></tr>
-        <tr><th scope="row">Bruno CLI</th><td>1,050 ms</td><td>248 MB</td></tr>
+        <tr class=own><th scope="row">Curlew</th><td>2.2 ms</td><td>4.6 MB</td></tr>
+        <tr><th scope="row">wget</th><td>3.4 ms</td><td>6.1 MB</td></tr>
+        <tr><th scope="row">curl</th><td>6.1 ms</td><td>12.5 MB</td></tr>
+        <tr><th scope="row">xh</th><td>7.3 ms</td><td>6.7 MB</td></tr>
+        <tr><th scope="row">Restish</th><td>28.5 ms</td><td>28.3 MB</td></tr>
+        <tr><th scope="row">HTTPie</th><td>230 ms</td><td>40.3 MB</td></tr>
+        <tr><th scope="row">Newman (Postman)</th><td>671 ms</td><td>149 MB</td></tr>
+        <tr><th scope="row">Bruno CLI</th><td>1,102 ms</td><td>248 MB</td></tr>
       </tbody>
     </table>
     <p class="note">Medians on Linux x86-64 under WSL2, with the server on the same machine. <a href="https://github.com/n1crack/curlew/blob/main/docs/BENCHMARKS.md">Method and all results</a></p>
@@ -124,7 +124,7 @@ Content-Type: application/json</span>
       <li>Linux x86-64 only for now, including WSL2.</li>
       <li>HTTPS works with TLS 1.3 servers. TLS 1.2 is planned.</li>
       <li>The TLS code hasn't had an independent security audit, so keep production keys out of it.</li>
-      <li>The window is new. It needs X11 or XWayland, and has no large-text mode yet.</li>
+      <li>The window is new. It needs X11 or XWayland, and scales in whole steps: 100% or 200%.</li>
     </ul>
     <p><a href="https://github.com/n1crack/curlew/blob/main/docs/ROADMAP.md">See the roadmap</a></p>
   </section>

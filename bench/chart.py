@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Draws docs/assets/bench-*.svg from the results of `bench/run.py --json FILE`.
+"""Draws docs/assets/bench-*.svg from the results of `bench/run.py --out FOLDER`.
 
-    python3 bench/chart.py results.json docs/assets
+    python3 bench/chart.py FOLDER/medians.json docs/assets
 """
 import json, sys
 

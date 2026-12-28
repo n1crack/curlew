@@ -20,7 +20,7 @@ curlew api.example.com/users name=Ada age:=36
 
 ## Why Curlew
 
-- **Light.** One 3.2 MB file that needs only the C library. No browser engine, runtime or background service.
+- **Light.** One 3.3 MB file that needs only the C library. No browser engine, runtime or background service.
 - **Quick.** It starts in about a millisecond and was faster than curl in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API without ever being told your keys.
@@ -42,24 +42,24 @@ Nine command-line API clients, one machine, the same requests. Lower is better e
 
 | | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
 |---|---:|---:|---:|---:|---:|---:|
-| **Curlew** | **2.0 ms** | **2.2 ms** | **13.8 ms** | **50.0 ms** | **4.5 MB** | **5.1 MB** |
-| wget | 3.2 ms | 3.4 ms | 17.3 ms | n/a | 6.1 MB | 6.0 MB |
-| curl | 6.0 ms | 6.0 ms | 17.6 ms | n/a | 12.5 MB | 12.6 MB |
-| xh | 6.9 ms | 7.2 ms | 56.8 ms | 537 ms | 6.7 MB | 57.1 MB |
-| curlie | 7.7 ms | 7.9 ms | 19.7 ms | 57.2 ms | 12.5 MB | 12.7 MB |
-| Restish | 28.5 ms | 28.2 ms | 666 ms | 4,249 ms | 27.8 MB | 558 MB |
-| HTTPie | 234 ms | 232 ms | 248 ms | 747 ms | 43.3 MB | 43.7 MB |
-| Newman (Postman) | 637 ms | 640 ms | n/a | n/a | 150 MB | n/a |
-| Bruno CLI | 1,050 ms | 1,061 ms | n/a | n/a | 248 MB | n/a |
+| **Curlew** | **2.2 ms** | **2.1 ms** | **13.4 ms** | **48.2 ms** | **4.6 MB** | **5.1 MB** |
+| wget | 3.4 ms | 3.2 ms | 16.2 ms | n/a | 6.1 MB | 6.1 MB |
+| curl | 6.1 ms | 5.9 ms | 17.0 ms | n/a | 12.5 MB | 12.7 MB |
+| xh | 7.3 ms | 7.1 ms | 54.8 ms | 546 ms | 6.7 MB | 57.2 MB |
+| curlie | 8.0 ms | 7.8 ms | 19.4 ms | 57.2 ms | 12.5 MB | 12.6 MB |
+| Restish | 28.5 ms | 27.3 ms | 727 ms | 4,314 ms | 28.3 MB | 536 MB |
+| HTTPie | 230 ms | 221 ms | 234 ms | 919 ms | 40.3 MB | 40.3 MB |
+| Newman (Postman) | 671 ms | 634 ms | n/a | n/a | 149 MB | n/a |
+| Bruno CLI | 1,102 ms | 1,070 ms | n/a | n/a | 248 MB | n/a |
 
-- **A small GET takes 2.0 ms**, start to finish: about 3 times faster than curl, 120 times faster than HTTPie and 320 times faster than Newman.
+- **A small GET takes 2.2 ms**, start to finish: about 3 times faster than curl, 100 times faster than HTTPie and 300 times faster than Newman.
 - **A 50 MB download needs 5.1 MB of memory**, because Curlew passes the data on as it arrives.
-- **1 MB of JSON is formatted and coloured in 50 ms**; HTTPie takes 747 ms.
-- **The MCP server sits at 4.6 MB** and answers a tool call, request included, in 0.5 ms.
+- **1 MB of JSON is formatted and coloured in 48 ms**; HTTPie takes 919 ms.
+- **The MCP server sits at 4.4 MB** and answers a tool call, request included, in 0.5 ms.
 
 These are medians on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
 
-[All results, versions and method](docs/BENCHMARKS.md). Run it yourself: `python3 bench/run.py ./curlew`
+[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2026-12-28/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
 
 ## Install
 
@@ -120,10 +120,12 @@ Type an address and press Enter. After the address you can add the same items as
 | `Ctrl E`, `Alt M` | environment, method |
 | `Ctrl V` | paste a cURL command into the address to read it |
 | `Ctrl Shift C` | copy the request as cURL |
+| `Ctrl F`, `F3` | find in the answer, next one |
 | `Ctrl I`, `Ctrl R` | answer headers, answer as received |
+| `Ctrl +`, `Ctrl -` | 200%, 100% |
 | `F6`, `Esc` | next part, cancel or back to the address |
 
-The history on the left also lists what your terminal and your agent sent. The window is new: it needs Linux with X11 or XWayland, and has no large-text mode yet.
+The history on the left also lists what your terminal and your agent sent, the moment they send it. When you change a request file in your editor, the window reads it again. The window is new: it needs Linux with X11 or XWayland, and scales in whole steps, 100% or 200%.
 
 ## Save requests
 
@@ -224,7 +226,7 @@ python3 bench/run.py ./curlew --quick
 | `tests/e2e.py` | The real program against a local server |
 | `tests/screen.py` | A pretend display, so the window is tested without a real one |
 | `tools/` | All checks, the font baker, the screenshots for the docs |
-| `bench/` | Benchmarks and their charts |
+| `bench/` | Benchmarks, their raw results and charts, and an installer for the other tools |
 
 ## The name
 
