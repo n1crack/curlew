@@ -277,10 +277,10 @@ priv fn icon_pixels() -> std.bytes.Bytes {
 }
 
 /// Sends part of the picture. Large parts go in several strips, because one request has a size limit.
-pub fn Display.draw(mut d: Display, c: Canvas, area: Rect) {
+pub fn Display.draw(mut d: Display, fd: std.os.Fd, c: Canvas, area: Rect) needs { std.sys.Net } fails { std.sys.IoError } {
     let r = c.real(area.meet(c.all()))
     if r.is_empty() || !d.ready { return }
-    if d.native { return d.mac_draw(c, r) }
+    if d.native { return d.mac_draw(fd, c, r)? }
     let most = std.num.max((d.most - 24) / (r.w.to_u64() * 4), 1).to_i64()
     let y = r.y
     while y < r.y + r.h {
@@ -291,9 +291,19 @@ pub fn Display.draw(mut d: Display, c: Canvas, area: Rect) {
         d.outbox.push_byte(0)
         d.outbox.push_byte(d.depth)
         d.outbox.push_u16_le(0)
-        for i in 0i64..h { d.outbox.push_bytes(c.row(r.x, y + i, r.w)) }
+        for i in 0i64..h {
+            d.outbox.push_bytes(c.row(r.x, y + i, r.w))
+            d.pass_on(fd)?
+        }
         y += h
     }
+}
+
+/// A picture goes out in parts, so there's never a second one waiting in memory.
+fn Display.pass_on(mut d: Display, fd: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    if d.outbox.len() < 131_072 { return }
+    std.sys.Net.send(fd, d.outbox)?
+    d.outbox.clear()
 }
 
 /// Offers `text` to other programs. False when it's more than one request can carry.

@@ -10,20 +10,20 @@ pub enum Part { None, Line, Sheet, Grid, Body }
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
+pub enum Cmd { Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, Color, Import, Export }
+pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, Color, Import, Export, Tabs }
 
 /// Asked in a small box at the button it belongs to. The others take the whole bar.
-pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .Forget | .Delete | .Color => true, _ => false } }
+pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .Forget | .Delete | .Color | .Tabs => true, _ => false } }
 
 /// Small boxes with nothing but a line to type in.
 pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Sweep(u64), Leave(u64), CopyAnswer }
+pub enum Zone { None, Update, MoreTabs, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Sweep(u64), Leave(u64), CopyAnswer }
 
 /// What a suggestion at the caret puts in the text.
 @derive(Copy, Eq)
@@ -72,6 +72,9 @@ pub enum Effect {
     /// Shows `menu` at the pointer; `picked` says what became of it.
     Menu,
     Run(Cmd),
+    /// Asks for the newest version, or gets it.
+    LookUp,
+    Install,
     Quit,
 }
 
@@ -218,6 +221,14 @@ pub struct App {
     held: str = ""
     /// What the question about deleting is about, by its key.
     doomed: str = ""
+    /// A newer version, when there is one.
+    newer: str = ""
+    updating: bool = false
+    /// Somebody asked for it, so the answer is said even when there's nothing new.
+    curious: bool = false
+    /// Whether to look every day, and the day that was done last.
+    looks: bool = true
+    looked: i64 = 0
     naming: Option<Naming> = Option.None
     /// Folders that are closed in the list, and the rows it has now.
     shut: Vec<str> = []
@@ -234,6 +245,8 @@ pub struct App {
     tab_x: Option<i64> = Option.None
     /// Tabs that make room or close up: where they were, and since when.
     tabs_from: Vec<(i64, i64)> = []
+    /// How far the wheel moved the tabs; otherwise the one on show is in the middle.
+    tabs_off: Option<i64> = Option.None
     tabs_at: u64 = 0
     /// The folder a question is about, and the one a new request goes into.
     folder: str = ""
@@ -1079,6 +1092,7 @@ pub fn App.ask(mut a: App, ask: Ask) {
     a.list = .Some(List { ask, query })
     a.refill()
     if ask == .Auth { a.pick(a.auth_label().1) }
+    if ask == .Tabs { a.pick(a.tab) }
     if (ask == .Env || ask == .Method) && a.list is .Some(l) {
         let now = if ask == .Env { a.env.clone() } else { a.word() }
         a.pick(l.rows.find_index({ row => row.name == (if ask == .Env && now.is_empty() { "none" } else { now }) }) ?? 0)
@@ -1097,7 +1111,7 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
         ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman or OpenAPI file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header off or on", "Ctrl /", Cmd.Turn), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
         ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
         ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Older in the history", "Alt Up", Cmd.Older), ("Newer in the history", "Alt Down", Cmd.Newer), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Show or hide the answer", "Alt R", Cmd.Answer), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
-        ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Quit", "Ctrl Q", Cmd.Quit),
+        ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Check for a new version", "", Cmd.Update), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
 }
 
@@ -1126,6 +1140,10 @@ priv fn App.refill(mut a: App) {
     let q = curlew.request.lower(l.query.text.trim())
     let rows: Vec<Choice> = []
     match l.ask {
+        .Tabs => for i in 0..a.tab_count() {
+            let (method, name, edited) = a.tab_label(i)
+            if hit("$method $name ${a.tab_address(i)}", q) { rows.push(Choice { left: method, name, note: if edited { "not saved" } else { "" }, at: i }) }
+        }
         .Open | .SaveAs => for n in a.names { if hit(n.0, q) { rows.push(Choice { left: n.1.clone(), name: n.0.clone() }) } },
         .Env => {
             for e in a.envs { if hit(e, q) { rows.push(Choice { name: e.clone() }) } }
@@ -1209,6 +1227,80 @@ test "a Mac's window has one size" {
     assert a.size == 1
 }
 
+// ---------------------------------------------------------------- new versions
+
+/// Looks for a new version, or gets the one that was found.
+fn App.update(mut a: App) {
+    if a.updating { return }
+    if a.newer.is_empty() {
+        a.curious = true
+        a.effects.push(.LookUp)
+        return a.say("Looking for a new version…")
+    }
+    a.updating = true
+    a.effects.push(.Install)
+    a.say("Getting Curlew ${a.newer}…")
+}
+
+/// Once a day, when something wakes the window anyway.
+pub fn App.daily(mut a: App) {
+    let today = a.wall / (24 * 60 * MINUTE.to_i64())
+    if !a.looks || a.looked == today { return }
+    a.looked = today
+    a.effects.push(.LookUp)
+    a.effects.push(.Settings)
+}
+
+pub fn App.looked_up(mut a: App, version: str, problem: str) {
+    a.newer = version.clone()
+    a.touch(a.layout().footer)
+    if a.curious { a.say(if !problem.is_empty() { problem.clone() } else if version.is_empty() { "Curlew ${curlew.VERSION} is the newest" } else { "Curlew $version is out" }) }
+    a.curious = false
+}
+
+pub fn App.installed(mut a: App, problem: str) {
+    a.updating = false
+    if !problem.is_empty() { return a.say(problem) }
+    a.say("Curlew ${a.newer} is installed. It runs from the next start")
+    a.newer = ""
+}
+
+/// The button for a new version, beside the one for all commands.
+pub fn App.news_rect(a: App) -> Rect {
+    if a.newer.is_empty() || a.updating { return Rect {} }
+    let c = a.layout().commands
+    rect(c.x - 130, c.y + 1, 122, 24)
+}
+
+test "a new version is offered, not forced" {
+    let a = App { w: 1200, h: 760, wall: 5 * 24 * 60 * MINUTE.to_i64() }
+    a.daily()
+    assert a.effects.len() == 2 && a.effects[0] is .LookUp
+    a.daily()
+    assert a.effects.len() == 2
+    // Nothing is said about it unless somebody asked
+    a.looked_up("", "no network")
+    assert a.notice.is_empty() && a.news_rect().is_empty()
+    a.run(.Update)
+    a.looked_up("", "")
+    assert a.notice.ends_with("is the newest")
+    a.looked_up("9.0.0", "")
+    let b = a.news_rect()
+    a.effects.clear()
+    a.pressed(b.x + 5, b.y + 5, 1, Mods {})
+    assert a.updating && a.effects[0] is .Install && a.news_rect().is_empty()
+    a.installed("no room")
+    assert a.notice == "no room" && !a.news_rect().is_empty()
+    a.run(.Update)
+    a.installed("")
+    assert a.newer.is_empty() && a.notice.contains("9.0.0")
+    a.looks = false
+    a.wall += 24 * 60 * MINUTE.to_i64()
+    a.effects.clear()
+    a.daily()
+    assert a.effects.is_empty()
+}
+
 pub fn who(by: str) -> str { match by { "mcp" => "agent", "window" => "you", _ => "terminal" } }
 
 /// Rows a list shows at once; fewer in a low window.
@@ -1275,6 +1367,7 @@ priv fn App.choose(mut a: App, send: bool) {
     a.list = .None
     a.touch_all()
     match ask {
+        .Tabs => a.turn_to(row.at),
         .Open => {
             a.effects.push(.Load(row.name.clone()))
             a.leaving = send
@@ -1338,14 +1431,15 @@ pub fn App.keep(mut a: App, r: curlew.request.Request, answer: curlew.send.Answe
     let at = a.history[i].at.clone()
     a.past = at.clone()
     a.past_top = 0
-    if answer.body.len() > MOST_KEPT_BYTES { return }
-    let total = answer.body.len()
+    let less = answer.pack()
+    if less.body.len() > MOST_KEPT_BYTES { return }
+    let total = less.body.len()
     for k in a.kept { total += k.answer.body.len() }
     while !a.kept.is_empty() && (a.kept.len() >= MOST_KEPT || total > MOST_KEPT_BYTES) {
         total -= a.kept[0].answer.body.len()
         drop_first(mut a.kept)
     }
-    a.kept.push(Kept { at, request: r.clone(), answer: answer.clone() })
+    a.kept.push(Kept { at, request: r.clone(), answer: less })
 }
 
 /// Goes through the history from the row on show.
@@ -1367,7 +1461,7 @@ fn App.again(mut a: App, i: u64) {
     let k = a.kept.find_index({ k => k.at == e.at })
     if k is .Some(n) {
         let r = a.kept[n].request.clone()
-        let answer = a.kept[n].answer.clone()
+        let answer = a.kept[n].answer.unpack()
         a.show("", r)
         a.answered(move answer)
     } else {
@@ -1497,6 +1591,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         }
         .Next => a.next_match(),
         .Before => a.match_before(),
+        .Update => a.update(),
         .Quit => {
             a.close_env()
             a.leave_all()
@@ -1560,6 +1655,8 @@ priv fn App.take_key(mut a: App, k: Key, m: Mods) {
         }
     }
     if k == .Function(1) { return a.ask(.Commands) }
+    // The Mac's menu has no key for it
+    if k == .Function(99) { return a.run(.Update) }
     if k == .Function(2) { return a.run(.Rename) }
     if k == .Function(3) { return a.run(if m.shift { .Before } else { .Next }) }
     if k == .Function(6) {
@@ -2211,9 +2308,10 @@ pub fn App.list_box(a: App) -> Rect {
         }
         if !is_small(list.ask) { return rect(l.x, l.y, l.w, rows_h) }
         let at = a.layout()
-        let w = std.num.min(match list.ask { .Method => 230, .Type => 380, .Auth => 340, .Copy | .Add | .Forget => 240, .More => 230, .Delete => if list.rows.len() > 1 && list.rows[1].name.len() > 9 { 230 } else { 160 }, _ => 260 }, a.w - 24)
+        let w = std.num.min(match list.ask { .Method => 230, .Tabs => 380, .Type => 380, .Auth => 340, .Copy | .Add | .Forget => 240, .More => 230, .Delete => if list.rows.len() > 1 && list.rows[1].name.len() > 9 { 230 } else { 160 }, _ => 260 }, a.w - 24)
         let (x, y) = if a.vars_open() && list.ask == .NewEnv && a.side_rect(0).w > 0 { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
             .Method => (at.method.x, l.y),
+            .Tabs => (std.num.min(a.tab_more().x, a.w - w - 12), a.tab_more().y + 32),
             .Forget => (a.past_clear().x + a.past_clear().w - w, a.past_clear().y + 30),
             .NewVar => (at.body.x + 12, at.body.y + 8),
             .More => (std.num.max(at.rail.x + at.rail.w - 62, 14), a.side_y() + 30),
@@ -2301,6 +2399,7 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
         }
         return .None
     }
+    if a.news_rect().has(x, y) { return .Update }
     if a.page != .Request { return if !l.card.has(x, y) { if l.footer.has(x, y) && !a.history.is_empty() { .Latest } else { .None } } else if a.vars_open() { a.vars_zone(x, y) } else if a.page == .Settings { a.settings_zone(x, y) } else if a.page == .History { a.past_zone(x, y) } else { .None } }
     for i in 0..TOOLS { if a.tool_rect(i).has(x, y) { return .Tool(i) } }
     let top = l.card
@@ -2377,7 +2476,7 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .Method => l.method,
         .RailButton => l.rail_button,
         .Trouble => l.card,
-        .Tab(_) | .TabClose(_) | .NewTab => a.tab_strip(),
+        .Tab(_) | .TabClose(_) | .NewTab | .MoreTabs => a.tab_strip(),
         .Dock(_) => rect(0, a.side_y(), a.w, a.h - a.side_y()),
         .New | .AddFolder | .Folder(_) | .Saved(_) => l.rail,
         .Forget | .Past(_) => l.card,
@@ -2387,7 +2486,7 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .Half(_) => l.status,
         .GridButton | .Pane(_) => rect(l.card.x, l.card.y, l.card.w, 38),
         .View(_) | .CopyAnswer => rect(l.status.x, l.status.y, l.status.w, 37 + RESULT),
-        .Commands | .Latest => l.footer,
+        .Commands | .Latest | .Update => l.footer,
         .AnswerButton => a.answer_button(),
         .Tool(_) => l.card,
         .RailEdge => rect(l.card.x - 8, l.card.y, 8, l.card.h),
@@ -2416,6 +2515,7 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
         a.dock_top = a.dock_from()
         return a.touch(a.dock())
     }
+    if a.tab_strip().has(x, y) { return a.roll_tabs(by) }
     let rail = a.layout().rail
     if rail.has(x, y) {
         a.names_top = std.num.max(0, a.names_from().to_i64() + by).to_u64()
@@ -2519,6 +2619,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
             }
         }
         .RailButton => a.run(.Rail),
+        .MoreTabs => a.ask(.Tabs),
         .New | .NewTab => a.run(.New),
         .Tab(i) => {
             a.turn_to(i)
@@ -2554,6 +2655,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .View(i) => if i != a.view_now() { a.run(if i == 1 || (i == 0 && a.headers) { .Headers } else { .Raw }) },
         .CopyAnswer => a.run(.CopyAnswer),
         .Commands => a.ask(.Commands),
+        .Update => a.run(.Update),
         .AnswerButton => a.run(.Answer),
         .Latest => a.go_page(.History),
         .Thumb => {

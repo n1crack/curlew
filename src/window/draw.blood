@@ -405,10 +405,11 @@ priv fn App.draw_tabs(a: App, mut c: Canvas, t: Theme) {
         c.outline(r, 6, 1, if here { t.edge } else { t.line })
         let (method, name, edited) = a.tab_label(i)
         let x = c.text(.Small, r.x + 11, r.y + 7, method, t.method(method)) + if method.is_empty() { 2 } else { 7 }
-        let x = c.text(.Text, x, r.y + 5, c.cut(.Text, name, r.x + r.w - (if edited { 42 } else { 28 }) - x), if here { t.text } else { t.muted })
-        if edited { c.round(rect(x + 6, r.y + 12, 6, 6), 3, t.bill) }
+        let room = r.x + r.w - (if edited || over || here { 28 } else { 9 }) - x
+        let _ = c.text(.Text, x, r.y + 5, if name.contains("/") { c.cut_front(.Text, name, room) } else { c.cut(.Text, name, room) }, if here { t.text } else { t.muted })
         let b = rect(r.x + r.w - 25, r.y + 4, 22, 22)
-        if over || here {
+        // The dot is where the cross comes when the pointer does
+        if edited && !over { c.round(rect(b.x + 8, b.y + 8, 6, 6), 3, t.bill) } else if over || here {
             if a.hover == .TabClose(i) { c.round(b, 4, if here { t.select } else { t.line }) }
             cross(mut c, b.x + 7, b.y + 7, t.muted)
         }
@@ -416,6 +417,14 @@ priv fn App.draw_tabs(a: App, mut c: Canvas, t: Theme) {
     c.clip = inside
     if a.naming is .Some(n) && n.what == .Tab { a.draw_name(mut c, t) }
     c.clip = old
+    let more = a.tab_more()
+    if !more.is_empty() {
+        let open = if a.list is .Some(l) { l.ask == .Tabs } else { false }
+        if a.hover == .MoreTabs || open { c.round(more, 4, t.select) }
+        let x = c.text(.Small, more.x + 9, more.y + 6, "${a.tab_count()}", t.muted)
+        c.stroke(x + 6, more.y + 12, x + 10, more.y + 16, t.muted)
+        c.stroke(x + 10, more.y + 16, x + 14, more.y + 12, t.muted)
+    }
     // An empty new request is already there
     if a.is_blank() { return }
     if a.hover == .NewTab { c.round(plus, 4, t.select) }
@@ -898,7 +907,13 @@ priv fn App.draw_footer(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let keys = keycaps_width(c, "Ctrl K")
     let r = rect(l.commands.x + l.commands.w - keys, l.commands.y, keys, 22)
     let _ = keycaps(mut c, t, r.x, r.y + 4, "Ctrl K", if a.hover == .Commands { t.focus } else { t.line })
-    let room = r.x - 28
+    let news = a.news_rect()
+    if !news.is_empty() {
+        if a.hover == .Update { c.round(news, 4, t.select) }
+        let word = c.cut(.Small, "Update to ${a.newer}", news.w - 16)
+        let _ = c.text(.Small, news.x + (news.w - c.width(.Small, word)) / 2, y, word, t.accent_text)
+    }
+    let room = if news.is_empty() { r.x - 28 } else { news.x - 28 }
     if a.hover == .Commands { let _ = c.text(.Small, 14, y, "Every command, request and environment", t.text) } else if a.hover is .Dock(n) {
         let _ = c.text(.Small, 14, y, c.cut(.Small, a.dock_word(n), room), t.text)
     } else if !a.notice.is_empty() {

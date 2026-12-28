@@ -61,6 +61,7 @@ pub fn App.settings(a: App) -> Vec<Setting> {
         Setting { name: "Requests", note: "Edit them in parts, or as the text of their file", choices: ["Parts", "Text"], on: on(a.grid) },
         Setting { name: "Long lines", note: "In an answer that is wider than the window", choices: ["Wrap", "Run on"], on: on(a.wrap) },
         Setting { name: "Redirects", note: "When an answer points to another address", choices: ["Follow", "Stop"], on: on(a.follow) },
+        Setting { name: "New versions", note: "This is ${curlew.VERSION}. Look for a newer one once a day", choices: ["Look", "Don't"], on: on(a.looks) },
         Setting { name: "Size", note: "Of everything in the window", choices: ["Normal", "Large"], on: on(a.size != 2) },
     ]
     // A Mac already knows how sharp its screen is
@@ -73,7 +74,11 @@ pub fn App.choose_setting(mut a: App, i: u64, to: u64) {
     a.setting = i
     a.touch_all()
     if all[i].on == to { return }
-    a.run([Cmd.Theme, Cmd.Grid, Cmd.Wrap, Cmd.Follow, if to == 1 { Cmd.Larger } else { Cmd.Smaller }][i])
+    if i == 4 {
+        a.looks = to == 0
+        return a.effects.push(.Settings)
+    }
+    a.run([Cmd.Theme, Cmd.Grid, Cmd.Wrap, Cmd.Follow, Cmd.Update, if to == 1 { Cmd.Larger } else { Cmd.Smaller }][i])
     // The page shows what changed already
     a.say("")
 }

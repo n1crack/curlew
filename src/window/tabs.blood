@@ -37,12 +37,15 @@ pub fn App.up(a: App) -> i64 { if a.bird { 0 } else { TITLE } }
 /// The height that tabs take below the bar.
 pub fn App.strip_h(a: App) -> i64 { if a.bird { STRIP } else { 0 } }
 priv const MOST_CLOSED: u64 = 16
+/// Tabs don't get narrower than this.
+priv const TAB_LEAST: i64 = 132
+priv const TAB_MORE: i64 = 50
 
 /// Puts what is on show in its tab.
 priv fn App.stash(mut a: App) {
     let t = Tab {
         name: a.name.clone(), saved: a.saved.clone(), method: a.method.clone(), line: a.line.clone(), sheet: a.sheet.clone(), first: a.first.clone(),
-        place: a.place.clone(), wish: a.wish.clone(), part: a.part, state: a.state.clone(), answer: a.answer.clone(), started: a.started, bare: a.bare, past: a.past.clone(),
+        place: a.place.clone(), wish: a.wish.clone(), part: a.part, state: a.state.clone(), answer: a.answer.pack(), started: a.started, bare: a.bare, past: a.past.clone(),
         top: a.top, sent: a.sent.clone(), job: a.job, edited: a.edited(), changed: a.changed(), pane: a.pane, half: a.half,
         page: a.page, from_new: a.from_new,
     }
@@ -53,9 +56,10 @@ priv fn App.stash(mut a: App) {
 /// Shows a tab as it was left.
 priv fn App.unstash(mut a: App, i: u64) {
     let t = Tab { ..a.tabs[i].clone() }
-    // One copy of an answer is enough
+    // One copy of an answer is enough, and only one that is looked at is as large as it is
     a.tabs[i].answer = curlew.send.Answer { status: 0, url: "" }
     a.tab = i
+    a.tabs_off = .None
     if a.page == .Variables { a.vars = Panel {} }
     a.page = t.page
     a.from_new = t.from_new
@@ -69,7 +73,7 @@ priv fn App.unstash(mut a: App, i: u64) {
     a.place = t.place.clone()
     a.wish = t.wish.clone()
     a.state = t.state.clone()
-    a.answer = t.answer.clone()
+    a.answer = t.answer.unpack()
     a.started = t.started
     a.slow = false
     a.bare = t.bare
@@ -132,6 +136,7 @@ pub fn App.make_room(mut a: App) {
     a.stash()
     a.tabs.push(Tab {})
     a.tab = a.tabs.len() - 1
+    a.tabs_off = .None
     a.glide_tabs(from, .None)
     a.state = .Nothing
     a.job = 0
@@ -204,8 +209,10 @@ pub fn App.close_tab(mut a: App, i: u64) {
 
 pub fn App.close_others(mut a: App, one: u64) {
     let keep = one
-    for i in 0..a.tabs.len() {
-        let n = a.tabs.len() - 1 - i
+    // From the last to the first, so the ones to come keep their numbers
+    let all = a.tabs.len()
+    for i in 0..all {
+        let n = all - 1 - i
         // Work that isn't saved stays
         if n != keep && !(if n == a.tab { a.changed() } else { a.tabs[n].changed }) {
             a.close_tab(n)
@@ -254,7 +261,7 @@ pub fn App.tab_waiting(a: App, job: u64) -> Option<u64> {
 /// An answer for a tab that isn't on show.
 pub fn App.answered_behind(mut a: App, i: u64, state: State, answer: curlew.send.Answer, past: str) {
     a.tabs[i].state = state.clone()
-    a.tabs[i].answer = answer.clone()
+    a.tabs[i].answer = answer.pack()
     a.tabs[i].past = past.clone()
     a.tabs[i].bare = false
     a.tabs[i].top = 0
@@ -304,17 +311,43 @@ pub fn App.tab_strip(a: App) -> Rect {
 /// Tabs get narrower before they run on; then the one on show stays in the middle.
 pub fn App.tab_rect(a: App, i: u64) -> Rect {
     let s = a.tab_strip()
+    let (w, _) = a.tab_fit()
+    rect(s.x + i.to_i64() * w - a.tab_off(), s.y, w - 4, s.h)
+}
+
+/// The width of a tab, and the room for all of them. When they run on, a button that lists them takes some of it.
+priv fn App.tab_fit(a: App) -> (i64, i64) {
     let n = a.tab_count().to_i64()
-    let room = std.num.max(s.w - 32, 1)
-    let w = std.num.max(std.num.min(room / n, 190), std.num.min(116, room))
-    let off = std.num.max(std.num.min(a.tab.to_i64() * w + w / 2 - room / 2, n * w - room), 0)
-    rect(s.x + i.to_i64() * w - off, s.y, w - 4, s.h)
+    let room = std.num.max(a.tab_strip().w - 32, 1)
+    if n * TAB_LEAST > room { room = std.num.max(room - TAB_MORE, 1) }
+    (std.num.max(std.num.min(room / n, 190), std.num.min(TAB_LEAST, room)), room)
+}
+
+/// How far the tabs are moved to the left.
+priv fn App.tab_off(a: App) -> i64 {
+    let (w, room) = a.tab_fit()
+    std.num.max(std.num.min(a.tabs_off ?? (a.tab.to_i64() * w + w / 2 - room / 2), a.tab_count().to_i64() * w - room), 0)
+}
+
+pub fn App.roll_tabs(mut a: App, by: i64) {
+    a.tabs_off = .Some(a.tab_off() + by * 30)
+    a.tabs_off = .Some(a.tab_off())
+    a.touch(a.tab_strip())
+}
+
+/// The button with the number of tabs, when they don't all fit.
+pub fn App.tab_more(a: App) -> Rect {
+    let (w, room) = a.tab_fit()
+    if a.tab_count().to_i64() * w <= room { return Rect {} }
+    let plus = a.tab_plus()
+    rect(plus.x + 30, plus.y, TAB_MORE - 4, 28)
 }
 
 pub fn App.tab_plus(a: App) -> Rect {
     let s = a.tab_strip()
     let last = a.tab_rect(a.tab_count() - 1)
-    rect(std.num.min(last.x + last.w + 4, s.x + s.w - 28), s.y + 1, 28, 28)
+    let (_, room) = a.tab_fit()
+    rect(std.num.min(last.x + last.w + 4, s.x + room + 4), s.y + 1, 28, 28)
 }
 
 /// Where a tab is drawn, and after the last one the plus: they glide to their places.
@@ -349,7 +382,8 @@ priv fn App.glide_tabs(mut a: App, was: Vec<(i64, i64)>, gone: Option<u64>) {
 pub fn App.tabs_reach(a: App) -> Rect {
     let s = a.tab_strip()
     let plus = a.tab_plus()
-    rect(s.x, s.y, plus.x + if a.is_blank() { 0 } else { plus.w } - s.x, s.h)
+    let more = a.tab_more()
+    rect(s.x, s.y, if !more.is_empty() { more.x + more.w } else { plus.x + if a.is_blank() { 0 } else { plus.w } } - s.x, s.h)
 }
 
 /// The tab follows the pointer, and trades places with a neighbour once it covers half of it.
@@ -377,6 +411,7 @@ pub fn App.tab_close(a: App, i: u64) -> Rect {
 }
 
 pub fn App.tab_zone(a: App, x: i64, y: i64) -> Zone {
+    if a.tab_more().has(x, y) { return .MoreTabs }
     if a.tab_plus().has(x, y) { return if a.is_blank() { .None } else { .NewTab } }
     if x >= a.tab_plus().x { return .None }
     for i in 0..a.tab_count() {
@@ -392,6 +427,13 @@ pub fn App.tab_address(a: App, i: u64) -> str {
     first[std.num.min((first.find(" ") ?? first.len()) + 1, first.len())..].clone()
 }
 
+/// What tells an address from the others: its path without the host, or the host when there is no path.
+priv fn short_address(address: str) -> str {
+    let rest = address[(if (try address.find("://")) is .Ok(at) { at + 3 } else { 0 })..].clone()
+    let slash = rest.find("/") ?? rest.len()
+    if slash + 1 < rest.len() { rest[slash..].clone() } else { rest[..slash].clone() }
+}
+
 /// Method, name, and whether it has changes that aren't saved.
 pub fn App.tab_label(a: App, i: u64) -> (str, str, bool) {
     let here = i == a.tab || i >= a.tabs.len()
@@ -401,7 +443,7 @@ pub fn App.tab_label(a: App, i: u64) -> (str, str, bool) {
     let method = if here { a.word() } else { a.tabs[i].first[..a.tabs[i].first.find(" ") ?? a.tabs[i].first.len()].clone() }
     let address = a.tab_address(i)
     let wish = if here { a.wish.clone() } else { a.tabs[i].wish.clone() }
-    let text = if !name.is_empty() { name } else if !wish.is_empty() { wish } else if address.is_empty() { "New request" } else { address[(if (try address.find("://")) is .Ok(at) { at + 3 } else { 0 })..].clone() }
+    let text = if !name.is_empty() { name } else if !wish.is_empty() { wish } else if address.is_empty() { "New request" } else { short_address(address) }
     (method, text, if here { a.changed() } else { a.tabs[i].changed })
 }
 
@@ -511,4 +553,24 @@ test "tabs stay reachable when there are many" {
     }
     a.run(.NextTab)
     assert a.tab == 0
+    // The wheel moves them, and the one on show stays
+    let first = a.tab_rect(0).x
+    a.wheel(a.tab_strip().x + 5, a.tab_strip().y + 5, 3)
+    assert a.tab_rect(0).x == first - 90 && a.tab == 0
+    // The number at their end lists all, also by what is typed
+    let b = a.tab_more()
+    assert b.x + b.w <= a.layout().env.x && a.zone(b.x + 9, b.y + 9) == .MoreTabs
+    a.pressed(b.x + 9, b.y + 9, 1, Mods {})
+    assert a.list is .Some(l) && l.rows.len() == 20 && l.at == 0
+    for c in ["r", "1", "7"] { a.key(.Text(c.clone()), Mods {}) }
+    a.key(.Enter, Mods {})
+    assert a.tab == 17 && a.list.is_none()
+    a.close_others(17)
+    assert a.tab_count() == 1 && a.name == "r17"
+    assert a.tab_more().is_empty() && a.zone(b.x + 9, b.y + 9) != .MoreTabs
+}
+
+test "a tab says what is different about its address" {
+    assert short_address("http://127.0.0.1:80/orders/7") == "/orders/7" && short_address("https://x.dev/") == "x.dev"
+    assert short_address("x.dev") == "x.dev" && short_address("{{host}}/a?b=1") == "/a?b=1"
 }

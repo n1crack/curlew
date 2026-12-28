@@ -142,7 +142,7 @@ fn act(l: curlew.cli.Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, s
 }
 
 /// The window needs a display and tasks, which no other command does.
-fn start(l: curlew.cli.Line) -> u8 needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, curlew.window.Inotify, curlew.window.Mac } fails { curlew.request.Problem, std.sys.IoError } {
+fn start(l: curlew.cli.Line) -> u8 needs { std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, curlew.window.Inotify, curlew.window.Mac } fails { curlew.request.Problem, std.sys.IoError } {
     if l.words.is_empty() && curlew.window.from_finder() {
         curlew.window.open(curlew.store.open(), "", "", options_of(l))?
         return 0
@@ -155,6 +155,15 @@ fn start(l: curlew.cli.Line) -> u8 needs { http.Client, http.ClientReactorCtrl, 
         if l.words[1].ends_with("/") || (s.names().find_index({ n => n == folder }).is_none() && s.folders().find_index({ f => f == folder }).is_some()) {
             return if curlew.batch.run(s, folder, vars_of(s, l)?, options_of(l))? { 0 } else { 1 }
         }
+    }
+    if !l.help && !l.version && l.words.len() == 1 && l.words[0] == "update" {
+        let source = curlew.update.source()
+        let newer = curlew.update.look(source)?
+        if newer.is_empty() { std.sys.Stdio.write_out("curlew $VERSION is the newest\n")? } else {
+            curlew.update.install(source)?
+            std.sys.Stdio.write_out("curlew $newer is installed\n")?
+        }
+        return 0
     }
     if l.help || l.version || l.words.is_empty() || l.words[0] != "window" { return act(l)? }
     curlew.window.open(curlew.store.open(), l.env, if l.words.len() > 1 { l.words[1].clone() } else { "" }, options_of(l))?

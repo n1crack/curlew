@@ -4,7 +4,11 @@
 namespace curlew.window
 
 priv struct Job { id: u64, request: curlew.request.Request, options: curlew.send.Options }
-priv struct Done { id: u64, answer: Option<curlew.send.Answer>, problem: str = "" }
+priv struct Done { id: u64, answer: Option<curlew.send.Answer>, problem: str = "", version: str = "" }
+
+/// Jobs that aren't requests: looking for a new version, and getting it.
+priv const LOOK_UP: u64 = 1_000_000_000
+priv const INSTALL: u64 = 1_000_000_001
 
 priv const DISPLAY: std.sys.Token = std.sys.Token { raw: 1 }
 priv const ANSWER: std.sys.Token = std.sys.Token { raw: 2 }
@@ -34,6 +38,8 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a.grid = kept.get("view") != Option.Some("text")
     a.wrap = kept.get("wrap") != Option.Some("no")
     a.follow = options.follow || kept.get("follow") != Option.Some("no")
+    a.looks = kept.get("updates") != Option.Some("no")
+    a.looked = std.text.parse_i64(kept.get("looked") ?? "") ?? 0
     a.only = kept.get("only") ?? ""
     a.colors = colors_from(kept.get("colors") ?? "")
     a.shut = [f.clone() for f in (kept.get("shut") ?? "").split("|") if !f.is_empty()]
@@ -54,9 +60,11 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a
 }
 
-pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac } fails { curlew.request.Problem } {
+pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac } fails { curlew.request.Problem } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let scale = std.sys.Env.var("CURLEW_SCALE") ?? ""
+    let source = curlew.update.source()
+    let automatic = curlew.update.is_automatic()
     // The tests ask for X11 on a Mac too
     if std.os.target() is .MacOs && (std.sys.Env.var("CURLEW_X11") ?? "").is_empty() {
         let end = Mac.start()
@@ -72,7 +80,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
                     // A Mac knows how sharp its screen is
                     if scale.is_empty() { a.size = 0 }
                     let d = Display.native(title_of(a), a.w, a.h, a.size)
-                    converse(move a, move d, s, fd, options)?
+                    converse(move a, move d, s, fd, options, source, automatic)?
                 }
             }
             Mac.run()
@@ -94,11 +102,11 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
     let d = Display.new(title_of(a), a.w, a.h, a.size, cookie(number))
     let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { kind, .. } => fail trouble("display $show: ${kind.message()}") }
     defer std.sys.Net.close_quiet(move fd)
-    converse(move a, move d, s, fd, options)?
+    converse(move a, move d, s, fd, options, source, automatic)?
 }
 
 /// Everything between the display's first word and its last.
-priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, options: curlew.send.Options) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify } fails { curlew.request.Problem } {
+priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac } fails { curlew.request.Problem } {
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<Done> = std.sync.Channel.new(0)
@@ -117,15 +125,15 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
 
     let ended = scope {
         // Requests of different tabs don't wait for each other
-        let w1 = fork { work(jobs, done, waker) }
-        let w2 = fork { work(jobs, done, waker) }
-        let w3 = fork { work(jobs, done, waker) }
-        let w4 = fork { work(jobs, done, waker) }
-        let w5 = fork { work(jobs, done, waker) }
-        let w6 = fork { work(jobs, done, waker) }
-        let w7 = fork { work(jobs, done, waker) }
-        let w8 = fork { work(jobs, done, waker) }
-        let ended = try { run(mut a, mut d, s, fd, files, mut poller, jobs, done, options)? }
+        let w1 = fork { work(jobs, done, waker, source) }
+        let w2 = fork { work(jobs, done, waker, source) }
+        let w3 = fork { work(jobs, done, waker, source) }
+        let w4 = fork { work(jobs, done, waker, source) }
+        let w5 = fork { work(jobs, done, waker, source) }
+        let w6 = fork { work(jobs, done, waker, source) }
+        let w7 = fork { work(jobs, done, waker, source) }
+        let w8 = fork { work(jobs, done, waker, source) }
+        let ended = try { run(mut a, mut d, s, fd, files, mut poller, jobs, done, options, automatic)? }
         std.sync.Channel.close(jobs)
         http.ClientReactorCtrl.cancel_all()
         std.tasks.Task.join_ok(move w1)
@@ -142,11 +150,16 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
 }
 
 /// Sends requests away from the window, so the window never waits.
-priv fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker) needs { http.Client, std.sys.Clock } {
+priv fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker, source: curlew.update.Source) needs { http.Client, std.sys.Clock, std.sys.Process } {
     while true {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let id = job.id
-        let result = try { Done { id, answer: .Some(curlew.send.send(job.request, job.options)?) } } catch {
+        let result = try {
+            if id == LOOK_UP { Done { id, answer: .None, version: curlew.update.look(source)? } } else if id == INSTALL {
+                curlew.update.install(source)?
+                Done { id, answer: .None }
+            } else { Done { id, answer: .Some(curlew.send.send(job.request, job.options)?) } }
+        } catch {
             curlew.request.Problem { text } => Done { id, answer: .None, problem: text.clone() }
         }
         let _ = done.try_send(move result)
@@ -154,7 +167,10 @@ priv fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: s
     }
 }
 
-priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, mut poller: std.sys.Poller, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify } fails { curlew.request.Problem } {
+/// Ten seconds.
+priv const NAP: u64 = 10_000_000_000
+
+priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, mut poller: std.sys.Poller, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac } fails { curlew.request.Problem } {
     let c = Canvas.blank(1, 1, 1)
     let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
@@ -169,10 +185,16 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
         if !d.outbox.is_empty() {
             std.sys.Net.send(fd, d.outbox) catch { e => fail lost(e) }
             d.outbox.clear()
-// It keeps its room for the next picture: giving it back each time costs far more, as malloc holds on to it
         }
         events.clear()
-        let _ = std.sys.Poll.wait(mut poller, mut events, if more { .Some(0) } else { a.wait() }) catch { e => fail lost(e) }
+        // The picture's memory goes after a while in which nothing happens
+        let nap = c.w > 1 && !c.asleep() && a.wait().is_none()
+        let _ = std.sys.Poll.wait(mut poller, mut events, if more { .Some(0) } else if nap { .Some(NAP) } else { a.wait() }) catch { e => fail lost(e) }
+        if nap && !more && events.is_empty() {
+            c.sleep(d.native)
+            if d.native { d.mac_rest() }
+            continue
+        }
         a.wall = std.sys.Clock.wall().ns
         a.tick(std.sys.Clock.now())
         for e in events {
@@ -190,6 +212,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             if !welcome { fail trouble("the display refused the connection") }
             greeted = true
         }
+        if automatic { a.daily() }
         // What a key set off comes before the next key: a request that opens gets what is typed after it
         while a.effects.is_empty() {
             let .Some(e) = d.next() else { break }
@@ -208,12 +231,14 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 .Focus => a.look_again(s, files),
                 .Paste(text) => a.pasted(text),
                 .Close => a.run(.Quit),
-                .Expose { area } => d.draw(c, area),
+                .Expose { area } => if c.asleep() { a.touch_all() } else { d.draw(fd, c, area) catch { e => fail lost(e) } },
                 .Resize { w, h } => if w != c.w || h != c.h || d.scale != c.scale {
                     a.w = w
                     a.h = h - a.up()
                     a.glide = .None
                     a.tabs_from.clear()
+                    // malloc on a Mac would keep the old picture
+                    if !c.asleep() { c.sleep(d.native) }
                     if d.scale != c.scale || c.w == 1 { c = Canvas.new(w, h, d.scale) } else { c.resize(w, h) }
                     c.up = a.up()
                     c.clip = c.all()
@@ -225,6 +250,14 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
         }
         more = !a.effects.is_empty()
         while done.try_recv() is .Ok(r) {
+            if r.id == LOOK_UP {
+                a.looked_up(r.version, r.problem)
+                continue
+            }
+            if r.id == INSTALL {
+                a.installed(r.problem)
+                continue
+            }
             if is_sweep(r.id) {
                 let .Some(n) = a.sweep_place(r.id) else { continue }
                 let last = match move r.answer {
@@ -262,6 +295,8 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             for e in move work {
                 match move e {
                     .Quit => return,
+                    .LookUp => { let _ = jobs.try_send(Job { id: LOOK_UP, request: curlew.request.Request {}, options }) }
+                    .Install => { let _ = jobs.try_send(Job { id: INSTALL, request: curlew.request.Request {}, options }) }
                     .Settings => {
                         if a.size > 0 && a.size != d.scale {
                             d.scale = a.size
@@ -277,7 +312,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.touch_all()
                         }
                         let (open, at) = a.open_names()
-                        let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
+                        let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
                         s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
                     }
                     .Cancel => {
@@ -497,11 +532,15 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             d.set_title(now)
             title = now
         }
-        if d.ready {
+        if d.ready && !a.dirty.is_empty() {
+            if c.asleep() {
+                c.wake()
+                a.touch_all()
+            }
             for r in std.mem.take(mut a.dirty) {
                 c.clip = r.meet(c.all())
                 a.draw(mut c)
-                d.draw(c, c.clip)
+                d.draw(fd, c, c.clip) catch { e => fail lost(e) }
             }
         }
     }

@@ -16,6 +16,7 @@ pub const HELP: str = """
       curlew history                    recent requests
       curlew mcp [--write]              serve AI agents over MCP
       curlew window [NAME]              open the desktop window
+      curlew update                     get the newest version
 
     Items
       Name:value     header             key=text      JSON text, or a form field with -f

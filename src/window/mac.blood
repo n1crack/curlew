@@ -8,6 +8,7 @@ shareable extern service Mac {
     fn start() -> i32 = "curlew_mac_start"
     fn run() = "curlew_mac_run"
     fn from_finder() -> i32 = "curlew_mac_from_finder"
+    fn forget(mut bytes: [u8]) = "curlew_mac_forget"
 }
 
 /// Started from Finder or the Dock, where nobody can type `window`.
@@ -48,13 +49,19 @@ fn Display.mac_greeting(mut d: Display) -> Option<bool> {
     .Some(true)
 }
 
-fn Display.mac_draw(mut d: Display, c: Canvas, r: Rect) {
+fn Display.mac_draw(mut d: Display, fd: std.os.Fd, c: Canvas, r: Rect) needs { std.sys.Net } fails { std.sys.IoError } {
     d.put([1, (24 + r.w * r.h * 4).to_u32()])
     for v in [r.x, r.y, r.w, r.h, c.w * c.scale, c.h * c.scale] { d.outbox.push_u32_le(v.to_u32()) }
-    for i in 0i64..r.h { d.outbox.push_bytes(c.row(r.x, r.y + i, r.w)) }
+    for i in 0i64..r.h {
+        d.outbox.push_bytes(c.row(r.x, r.y + i, r.w))
+        d.pass_on(fd)?
+    }
 }
 
 fn Display.mac_point(mut d: Display, look: Cursor) { d.put([5, 4, match look { .Arrow => 0, .Text => 1, .Hand => 2, .Sides => 3, .Rows => 4 }]) }
+
+/// Nothing happens, so memory that isn't needed can go.
+fn Display.mac_rest(mut d: Display) { d.put([9, 0]) }
 
 /// Where the tabs and the environment are in the title bar. Beside them it moves the window.
 fn Display.mac_tabs(mut d: Display, r: Rect, env: Rect) { d.put([8, 16, (r.x * d.scale).to_u32(), ((r.x + r.w) * d.scale).to_u32(), (env.x * d.scale).to_u32(), ((env.x + env.w) * d.scale).to_u32()]) }

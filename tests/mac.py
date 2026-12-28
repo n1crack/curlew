@@ -31,7 +31,7 @@ class Mac(unittest.TestCase):
         os.makedirs(self.home + "/requests")
         with open(self.home + "/requests/a.req", "w") as f: f.write("GET https://x.dev/a\n")
         os.mkfifo(self.home + "/hand")
-        env = {**os.environ, "CURLEW_HOME": self.home, "HOME": self.home, "CURLEW_HAND": self.home + "/hand", "DYLD_INSERT_LIBRARIES": self.tools + "/hand.dylib"}
+        env = {**os.environ, "CURLEW_UPDATES": "off", "CURLEW_HOME": self.home, "HOME": self.home, "CURLEW_HAND": self.home + "/hand", "DYLD_INSERT_LIBRARIES": self.tools + "/hand.dylib"}
         env.pop("CURLEW_X11", None)
         self.program = subprocess.Popen([PROGRAM, "window", "a"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.hand = open(self.home + "/hand", "w")

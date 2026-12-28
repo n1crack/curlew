@@ -7,7 +7,7 @@
 # and on Linux
 #   ~/.local/bin/curlew                                       the program
 #   ~/.local/share/applications/curlew.desktop and its icon   only on a desktop
-# It never uses sudo. CURLEW_BIN changes the first folder, CURLEW_VERSION (like v0.1.0) picks a release.
+# It never uses sudo. CURLEW_BIN changes the first folder, CURLEW_APPS the Mac's, CURLEW_VERSION (like v0.1.0) picks a release.
 set -eu
 
 main() {
@@ -44,6 +44,7 @@ main() {
     if [ -z "$cpu" ]; then
         apps=${CURLEW_APPS:-$HOME/Applications}
         ditto -x -k "$folder/$file" "$folder"
+        codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "GVLFQN5XDY"' "$folder/Curlew.app" || die "the app isn't signed by its maker."
         mkdir -p "$apps"
         # The old one goes only once the new one is there
         rm -rf "$apps/.Curlew.old"

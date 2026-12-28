@@ -1,0 +1,69 @@
+/// New versions: asks GitHub which one is the newest, and runs the installer to get it.
+namespace curlew.update
+
+/// Where new versions come from. CURLEW_UPDATES names another place, for tests and for mirrors.
+pub struct Source { latest: str, script: str, from: str = "" }
+
+pub fn source() -> Source needs { std.sys.Env } {
+    let own = std.sys.Env.var("CURLEW_UPDATES") ?? ""
+    if own.starts_with("http") { return Source { latest: "$own/latest", script: "$own/install.sh", from: own } }
+    Source { latest: "https://github.com/n1crack/curlew/releases/latest", script: "https://usecurlew.com/install.sh" }
+}
+
+/// Curlew looks by itself, unless CURLEW_UPDATES is `off`.
+pub fn is_automatic() -> bool needs { std.sys.Env } { (std.sys.Env.var("CURLEW_UPDATES") ?? "") != "off" }
+
+/// `1.12.0` or `v1.12.0` as numbers, or nothing when it's something else.
+priv fn numbers(text: str) -> Vec<i64> {
+    let bare = if text.starts_with("v") { text[1..].clone() } else { text.clone() }
+    let out: Vec<i64> = []
+    for part in bare.split(".") { out.push(std.text.parse_i64(part) ?? return []) }
+    if out.len() == 3 { out } else { [] }
+}
+
+priv fn is_newer(one: str, than: str) -> bool {
+    let (a, b) = (numbers(one), numbers(than))
+    if a.is_empty() || b.is_empty() { return false }
+    for i in 0..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+/// The newest version when it's newer than this one, otherwise empty. GitHub only sees an ordinary request.
+pub fn look(s: Source) -> str needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
+    // The page of the newest release is a redirect to its tag
+    let a = curlew.send.send(curlew.request.Request { url: s.latest.clone() }, curlew.send.Options { timeout_ms: 10_000 })?
+    let to = a.header("location")
+    let tag = to[(if (try to.rfind("/")) is .Ok(at) { at + 1 } else { 0 })..].clone()
+    if numbers(tag).is_empty() { fail curlew.request.problem("Can't find out which version is the newest") }
+    if is_newer(tag, curlew.VERSION) { if tag.starts_with("v") { tag[1..].clone() } else { tag } } else { "" }
+}
+
+/// Puts the new version where this one is. The installer does the work, and checks what it downloaded.
+priv const PLACE: str = """
+    me=$$(readlink "/proc/$$PPID/exe" 2>/dev/null || ps -o comm= -p "$$PPID")
+    me=$$(realpath "$$me")
+    case "$$me" in
+        */Curlew.app/Contents/MacOS/curlew) export CURLEW_APPS="$${me%/Curlew.app/*}" ;;
+        */curlew) export CURLEW_BIN="$${me%/*}" ;;
+        *) echo "$$me isn't named curlew, so it stays as it is" >&2; exit 1 ;;
+    esac
+    [ -z "$$2" ] || export CURLEW_FROM="$$2"
+    exec sh -c "$$1"
+    """
+
+pub fn install(s: Source) needs { http.Client, std.sys.Clock, std.sys.Process } fails { curlew.request.Problem } {
+    let a = curlew.send.send(curlew.request.Request { url: s.script.clone() }, curlew.send.Options { follow: true })?
+    let script = std.text.from_utf8_lossy(a.body)
+    if a.status != 200 || !script.starts_with("#!/bin/sh") { fail curlew.request.problem("Can't get the installer from ${s.script}") }
+    let run = std.sys.Command { args: ["-c", PLACE, "curlew", script, s.from.clone()], timeout_ns: 300_000_000_000, ..std.sys.command("/bin/sh") }
+    let out = std.sys.Process.run_status(run) catch { std.sys.IoError { kind, .. } => fail curlew.request.problem("Can't run the installer: ${kind.message()}") }
+    if !(out.status is .Code { code: 0 }) {
+        let said = out.stderr.trim().clone()
+        fail curlew.request.problem(if said.is_empty() { "The installer stopped" } else { said[(if (try said.rfind("\n")) is .Ok(at) { at + 1 } else { 0 })..].clone() })
+    }
+}
+
+test "only a higher version is newer" {
+    assert is_newer("v0.10.0", "0.9.3") && is_newer("1.0.0", "0.9.9") && is_newer("0.2.1", "0.2.0")
+    assert !is_newer("0.2.0", "0.2.0") && !is_newer("0.1.9", "0.2.0") && !is_newer("latest", "0.2.0") && !is_newer("1.0", "0.2.0")
+}

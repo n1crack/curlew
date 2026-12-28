@@ -31,7 +31,7 @@ curl -fsSL https://usecurlew.com/install.sh | sh    # Linux, WSL2 and macOS
 - **Quick.** It starts in less than a millisecond and was faster than curl in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API without ever being told your keys.
-- **No account.** Nothing is synced, and Curlew sends no usage data.
+- **No account.** Nothing is synced, and Curlew sends no usage data. The window [looks for a new version](#updates) once a day, which you can turn off.
 
 ## Benchmarks
 
@@ -80,6 +80,12 @@ This puts one file in `~/.local/bin` and, on a desktop, adds Curlew to your appl
 It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, because the program needs no system libraries. HTTPS uses your system's list of trusted certificates (`ca-certificates`). 
 
 On a **Mac** it needs an Apple chip and macOS 15 or newer. The window is a real Mac window, with a menu bar and `Cmd` in place of `Ctrl`.
+
+### Updates
+
+`curlew update` gets the newest version. The window asks GitHub once a day which version is the newest, with an ordinary request that says nothing about you, and shows a button when there is one. Nothing is installed until you click it. Turn it off in Settings under "New versions", or with `CURLEW_UPDATES=off`. On a Mac the menu also has "Check for Updates…".
+
+An update runs the same install script, and replaces the program where it is. It needs `curl` or `wget`.
 
 Windows is planned; see the [roadmap](docs/ROADMAP.md).
 
@@ -134,7 +140,7 @@ curlew window                 # an empty request
 curlew window users/add       # a saved one
 ```
 
-It shows its first picture in about 10 ms, uses 11 MB of memory and no CPU while it waits. On a Mac with a sharp screen it takes about 100 MB. There is no browser engine in it, and it doesn't need the graphics card.
+It shows its first picture in about 10 ms, uses 11 MB of memory and no CPU while it waits. On a Mac with a sharp screen it takes about 45 MB, and 32 MB after ten seconds without work. There is no browser engine in it, and it doesn't need the graphics card.
 
 Type an address and press Enter. After the address you can add the same items as on the command line: Tab adds one, Enter adds it and sends. The panel on the right shows the request as it will be sent, then the answer. Redirects are followed, and each step is listed.
 

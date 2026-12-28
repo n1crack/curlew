@@ -21,6 +21,6 @@ Curlew grows in short sprints. Each one ends with something you can use, and has
 - [ ] **4. Windows.** The same app and command line on Windows 10 and 11.
 - [ ] **5. Move in.** Done: Postman collections in and out, OpenAPI in JSON. Next: OpenAPI in YAML, and HAR files.
 - [ ] **6. Checks.** Expected status and values in a saved request, and `curlew test` for CI.
-- [x] **7. macOS.** A real Mac window, on Apple chips with macOS 15 or newer. Next: less memory on sharp screens.
+- [x] **7. macOS.** A real Mac window, on Apple chips with macOS 15 or newer.
 
 The order can change with what people need.

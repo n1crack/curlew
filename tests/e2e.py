@@ -5,7 +5,7 @@
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
-import pathlib, gzip, http.server, json, os, pty, random, signal, subprocess, sys, tempfile, threading, time, unittest
+import pathlib, gzip, http.server, json, os, pty, random, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 
 from screen import Screen
 
@@ -533,6 +533,49 @@ class Window(Base):
         self.wait_for(lambda: s.frames > frames, "a new picture")
         s.settle()
         self.assertNotEqual(before, bytes(s.pixels))
+
+    def updates(self):
+        """A place with a newer version, whose installer only writes down where it would put it."""
+        mark = self.home + "/mark"
+        class Place(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self):
+                self.send_response(302 if self.path == "/latest" else 200)
+                if self.path == "/latest": self.send_header("Location", "/releases/tag/v99.0.0")
+                self.end_headers()
+                if self.path == "/install.sh": self.wfile.write(f'#!/bin/sh\necho "${{CURLEW_BIN:-$CURLEW_APPS}} $CURLEW_FROM" > "{mark}"\n'.encode())
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Place)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        # Only a program with this name is replaced
+        os.makedirs(self.home + "/bin")
+        shutil.copy(PROGRAM, self.home + "/bin/curlew")
+        return f"http://127.0.0.1:{server.server_port}", self.home + "/bin/curlew", pathlib.Path(mark)
+
+    def test_update_puts_the_new_one_where_this_one_is(self):
+        place, program, mark = self.updates()
+        env = {**self.env, "CURLEW_UPDATES": place}
+        done = subprocess.run([program, "update"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stdout, "curlew 99.0.0 is installed\n", done.stderr)
+        self.assertEqual(mark.read_text().strip(), f"{os.path.realpath(self.home)}/bin {place}")
+        other = shutil.copy(program, self.home + "/bin/mine")
+        done = subprocess.run([other, "update"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("isn't named curlew", done.stderr)
+
+    def test_window_finds_and_gets_a_new_version(self):
+        place, program, mark = self.updates()
+        s = Screen(program, env={"CURLEW_HOME": self.home, "HOME": self.home, "CURLEW_UPDATES": place})
+        self.addCleanup(s.close)
+        s.settle()
+        self.wait_for(lambda: "looked = " in pathlib.Path(self.home, "window").read_text(), "the daily look")
+        time.sleep(0.3)
+        s.settle()
+        if os.environ.get("CURLEW_PICTURE"): s.png(os.environ["CURLEW_PICTURE"])
+        self.assertFalse(mark.exists())
+        s.click(1048, 745)
+        self.wait_for(mark.exists, "the installer")
 
     def test_window_fits_dense_screens_and_remembers(self):
         s = self.window(settings="Xft.dpi:\t192\n")

@@ -10,12 +10,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc/malloc.h>
+#include <mach/vm_statistics.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 enum { HELLO, SIZE, KEY, PRESS, RELEASE, MOVE, LEAVE, FOCUS, PASTED, CLOSE, WHEEL, PICKED, FILE_AT };  // To Curlew
-enum { OPEN, DRAW, TITLE, COPY, PASTE, CURSOR, MENU, ASK_FILE, TABS };                                       // From Curlew
+enum { OPEN, DRAW, TITLE, COPY, PASTE, CURSOR, MENU, ASK_FILE, TABS, REST };                                 // From Curlew
 enum { SHIFT = 1, CTRL = 2, ALT = 4 };
 enum { TEXT, ENTER, TAB, ESCAPE, BACK, DELETE, LEFT, RIGHT, UP, DOWN, HOME, END, PAGE_UP, PAGE_DOWN, FUNCTION = 100 };
 
@@ -36,6 +37,17 @@ static void put(const void *data, size_t n) {
     }
 }
 
+static BOOL get(void *to, size_t n) {
+    for (char *p = to; n > 0;) {
+        ssize_t got = read(wire, p, n);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return NO;
+        p += got;
+        n -= (size_t)got;
+    }
+    return YES;
+}
+
 static void tell(uint32_t kind, const int32_t *numbers, uint32_t count, NSString *text) {
     NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
     uint32_t head[2] = {kind, count * 4 + (uint32_t)bytes.length};
@@ -53,9 +65,13 @@ static void key(int code, int mods, NSString *text) { tell(KEY, (int32_t[]){mods
 @end
 
 @implementation CurlewView {
-    // The screen shows one while we write the other. `missed` is what the hidden one hasn't got yet
+    // The screen shows one while the reader writes the other. `missed` is what the hidden one hasn't got yet, `fresh` says
+    // that it waits to be shown. While nothing happens there's only one. Each picture is big, so there are no other copies
     IOSurface *shown, *hidden;
     NSRect missed;
+    BOOL fresh, writing;
+    uint32_t colour;
+    NSUInteger drawn;
     double wheel;
     NSString *marked;
     NSCursor *cursor;
@@ -116,53 +132,77 @@ static IOSurface *surface(int w, int h) {
     return s;
 }
 
-/// Copies rows of `w` pixels to x, y of a surface, where the fourth byte says they aren't see-through.
-static void copy(IOSurface *to, const char *from, size_t stride, int x, int y, int w, int h) {
-    char *base = (char *)to.baseAddress + (size_t)y * to.bytesPerRow + (size_t)x * 4;
-    for (int i = 0; i < h; i++) {
-        uint32_t *row = (uint32_t *)(base + (size_t)i * to.bytesPerRow);
-        const char *pixels = from + (size_t)i * stride;
-        for (int j = 0; j < w; j++) {
-            uint32_t p;
-            memcpy(&p, pixels + j * 4, 4);
-            row[j] = p | 0xff000000;
+/// A part of the picture, straight from the wire: x, y, w, h, then the size of the whole, then rows of blue, green, red and
+/// an unused byte. This is the reader's thread; `turn` shows it. When it wasn't shown yet, the next part goes on top.
+- (BOOL)take:(uint32_t)length {
+    int32_t n[6];
+    if (length < sizeof n || !get(n, sizeof n)) return NO;
+    int x = n[0], y = n[1], w = n[2], h = n[3];
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || n[4] > 16384 || n[5] > 16384 || x + w > n[4] || y + h > n[5] || length != sizeof n + (size_t)w * h * 4) return NO;
+    IOSurface *to, *from;
+    NSRect old = NSZeroRect, part = NSMakeRect(x, y, w, h);
+    @synchronized (self) {
+        from = shown;
+        BOOL fits = hidden && hidden.width == n[4] && hidden.height == n[5];
+        if (!fits) hidden = surface(n[4], n[5]);
+        if (!hidden) return NO;
+        if (fits && fresh) missed = NSUnionRect(missed, part);
+        else {
+            // A new one has nothing of the picture yet
+            if (from.width == n[4] && from.height == n[5]) old = fits ? missed : NSMakeRect(0, 0, n[4], n[5]);
+            missed = part;
         }
+        fresh = NO;
+        writing = YES;
+        to = hidden;
     }
+    [to lockWithOptions:0 seed:nil];
+    if (!NSIsEmptyRect(old) && !NSContainsRect(part, old)) {
+        [from lockWithOptions:kIOSurfaceLockReadOnly seed:nil];
+        for (size_t i = old.origin.y; i < NSMaxY(old); i++)
+            memcpy((char *)to.baseAddress + i * to.bytesPerRow + (size_t)old.origin.x * 4, (const char *)from.baseAddress + i * from.bytesPerRow + (size_t)old.origin.x * 4, (size_t)old.size.width * 4);
+        [from unlockWithOptions:kIOSurfaceLockReadOnly seed:nil];
+    }
+    BOOL whole = YES;
+    for (int i = 0; i < h && whole; i++) {
+        uint32_t *row = (uint32_t *)((char *)to.baseAddress + (size_t)(y + i) * to.bytesPerRow) + x;
+        whole = get(row, (size_t)w * 4);
+        // The fourth byte says that they aren't see-through
+        for (int j = 0; j < w; j++) row[j] |= 0xff000000;
+    }
+    uint32_t corner = *(uint32_t *)to.baseAddress;
+    [to unlockWithOptions:0 seed:nil];
+    @synchronized (self) {
+        fresh = YES;
+        writing = NO;
+        colour = corner;
+    }
+    return whole;
 }
 
-/// A part of the picture: x, y, w, h, then the size of the whole, then rows of blue, green, red and an unused byte.
-- (void)take:(NSData *)data {
-    int32_t n[6];
-    if (data.length < sizeof n) return;
-    [data getBytes:n length:sizeof n];
-    int x = n[0], y = n[1], w = n[2], h = n[3];
-    if (x < 0 || y < 0 || w <= 0 || h <= 0 || n[4] > 16384 || n[5] > 16384 || x + w > n[4] || y + h > n[5] || data.length < sizeof n + (size_t)w * h * 4) return;
-    if (!hidden || hidden.width != n[4] || hidden.height != n[5]) {
-        shown = surface(n[4], n[5]);
-        hidden = surface(n[4], n[5]);
-        missed = NSZeroRect;
-        if (!shown || !hidden) return;
+/// Shows what was written, on the main thread.
+- (void)turn {
+    @synchronized (self) {
+        if (!fresh) return;
+        fresh = NO;
+        IOSurface *next = hidden;
+        hidden = shown;
+        shown = next;
     }
-    [hidden lockWithOptions:0 seed:nil];
-    if (!NSIsEmptyRect(missed)) {
-        [shown lockWithOptions:kIOSurfaceLockReadOnly seed:nil];
-        const char *from = (const char *)shown.baseAddress + (size_t)missed.origin.y * shown.bytesPerRow + (size_t)missed.origin.x * 4;
-        copy(hidden, from, shown.bytesPerRow, (int)missed.origin.x, (int)missed.origin.y, (int)missed.size.width, (int)missed.size.height);
-        [shown unlockWithOptions:kIOSurfaceLockReadOnly seed:nil];
-    }
-    copy(hidden, (const char *)data.bytes + sizeof n, (size_t)w * 4, x, y, w, h);
-    if (x == 0 && y == 0) [self dress:hidden.baseAddress];
-    [hidden unlockWithOptions:0 seed:nil];
-    missed = NSMakeRect(x, y, w, h);
-
-    IOSurface *next = hidden;
-    hidden = shown;
-    shown = next;
+    [self dress:(const uint8_t *)&colour];
     [CATransaction begin];
     CATransaction.disableActions = YES;
     self.layer.contentsScale = self.scale;
     self.layer.contents = shown;
     [CATransaction commit];
+    NSUInteger now = ++drawn;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (now == self->drawn) [self rest]; });
+}
+
+/// Nothing was drawn for a second, so the second picture and what malloc kept can go.
+- (void)rest {
+    @synchronized (self) { if (!fresh && !writing) hidden = nil; }
+    malloc_zone_pressure_relief(NULL, 0);
 }
 
 /// The title bar takes the colour of the window's top left corner, and light or dark with it.
@@ -371,6 +411,7 @@ static NSMenu *menu(NSString *title) {
     NSApp.mainMenu = [NSMenu new];
     NSMenu *m = menu(@"Curlew");
     [m addItemWithTitle:@"About Curlew" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    row(m, @"Check for Updates…", @"", 0, FUNCTION + 99, 0, @"");
     [m addItem:NSMenuItem.separatorItem];
     row(m, @"Settings…", @",", cmd, TEXT, CTRL, @",");
     [m addItem:NSMenuItem.separatorItem];
@@ -459,17 +500,6 @@ static NSMenu *menu(NSString *title) {
     [NSThread detachNewThreadWithBlock:^{ [self listen]; }];
 }
 
-static BOOL get(void *to, size_t n) {
-    for (char *p = to; n > 0;) {
-        ssize_t got = read(wire, p, n);
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) return NO;
-        p += got;
-        n -= (size_t)got;
-    }
-    return YES;
-}
-
 /// Does the next thing Curlew said, if it isn't done yet.
 static void hear(void) {
     // A picture goes as soon as it's shown, not with the next event
@@ -488,19 +518,22 @@ static void hear(void) {
     while (get(head, sizeof head)) {
         @autoreleasepool {
             uint32_t kind = head[0];
-            // Its own pages, not malloc's: malloc keeps every picture's room, and that adds up to a gigabyte
-            void *room = head[1] ? mmap(NULL, head[1], PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0) : NULL;
-            if (room == MAP_FAILED || !get(room, head[1])) break;
-            NSData *data = room ? [[NSData alloc] initWithBytesNoCopy:room length:head[1] deallocator:^(void *p, NSUInteger n) { munmap(p, n); }] : [NSData data];
+            NSMutableData *data = [NSMutableData new];
+            if (kind == DRAW) { if (![view take:head[1]]) break; }
+            else {
+                data.length = head[1];
+                if (!get(data.mutableBytes, head[1])) break;
+            }
             [arrived lock];
             [heard addObject:@[@(kind), data]];
             [arrived signal];
             [arrived unlock];
-            dispatch_async(dispatch_get_main_queue(), ^{ hear(); });
+            // The first picture comes right after the window, and needs it
+            if (kind == OPEN) dispatch_sync(dispatch_get_main_queue(), ^{ hear(); });
+            else dispatch_async(dispatch_get_main_queue(), ^{ hear(); });
         }
-        // malloc likes to keep the room of a whole picture for the next one
-        if (head[1] > 1 << 20) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{ malloc_zone_pressure_relief(NULL, 0); });
     }
+    shutdown(wire, SHUT_RDWR);
     dispatch_async(dispatch_get_main_queue(), ^{ [self end]; });
 }
 
@@ -508,13 +541,14 @@ static void hear(void) {
     NSString *text = kind == TITLE || kind == COPY || kind == MENU || kind == ASK_FILE ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
     switch (kind) {
         case OPEN: [self open:data.bytes]; break;
-        case DRAW: [view take:data]; break;
+        case DRAW: [view turn]; break;
         case TITLE: window.title = text ?: @"Curlew"; break;
         case COPY:
             [NSPasteboard.generalPasteboard clearContents];
             [NSPasteboard.generalPasteboard setString:text ?: @"" forType:NSPasteboardTypeString];
             break;
         case CURSOR: if (data.length >= 4) [view point:*(const int32_t *)data.bytes]; break;
+        case REST: [view rest]; break;
         case TABS: if (data.length >= 16) memcpy(view->tabs, data.bytes, 16); break;
         case MENU: [view performSelector:@selector(menu:) withObject:text ?: @"" afterDelay:0]; break;  // Its own loop would hold up this queue
         case ASK_FILE: {
@@ -616,6 +650,14 @@ void curlew_mac_run(void) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         [NSApp run];
     }
+}
+
+/// The bytes are about to be freed, and malloc would keep the pages of such a large block for good. Their contents are lost.
+void curlew_mac_forget(void *bytes, size_t n) {
+    uintptr_t page = (uintptr_t)getpagesize(), from = ((uintptr_t)bytes + page - 1) & ~(page - 1), to = ((uintptr_t)bytes + n) & ~(page - 1);
+    // New empty pages in their place. madvise(MADV_FREE_REUSABLE) gives them back too, but once malloc uses them
+    // again they'd be missing from what the system says we use
+    if (to > from) mmap((void *)from, to - from, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, VM_MAKE_TAG(VM_MEMORY_MALLOC_LARGE), 0);
 }
 
 /// Whether Finder or the Dock started us, rather than a terminal.
