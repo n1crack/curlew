@@ -146,7 +146,7 @@ Type an address and press Enter. After the address you can add the same items as
 | `Ctrl Shift C` | copy the request as cURL |
 | `Ctrl F`, `F3` | find in the answer, next one |
 | `Ctrl I`, `Ctrl R` | answer headers, answer as received |
-| `Ctrl +`, `Ctrl -` | 200%, 100% |
+| `Ctrl +`, `Ctrl -` | 200%, 100% (Linux) |
 | `F6`, `Esc` | next part, cancel or back to the address |
 
 The history on the left also lists what your terminal and your agent sent, the moment they send it. When you change a request file in your editor, the window reads it again.

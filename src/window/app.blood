@@ -1143,6 +1143,7 @@ priv fn App.refill(mut a: App) {
             // What starts with the text comes before what has it somewhere
             for early in [true, false] {
                 for i in 0..all.len() {
+                    if !a.bird && (all[i].2 == .Larger || all[i].2 == .Smaller) { continue }
                     if fits(all[i].0, q) && curlew.request.lower(" ${all[i].0}").contains(" $q") == early { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) }
                 }
             }
@@ -1194,6 +1195,18 @@ test "the views of an answer are where they are drawn" {
     }
     let c = a.answer_copy()
     assert a.zone(c.x + 5, c.y + 5) == .CopyAnswer
+}
+
+test "a Mac's window has one size" {
+    let a = App { w: 1200, h: 724, bird: false }
+    a.key(.Text("-"), Mods { ctrl: true })
+    assert a.size == 0 && a.effects.is_empty()
+    a.ask(.Commands)
+    assert a.list is .Some(l) && !l.rows.is_empty() && l.rows.find_index({ r => r.name == "Smaller" }).is_none()
+    a.list = .None
+    a.bird = true
+    a.key(.Text("-"), Mods { ctrl: true })
+    assert a.size == 1
 }
 
 pub fn who(by: str) -> str { match by { "mcp" => "agent", "window" => "you", _ => "terminal" } }
@@ -1426,6 +1439,8 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.effects.push(.Settings)
         }
         .Larger | .Smaller => {
+            // On a Mac's sharp screen the smaller size is half of what it should be
+            if !a.bird { return }
             a.size = if c == .Larger { 2 } else { 1 }
             a.effects.push(.Settings)
         }

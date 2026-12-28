@@ -69,6 +69,8 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
                 try {
                     let a = first(s, env, name, options, home, scale)?
                     a.bird = false
+                    // A Mac knows how sharp its screen is
+                    if scale.is_empty() { a.size = 0 }
                     let d = Display.native(title_of(a), a.w, a.h, a.size)
                     converse(move a, move d, s, fd, options)?
                 }
