@@ -1,6 +1,9 @@
 /// Sends a request and measures the answer.
 namespace curlew.send
 
+/// The largest answer kept in memory.
+pub const MOST_BYTES: u64 = 67_108_864
+
 @derive(Copy)
 pub struct Options {
     follow: bool = false
@@ -41,7 +44,7 @@ priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fa
         .with_timeout(http.ClientTimeout { connect_ms: std.num.min(o.timeout_ms, 10_000), headers_ms: o.timeout_ms, total_ms: o.timeout_ms, idle_ms: o.timeout_ms })
         .with_max_response_bytes(o.max_bytes)
     if !r.body.is_empty() { q = q.with_bytes_body(std.bytes.of_str(r.body)) }
-    if r.header("user-agent").is_none() { q = q.with_header("User-Agent", "curlew/0.1")? }
+    if r.header("user-agent").is_none() { q = q.with_header("User-Agent", "curlew/${curlew.VERSION}")? }
     if r.header("accept").is_none() { q = q.with_header("Accept", "*/*")? }
     for h in r.headers { q = q.with_added_header(h.0, h.1)? }
     q
@@ -94,7 +97,7 @@ test "the answer carries status, headers and body" {
         assert a.body == std.bytes.of_str("{\"id\":1}")
         let seen = http.ClientStubCtrl.requests()
         assert seen[0].headers.get("x-a") == Option.Some("1")
-        assert seen[0].headers.get("user-agent") == Option.Some("curlew/0.1")
+        assert seen[0].headers.get("user-agent") == Option.Some("curlew/${curlew.VERSION}")
     }
 }
 
@@ -113,4 +116,11 @@ test "a streamed body reaches stdout whole" {
         assert a.size == 10
         assert a.body.is_empty()
     }
+}
+
+test "an answer's headers are found whatever their case" {
+    let a = Answer { status: 200, url: "", headers: [("content-type", "application/problem+JSON")] }
+    assert a.header("Content-Type") == "application/problem+JSON"
+    assert a.is_json()
+    assert a.header("etag") == ""
 }

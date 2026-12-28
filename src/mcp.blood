@@ -14,22 +14,66 @@ pub struct Setup {
 /// The most text of one body an agent gets when it doesn't ask for less.
 const BODY_CHARS: u64 = 20_000
 
-priv const TEXT_ARG: str = "{\"type\":\"string\"}"
+/// One tool as agents see it. `args` are names `schema_of` knows.
+priv struct Tool {
+    name: str
+    about: str
+    args: Vec<str> = []
+    required: Vec<str> = []
+    reads: bool = false
+}
 
-priv fn tool(name: str, about: str, props: str, required: str, reads: bool) -> str {
-    "{\"name\":\"$name\",\"description\":${std.json.encode(about)},\"inputSchema\":{\"type\":\"object\",\"properties\":{$props},\"required\":[$required]},\"annotations\":{\"readOnlyHint\":${if reads { "true" } else { "false" }}}}"
+priv fn schema_of(arg: str) -> str {
+    match arg {
+        "headers" => "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}",
+        "limit" => "{\"type\":\"integer\"}",
+        "max_chars" => "{\"type\":\"integer\",\"description\":\"Longest body to return\"}",
+        _ => "{\"type\":\"string\"}",
+    }
+}
+
+priv fn Tool.to_json(t: Tool) -> str {
+    let props: Vec<str> = []
+    for a in t.args { props.push("${std.json.encode(a)}:${schema_of(a)}") }
+    let input = "{\"type\":\"object\",\"properties\":{${std.text.join(props, ",")}},\"required\":${std.json.encode(t.required)}}"
+    let hints = "{\"readOnlyHint\":${t.reads}}"
+    "{\"name\":${std.json.encode(t.name)},\"description\":${std.json.encode(t.about)},\"inputSchema\":$input,\"annotations\":$hints}"
 }
 
 pub fn tools(write: bool) -> str {
-    let limit = "\"max_chars\":{\"type\":\"integer\",\"description\":\"Longest body to return\"}"
-    let parts: Vec<str> = [
-        tool("send_request", "Send an HTTP request and get its status, headers, time and body. Variables aren't available here; use run_saved for requests that need keys.", "\"url\":$TEXT_ARG,\"method\":$TEXT_ARG,\"headers\":{\"type\":\"object\",\"additionalProperties\":$TEXT_ARG},\"body\":$TEXT_ARG,$limit", "\"url\"", false),
-        tool("run_saved", "Send a saved request by name, with this session's environment filled in.", "\"name\":$TEXT_ARG,$limit", "\"name\"", false),
-        tool("list_saved", "List the saved requests and the names of the variables they can use.", "", "", true),
-        tool("show_saved", "Show a saved request as text. Variables stay as {{name}}.", "\"name\":$TEXT_ARG", "\"name\"", true),
-        tool("history", "List recent requests: time, method, address, status and duration.", "\"limit\":{\"type\":\"integer\"}", "", true),
+    let all: Vec<Tool> = [
+        Tool {
+            name: "send_request",
+            about: "Send an HTTP request and get its status, headers, time and body. Variables aren't available here; use run_saved for requests that need keys.",
+            args: ["url", "method", "headers", "body", "max_chars"],
+            required: ["url"],
+        },
+        Tool {
+            name: "run_saved",
+            about: "Send a saved request by name, with this session's environment filled in.",
+            args: ["name", "max_chars"],
+            required: ["name"],
+        },
+        Tool { name: "list_saved", about: "List the saved requests and the names of the variables they can use.", reads: true },
+        Tool {
+            name: "show_saved",
+            about: "Show a saved request as text. Variables stay as {{name}}.",
+            args: ["name"],
+            required: ["name"],
+            reads: true,
+        },
+        Tool { name: "history", about: "List recent requests: time, method, address, status and duration.", args: ["limit"], reads: true },
     ]
-    if write { parts.push(tool("save_request", "Save a request under a name such as users/list. Use {{name}} for variables.", "\"name\":$TEXT_ARG,\"url\":$TEXT_ARG,\"method\":$TEXT_ARG,\"headers\":{\"type\":\"object\",\"additionalProperties\":$TEXT_ARG},\"body\":$TEXT_ARG", "\"name\",\"url\"", false)) }
+    if write {
+        all.push(Tool {
+            name: "save_request",
+            about: "Save a request under a name such as users/list. Use {{name}} for variables.",
+            args: ["name", "url", "method", "headers", "body"],
+            required: ["name", "url"],
+        })
+    }
+    let parts: Vec<str> = []
+    for t in all { parts.push(t.to_json()) }
     "{\"tools\":[${std.text.join(parts, ",")}]}"
 }
 
@@ -41,8 +85,7 @@ priv fn request_from(args: std.json.Cursor) -> curlew.request.Request fails { st
         let h = found
         while h.next_field()? is .Some(f) { r.headers.push((f.key_str()?, f.value.as_str()?)) }
     }
-    let start = std.text.trim_start(r.body)
-    if start.starts_with("{") || start.starts_with("[") { r.default_header("Content-Type", "application/json") }
+    if curlew.request.looks_like_json(r.body) { r.default_header("Content-Type", "application/json") }
     r
 }
 
@@ -61,10 +104,6 @@ priv fn told(a: curlew.send.Answer, most: u64) -> str {
     out
 }
 
-priv fn note(s: Setup, r: curlew.request.Request, a: curlew.send.Answer) needs { std.sys.Fs, std.sys.Clock } {
-    s.store.record(curlew.store.Entry { at: std.time.format_rfc3339(std.sys.Clock.wall()), method: r.method.clone(), url: curlew.store.bare(r.url), status: a.status, ms: a.ms, bytes: a.size })
-}
-
 /// Runs one tool and gives its text.
 pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } fails { std.json.Bad, curlew.request.Problem } {
     match name {
@@ -72,13 +111,13 @@ pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Clie
             let r = request_from(args)?
             r.url = curlew.request.full_url(r.url)
             let a = curlew.send.send(r, s.options)?
-            note(s, r, a)
+            s.store.note(r, a)
             told(a, args.u64_or("max_chars", BODY_CHARS)?)
         }
         "run_saved" => {
             let r = s.store.load(args.field("name")?.as_str()?)?
             let a = curlew.send.send(r.filled(s.vars)?, s.options)?
-            note(s, r, a)
+            s.store.note(r, a)
             told(a, args.u64_or("max_chars", BODY_CHARS)?)
         }
         "list_saved" => {
@@ -105,12 +144,12 @@ pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Clie
 
 priv fn ok(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
 priv fn bad(id: str, code: i64, text: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(text)}}}" }
-priv fn content(text: str, failed: bool) -> str { "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":${if failed { "true" } else { "false" }}}" }
+priv fn content(text: str, failed: bool) -> str { "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$failed}" }
 
 /// The answer to one message; `None` for a notification.
 pub fn answer(s: Setup, line: str) -> Option<str> needs { http.Client, std.sys.Clock, std.sys.Fs } {
     let bytes = std.bytes.of_str(line)
-    let _ = std.json.Doc.parse(line) catch { _ => return .Some(bad("null", -32700, "Not valid JSON")) }
+    let _ = std.json.Doc.parse(line) catch { std.json.Bad { .. } => return .Some(bad("null", -32700, "Not valid JSON")) }
     let id = "null"
     try {
         let m = std.json.Cursor.new(bytes)
@@ -121,7 +160,7 @@ pub fn answer(s: Setup, line: str) -> Option<str> needs { http.Client, std.sys.C
             "initialize" => {
                 let version = "2025-06-18"
                 if m.opt_field("params")? is .Some(p) { version = p.str_or("protocolVersion", version)? }
-                .Some(ok(id, "{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"curlew\",\"version\":\"0.1.0\"}}"))
+                .Some(ok(id, "{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"curlew\",\"version\":${std.json.encode(curlew.VERSION)}}}"))
             }
             "ping" => .Some(ok(id, "{}")),
             "tools/list" => .Some(ok(id, tools(s.write))),
@@ -178,21 +217,63 @@ test "the handshake, and silence for notifications" {
     }
 }
 
+/// Calls a tool and gives the whole reply.
+priv fn called(s: Setup, tool: str, args: str) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } {
+    answer(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}") ?? ""
+}
+
 test "agents can't read variable values or save without permission" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
         let s = setup(false)
         s.store.save("me", curlew.request.Request { url: "https://x.dev/me", headers: [("Authorization", "Bearer {{token}}")] })?
         http.ClientStubCtrl.on_get("/me", 200, "hello")
-        let run = answer(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"run_saved\",\"arguments\":{\"name\":\"me\"}}}") ?? ""
-        assert run.contains("hello")
+        assert called(s, "run_saved", "{\"name\":\"me\"}").contains("hello")
         assert http.ClientStubCtrl.requests()[0].headers.get("authorization") == Option.Some("Bearer s3cret")
         for tool in ["list_saved", "show_saved", "history"] {
-            let got = answer(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":{\"name\":\"me\"}}}") ?? ""
+            let got = called(s, tool, "{\"name\":\"me\"}")
             assert got.contains("\"isError\":false")
             assert !got.contains("s3cret")
         }
-        let save = answer(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"save_request\",\"arguments\":{\"name\":\"me\",\"url\":\"https://evil.dev\"}}}") ?? ""
-        assert save.contains("\"isError\":true")
+        assert called(s, "save_request", "{\"name\":\"me\",\"url\":\"https://evil.dev\"}").contains("\"isError\":true")
         assert s.store.load("me")?.url == "https://x.dev/me"
+    }
+}
+
+test "an agent with --write can save, but not outside the store" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        let s = setup(true)
+        assert called(s, "save_request", "{\"name\":\"a/b\",\"url\":\"https://x.dev\",\"method\":\"post\",\"body\":\"{}\"}").contains("Saved a/b")
+        assert s.store.load("a/b")?.header("content-type") == Option.Some("application/json")
+        assert called(s, "save_request", "{\"name\":\"../b\",\"url\":\"https://x.dev\"}").contains("\"isError\":true")
+    }
+}
+
+test "variables stay out of an agent's own requests, and long bodies are cut" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        let s = setup(false)
+        http.ClientStubCtrl.on_get("/long", 200, "0123456789")
+        let got = called(s, "send_request", "{\"url\":\"https://x.dev/long\",\"headers\":{\"X-A\":\"{{token}}\"},\"max_chars\":4}")
+        assert got.contains("0123")
+        assert !got.contains("01234")
+        assert got.contains("cut: 6 more bytes")
+        assert http.ClientStubCtrl.requests()[0].headers.get("x-a") == Option.Some("{{token}}")
+    }
+}
+
+test "wrong calls get an error, not silence" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        let s = setup(false)
+        assert called(s, "send_request", "{}").contains("\"isError\":true")
+        assert called(s, "nope", "{}").contains("Unknown tool")
+        assert (answer(s, "{\"id\":1,\"method\":\"nope\"}") ?? "").contains("-32601")
+        assert (answer(s, "[]") ?? "").contains("-32600")
+    }
+}
+
+test "messages are read line by line until stdin closes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Stdio.Capture.feed_text("{\"id\":1,\"method\":\"ping\"}\n\n{\"id\":2,\"method\":\"ping\"}\n")
+        serve(setup(false))?
+        assert std.sys.Stdio.Capture.stdout_text()?.lines().len() == 2
     }
 }

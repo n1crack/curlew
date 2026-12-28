@@ -1,0 +1,152 @@
+/// Reads the command line into a `Line`; nothing is sent or opened here.
+namespace curlew.cli
+
+pub const HELP: str = """
+    curlew: a small, fast API client
+
+    Usage
+      curlew [METHOD] URL [ITEM...]     send a request
+      curlew run NAME [ITEM...]         send a saved request
+      curlew list                       saved requests and environments
+      curlew show NAME                  print a saved request
+      curlew import NAME 'curl ...'     save a cURL command
+      curlew history                    recent requests
+      curlew mcp [--write]              serve AI agents over MCP
+
+    Items
+      Name:value     header             key=text      JSON text, or a form field with -f
+      key==value     query parameter    key:=json     JSON number, list, object...
+
+    Options
+      -d, --data TEXT      body; @file reads a file, @- reads stdin
+      -f, --form           send key=value items as a form
+      -e, --env NAME       environment for {{variables}}
+          --var NAME=TEXT  one variable
+          --bearer TOKEN   Authorization: Bearer
+          --basic USER:PW  Authorization: Basic
+          --save NAME      save the request instead of sending it
+          --curl           print the request as a cURL command instead of sending it
+      -L, --follow         follow redirects
+      -t, --timeout SEC    give up after this long (30)
+      -b, --body           print only the body (the default when piped)
+      -i, --include        print the status and headers too (the default in a terminal)
+          --fail           exit with 4 or 5 for a 4xx or 5xx answer
+      -h, --help           this text
+      -V, --version        version
+    """
+
+/// What the user typed. `words` is everything that isn't an option.
+pub struct Line {
+    words: Vec<str> = []
+    data: Option<str> = Option.None
+    form: bool = false
+    env: str = ""
+    vars: Vec<(str, str)> = []
+    auth: str = ""
+    save: str = ""
+    curl: bool = false
+    follow: bool = false
+    timeout_s: u64 = 30
+    body: bool = false
+    include: bool = false
+    fail_status: bool = false
+    write: bool = false
+    help: bool = false
+    version: bool = false
+}
+
+pub fn read(args: Vec<str>) -> Line fails { curlew.request.Problem } {
+    let l = Line {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if !a.starts_with("-") || a == "-" {
+            l.words.push(a)
+        } else if takes_value(a) {
+            if i >= args.len() { fail curlew.request.problem("$a needs a value") }
+            set_value(mut l, a, args[i])?
+            i += 1
+        } else {
+            set_switch(mut l, a)?
+        }
+    }
+    l
+}
+
+priv fn takes_value(option: str) -> bool {
+    match option {
+        "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "-t" | "--timeout" => true,
+        _ => false,
+    }
+}
+
+priv fn set_switch(mut l: Line, option: str) fails { curlew.request.Problem } {
+    match option {
+        "-f" | "--form" => l.form = true,
+        "--curl" => l.curl = true,
+        "-L" | "--follow" => l.follow = true,
+        "-b" | "--body" => l.body = true,
+        "-i" | "--include" => l.include = true,
+        "--fail" => l.fail_status = true,
+        "--write" => l.write = true,
+        "-h" | "--help" => l.help = true,
+        "-V" | "--version" => l.version = true,
+        _ => fail curlew.request.problem("Unknown option: $option. See curlew --help"),
+    }
+}
+
+priv fn set_value(mut l: Line, option: str, value: str) fails { curlew.request.Problem } {
+    match option {
+        "-d" | "--data" => l.data = .Some(value.clone()),
+        "-e" | "--env" => l.env = value.clone(),
+        "--var" => {
+            let eq = value.find("=") catch { std.NotFound {} => fail curlew.request.problem("--var needs NAME=TEXT") }
+            l.vars.push((value[..eq].clone(), value[eq + 1..].clone()))
+        }
+        "--bearer" => l.auth = "Bearer $value",
+        "--basic" => l.auth = curlew.curl.basic(value),
+        "--save" => l.save = value.clone(),
+        _ => {
+            l.timeout_s = std.num.parse_u64(value) ?? 0
+            if l.timeout_s == 0 || l.timeout_s > 86_400 { fail curlew.request.problem("--timeout needs a number of seconds, up to 86400") }
+        }
+    }
+}
+
+/// The exit code for an answer when `--fail` is on.
+pub fn exit_code(l: Line, status: u64) -> u8 {
+    if !l.fail_status || status < 400 { 0 } else if status < 500 { 4 } else { 5 }
+}
+
+// ---------------------------------------------------------------- tests
+
+test "options and words can come in any order" {
+    let l = read(["-L", "PUT", "x.dev", "--var", "a=b=c", "k=v", "-t", "5", "--bearer", "t"])?
+    assert l.words == ["PUT", "x.dev", "k=v"]
+    assert l.follow
+    assert l.timeout_s == 5
+    assert l.vars == [("a", "b=c")]
+    assert l.auth == "Bearer t"
+}
+
+test "a value may start with a dash" {
+    assert read(["x.dev", "-d", "-1"])?.data == Option.Some("-1")
+    assert read(["x.dev", "-d", "@-"])?.data == Option.Some("@-")
+}
+
+test "mistakes on the command line are refused" {
+    let all: Vec<Vec<str>> = [["--nope"], ["-d"], ["--var", "novalue"], ["-t", "0"], ["-t", "soon"], ["-t", "86401"]]
+    for bad in all {
+        assert (try read(bad)).is_err()
+    }
+}
+
+test "--fail turns the status into an exit code" {
+    let l = read(["x.dev", "--fail"])?
+    assert exit_code(l, 204) == 0
+    assert exit_code(l, 302) == 0
+    assert exit_code(l, 404) == 4
+    assert exit_code(l, 503) == 5
+    assert exit_code(read(["x.dev"])?, 503) == 0
+}

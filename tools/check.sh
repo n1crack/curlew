@@ -1,0 +1,17 @@
+#!/bin/sh
+# Every check CI runs: tools/check.sh
+set -eu
+cd "$(dirname "$0")/.."
+
+echo "== Unit tests"
+blood test
+echo "== Lint"
+blood lint
+echo "== Build"
+blood build curlew.main -o ./curlew
+echo "== End-to-end tests"
+python3 tests/e2e.py ./curlew
+echo "== Size budget"
+size=$(wc -c < ./curlew)
+echo "$size bytes, at most 6000000"
+test "$size" -le 6000000

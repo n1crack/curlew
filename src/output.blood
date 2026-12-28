@@ -1,0 +1,92 @@
+/// Writes an answer for a person in a terminal, or for the next program in a pipe.
+namespace curlew.output
+
+/// What to print around the body.
+@derive(Copy)
+pub struct View {
+    tty: bool = false
+    head: bool = false
+}
+
+/// The status line and the headers, then a blank line.
+pub fn head(a: curlew.send.Answer, tty: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if tty { out.push_str("${curlew.paint.status_color(a.status)}${curlew.paint.BOLD}") }
+    out.push_str("HTTP ${a.status}")
+    if tty { out.push_str("${curlew.paint.RESET}${curlew.paint.DIM}") }
+    out.push_str("  ${curlew.paint.time(a.ms)}  ${curlew.paint.size(a.size)}\n")
+    for h in a.headers {
+        out.push_bytes(curlew.paint.safe(std.bytes.of_str("${h.0}: ${h.1}")))
+        out.push_str("\n")
+    }
+    if tty { out.push_str(curlew.paint.RESET) }
+    out.push_str("\n")
+    out
+}
+
+/// The body for reading: JSON laid out and coloured, control characters made harmless.
+pub fn body(a: curlew.send.Answer) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if a.body.is_empty() { return out }
+    if curlew.paint.is_binary(a.body) {
+        out.push_str("(binary, ${curlew.paint.size(a.size)}; send the output to a file to keep it)\n")
+        return out
+    }
+    if a.is_json() && laid_out(a.body) is .Some(pretty) {
+        out.push_bytes(curlew.paint.json(curlew.paint.safe(pretty)))
+    } else {
+        out.push_bytes(curlew.paint.safe(a.body))
+    }
+    out.push_str("\n")
+    out
+}
+
+/// `None` when the server's JSON is broken; it's then shown as it came.
+priv fn laid_out(raw: [u8]) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.new()
+    std.json.format_pretty_into(raw, std.json.PrettyOptions {}, mut out) catch { std.json.Bad { .. } => return .None }
+    .Some(out)
+}
+
+/// In a pipe, the body is written exactly as the server sent it.
+pub fn write(a: curlew.send.Answer, v: View) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if v.head && !std.sys.Stdio.write_out_or_broken_pipe(head(a, v.tty))? { return }
+    let _ = if v.tty { std.sys.Stdio.write_out_or_broken_pipe(body(a))? } else { std.sys.Stdio.write_out_or_broken_pipe(a.body)? }
+}
+
+// ---------------------------------------------------------------- tests
+
+priv fn sample(kind: str, text: str) -> curlew.send.Answer {
+    let a = curlew.send.Answer { status: 200, url: "https://x.dev", headers: [("Content-Type", kind.clone())], size: text.len(), ms: 12 }
+    for i in 0..text.len() { a.body.push(text.byte(i)) }
+    a
+}
+
+test "a pipe gets the server's bytes, with the head only when asked" {
+    provide { std.sys.Stdio.Capture } {
+        let a = sample("application/json", "{\"a\":1}")
+        write(a, View {})?
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"a\":1}"
+        std.sys.Stdio.Capture.clear_stdout()
+        write(a, View { head: true })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "HTTP 200  12 ms  7 B\nContent-Type: application/json\n\n{\"a\":1}"
+    }
+}
+
+test "a terminal gets JSON laid out and coloured" {
+    let text = body(sample("application/json", "{\"a\":1}")).to_str()?
+    assert text.contains("\n")
+    assert text.contains(curlew.paint.RESET)
+}
+
+test "broken JSON and plain text are shown as they came" {
+    assert body(sample("application/json", "{oops")).to_str()? == "{oops\n"
+    assert body(sample("text/plain", "hi")).to_str()? == "hi\n"
+    assert body(sample("text/plain", "")).is_empty()
+}
+
+test "a binary body isn't printed, and headers can't drive the terminal" {
+    assert body(sample("image/png", "a\u{0}b")).to_str()?.starts_with("(binary, 3 B")
+    let a = sample("text/plain\u{1b}[2J", "x")
+    assert !head(a, false).to_str()?.contains("\u{1b}")
+}

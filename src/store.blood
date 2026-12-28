@@ -83,11 +83,15 @@ pub fn Store.envs(s: Store) -> Vec<str> needs { std.sys.Fs } {
 
 priv fn walk(move dir: str, move prefix: str, ending: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
     if depth > 8 { return }
-    let list = std.sys.Fs.list(dir) catch { _ => return }
+    let list = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
     for e in list {
         if e.name.starts_with(".") { continue }
         let name = "$prefix${e.name}"
-        if e.kind is .Dir { walk(std.path.join(dir, e.name), "$name/", ending, depth + 1, mut out) } else if name.ends_with(ending) { out.push(name[..name.len() - ending.len()].clone()) }
+        if e.kind is .Dir {
+            walk(std.path.join(dir, e.name), "$name/", ending, depth + 1, mut out)
+        } else if name.ends_with(ending) {
+            out.push(name[..name.len() - ending.len()].clone())
+        }
     }
 }
 
@@ -98,7 +102,11 @@ pub fn Store.vars(s: Store, env: str) -> curlew.request.Vars needs { std.sys.Fs 
     check_name(env)?
     let found = false
     for ending in [".env", ".secret.env"] {
-        let text = std.sys.Fs.read_text(std.path.join(std.path.join(s.root, "env"), "$env$ending")) catch { _ => { continue } }
+        let text = std.sys.Fs.read_text(std.path.join(std.path.join(s.root, "env"), "$env$ending")) catch {
+            std.sys.IoError { kind, .. } if kind == std.sys.IoKind.NotFound => { continue }
+            std.sys.IoError { path, kind } => fail curlew.request.problem("$path: ${kind.message()}"),
+            std.Malformed { .. } => fail curlew.request.problem("$env$ending isn't a text file"),
+        }
         v.read(text)
         found = true
     }
@@ -115,19 +123,25 @@ pub struct Entry { at: str, method: str, url: str, status: u64, ms: u64, bytes: 
 pub fn bare(url: str) -> str {
     let end = std.num.min(url.find("?") ?? url.len(), url.find("#") ?? url.len())
     let s = url[..end].clone()
-    let host = (s.find("://") catch { _ => return s.clone() }) + 3
+    let host = (s.find("://") catch { std.NotFound {} => return s.clone() }) + 3
     let slash = s.find_from("/", host) ?? s.len()
-    let mark = s[host..slash].rfind("@") catch { _ => return s.clone() }
+    let mark = s[host..slash].rfind("@") catch { std.NotFound {} => return s.clone() }
     "${s[..host]}${s[host + mark + 1..]}"
 }
 
 /// History is a convenience: when it can't be written, the request still counts.
 pub fn Store.record(s: Store, e: Entry) needs { std.sys.Fs } {
-    std.sys.Fs.make_dir_all(s.state) catch { _ => return }
+    std.sys.Fs.make_dir_all(s.state) catch { std.sys.IoError { .. } => return }
     let path = std.path.join(s.state, "history.jsonl")
-    let fd = std.sys.Fs.open(path, .Append) catch { _ => return }
+    let fd = std.sys.Fs.open(path, .Append) catch { std.sys.IoError { .. } => return }
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(e)}\n")) catch { _ => return }
+    std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(e)}\n")) catch { std.sys.IoError { .. } => return }
+}
+
+/// Records a request that got an answer. `r` still has its variables in place, so no secret is written.
+pub fn Store.note(s: Store, r: curlew.request.Request, a: curlew.send.Answer) needs { std.sys.Fs, std.sys.Clock } {
+    let at = std.time.format_rfc3339(std.sys.Clock.wall())
+    s.record(Entry { at, method: r.method.clone(), url: bare(r.url), status: a.status, ms: a.ms, bytes: a.size })
 }
 
 /// The newest entries first.
@@ -188,5 +202,36 @@ test "history is newest first" {
         let h = s.history(2)
         assert h.len() == 2
         assert h[0].ms == 3
+    }
+}
+
+test "the store is the nearest .curlew folder, or the user's own" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/ada")
+        assert open().root == "/home/ada/.config/curlew"
+        assert open().state == "/home/ada/.local/state/curlew"
+        std.sys.Env.Test.set("CURLEW_HOME", "/own")
+        assert open().root == "/own"
+    }
+}
+
+test "an environment that can't be read is an error" {
+    provide { std.sys.MemFs } {
+        let s = Store { root: "/p", state: "/s" }
+        std.sys.Fs.make_dir_all("/p/env")?
+        std.sys.Fs.write_atomic("/p/env/dev.env", [0xff, 0xfe])?
+        assert (try s.vars("dev")).is_err()
+        assert (try s.vars("none")).is_err()
+        assert s.vars("")?.items.is_empty()
+    }
+}
+
+test "damaged history lines are skipped" {
+    provide { std.sys.MemFs } {
+        let s = Store { root: "/p", state: "/s" }
+        s.record(Entry { at: "t", method: "GET", url: "u", status: 200, ms: 1, bytes: 2 })
+        let good = std.sys.Fs.read_text("/s/history.jsonl")?
+        std.sys.Fs.write_atomic("/s/history.jsonl", std.bytes.of_str("$good{half a li\n"))?
+        assert s.history(10).len() == 1
     }
 }

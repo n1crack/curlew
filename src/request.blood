@@ -12,6 +12,8 @@ pub struct Request {
 /// What is wrong with the input, in words meant for the user.
 pub struct Problem { text: str }
 
+pub fn problem(text: str) -> Problem { Problem { text: text.clone() } }
+
 pub fn lower(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     for i in 0..s.len() { out.push_byte(std.text.ascii_lower(s.byte(i))) }
@@ -59,6 +61,20 @@ pub fn full_url(raw: str) -> str {
     if s.starts_with("/") { return "http://localhost$s" }
     if s.starts_with("localhost") || s.starts_with("127.") { return "http://$s" }
     "https://$s"
+}
+
+/// Adds `text`, already encoded, to the query. A `#fragment` stays last.
+pub fn Request.add_query(mut r: Request, text: str) {
+    let end = r.url.find("#") ?? r.url.len()
+    let address = r.url[..end].clone()
+    let mark = if !address.contains("?") { "?" } else if address.ends_with("?") || address.ends_with("&") { "" } else { "&" }
+    r.url = "$address$mark$text${r.url[end..]}"
+}
+
+/// Good enough to choose a Content-Type; the server decides whether it's valid.
+pub fn looks_like_json(body: str) -> bool {
+    let start = std.text.trim_start(body)
+    start.starts_with("{") || start.starts_with("[")
 }
 
 // ---------------------------------------------------------------- file format
@@ -121,7 +137,7 @@ pub fn Vars.read(mut v: Vars, text: str) {
     for raw in text.lines() {
         let line = raw.trim()
         if line.is_empty() || line.starts_with("#") { continue }
-        let eq = line.find("=") catch { _ => { continue } }
+        let eq = line.find("=") catch { std.NotFound {} => { continue } }
         let value = line[eq + 1..].trim().clone()
         if value.len() >= 2 && ((value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'"))) {
             value = value[1..value.len() - 1].clone()
@@ -139,7 +155,7 @@ pub fn expand(s: str, vars: Vars) -> str fails { Problem } {
         let open = s.find_from("{{", at) ?? s.len()
         out.push(s[at..open])
         if open == s.len() { break }
-        let close = s.find_from("}}", open) catch { _ => {
+        let close = s.find_from("}}", open) catch { std.NotFound {} => {
             out.push(s[open..])
             break
         } }
@@ -196,4 +212,34 @@ test "short addresses" {
     assert full_url("localhost:80") == "http://localhost:80"
     assert full_url("api.dev/x") == "https://api.dev/x"
     assert full_url("http://a.b") == "http://a.b"
+}
+
+test "a query goes before the fragment" {
+    let r = Request { url: "https://x.dev/a#top" }
+    r.add_query("a=1")
+    assert r.url == "https://x.dev/a?a=1#top"
+    r.add_query("b=2")
+    assert r.url == "https://x.dev/a?a=1&b=2#top"
+}
+
+test "headers are found and replaced whatever their case" {
+    let r = Request { headers: [("x-a", "1")] }
+    r.default_header("X-A", "2")
+    assert r.header("X-a") == Option.Some("1")
+    r.set_header("X-A", "3")
+    assert r.headers == [("X-A", "3")]
+}
+
+test "environment files allow comments, quotes and = in values" {
+    let v = Vars {}
+    v.read("# note\nA = 1\nB=\"two words\"\nC='x=y'\nnot a pair\nA=2\n")
+    assert v.get("A") == Option.Some("2")
+    assert v.get("B") == Option.Some("two words")
+    assert v.get("C") == Option.Some("x=y")
+    assert v.items.len() == 3
+}
+
+test "text that only looks like a variable stays" {
+    assert expand("a {{ b", Vars {})? == "a {{ b"
+    assert expand("}} {", Vars {})? == "}} {"
 }

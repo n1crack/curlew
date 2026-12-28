@@ -173,15 +173,18 @@ What this protects, and what it doesn't:
 
 ## Development
 
+`tools/check.sh` runs every check: unit tests, lint, build, end-to-end tests and the size budget. CI runs the same script.
+
 ```sh
-blood test
-blood lint
+tools/check.sh
 python3 bench/run.py ./curlew --quick
 ```
 
 | File | Contents |
 |---|---|
-| `src/main.blood` | Command line and terminal output |
+| `src/main.blood` | The commands |
+| `src/cli.blood` | Command-line options and the help text |
+| `src/output.blood` | Answers in a terminal or a pipe |
 | `src/request.blood` | Requests, their file format, variables |
 | `src/items.blood` | `key=value` items |
 | `src/curl.blood` | cURL import and export |
@@ -189,6 +192,8 @@ python3 bench/run.py ./curlew --quick
 | `src/store.blood` | Saved requests, environments, history |
 | `src/mcp.blood` | MCP server |
 | `src/paint.blood` | Colours, sizes, safe terminal text |
+| `tests/e2e.py` | The real program against a local server |
+| `bench/` | Benchmarks and their charts |
 
 ## The name
 

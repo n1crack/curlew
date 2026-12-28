@@ -33,8 +33,7 @@ pub fn apply(mut r: curlew.request.Request, items: Vec<Item>, form: bool) fails 
             .Query => {
                 let q = ""
                 std.url.push_query(mut q, it.key, it.value)
-                r.url.push(if r.url.contains("?") { "&" } else { "?" })
-                r.url.push(q.replace("?", ""))
+                r.add_query(q.replace("?", ""))
             }
             .Text | .Json => {
                 if form {
@@ -47,7 +46,7 @@ pub fn apply(mut r: curlew.request.Request, items: Vec<Item>, form: bool) fails 
                     std.json.push_str(mut body, it.key)
                     body.push_str(":")
                     if it.kind == .Json {
-                        let _ = std.json.Doc.parse(it.value) catch { _ => fail curlew.request.Problem { text: "The value of ${it.key} isn't valid JSON: ${it.value}" } }
+                        let _ = std.json.Doc.parse(it.value) catch { std.json.Bad { .. } => fail curlew.request.problem("The value of ${it.key} isn't valid JSON: ${it.value}") }
                         body.push_str(it.value)
                     } else {
                         std.json.push_str(mut body, it.value)
@@ -98,4 +97,8 @@ test "a form is percent-encoded" {
 test "bad items are refused" {
     assert (try read("nothing")).is_err()
     assert (try built(["a:={oops"], false)).is_err()
+}
+
+test "a query value keeps its special characters" {
+    assert built(["q==what? a&b", "r==é"], false)?.url == "https://x.dev/a?q=what%3F+a%26b&r=%C3%A9"
 }

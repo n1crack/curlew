@@ -59,13 +59,25 @@ pub fn words(line: str) -> Vec<str> fails { curlew.request.Problem } {
     out
 }
 
+/// Switches that say how curl behaves, not what it sends. Short ones can be joined: -fsSL
+priv fn only_changes_output(flag: str) -> bool {
+    if flag.starts_with("--") {
+        return match flag {
+            "--silent" | "--show-error" | "--fail" | "--location" | "--include" | "--verbose" | "--insecure" | "--compressed" | "--globoff" | "--no-buffer" | "--http1.1" | "--http2" => true,
+            _ => false,
+        }
+    }
+    for i in 1..flag.len() { if !"sSfLivkgN".contains(flag[i..i + 1]) { return false } }
+    true
+}
+
 /// Reads a cURL command. Options that would change the request and aren't known are refused.
 pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem } {
     let w = words(line)?
     let r = curlew.request.Request {}
     let method = ""
     let query = false
-    let i: u64 = if w.len() > 0 && (w[0] == "curl" || w[0] == "curl.exe") { 1 } else { 0 }
+    let i: u64 = if !w.is_empty() && (w[0] == "curl" || w[0] == "curl.exe") { 1 } else { 0 }
     while i < w.len() {
         let flag = w[i].clone()
         i += 1
@@ -73,8 +85,8 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
             r.url = flag
             continue
         }
+        if only_changes_output(flag) { continue }
         match flag {
-            "-s" | "-S" | "-sS" | "-L" | "-i" | "-v" | "-k" | "-g" | "--silent" | "--show-error" | "--location" | "--include" | "--verbose" | "--insecure" | "--compressed" | "--globoff" => { continue }
             "-I" | "--head" => {
                 method = "HEAD"
                 continue
@@ -99,7 +111,7 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
             "-X" | "--request" => method = curlew.request.upper(value),
             "--url" => r.url = move value,
             "-H" | "--header" => {
-                let c = value.find(":") catch { _ => { continue } }
+                let c = value.find(":") catch { std.NotFound {} => { continue } }
                 r.headers.push((value[..c].trim().clone(), value[c + 1..].trim().clone()))
             }
             "-A" | "--user-agent" => r.set_header("User-Agent", value),
@@ -107,7 +119,7 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
             "-b" | "--cookie" => r.set_header("Cookie", value),
             "-u" | "--user" => r.set_header("Authorization", basic(value)),
             "-d" | "--data" | "--data-raw" | "--data-ascii" | "--data-binary" | "--json" => {
-                if value.starts_with("@") && flag != "--data-raw" { fail curlew.request.Problem { text: "Reading a body from a file ($value) isn't supported when importing" } }
+                if value.starts_with("@") && flag != "--data-raw" { fail curlew.request.problem("Reading a body from a file ($value) isn't supported when importing") }
                 if flag == "--json" { r.default_header("Content-Type", "application/json") }
                 if !r.body.is_empty() && flag != "--json" { r.body.push("&") }
                 r.body.push(value)
@@ -124,9 +136,7 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
     }
     if r.url.is_empty() { fail curlew.request.Problem { text: "The command has no address" } }
     if query && !r.body.is_empty() {
-        r.url.push(if r.url.contains("?") { "&" } else { "?" })
-        r.url.push(r.body)
-        r.body = ""
+        r.add_query(std.mem.take(mut r.body))
     }
     if !r.body.is_empty() { r.default_header("Content-Type", "application/x-www-form-urlencoded") }
     let wanted = if !method.is_empty() { method } else if r.body.is_empty() { "GET" } else { "POST" }
@@ -178,4 +188,22 @@ test "a written command reads back the same" {
     assert back.url == r.url
     assert back.body == r.body
     assert back.header("X-A") == r.header("x-a")
+}
+
+test "joined switches are understood" {
+    assert read("curl -fsSL --http1.1 https://x.dev/a")?.url == "https://x.dev/a"
+    assert read("curl -XPUT https://x.dev/a")?.method == "PUT"
+    assert (try read("curl -sZ https://x.dev/a")).is_err()
+}
+
+test "-G moves the data into the query" {
+    let r = read("curl -G 'https://x.dev/a#top' -d a=1 --data-urlencode 'b=x y'")?
+    assert r.method == "GET"
+    assert r.body.is_empty()
+    assert r.url == "https://x.dev/a?a=1&b=x%20y#top"
+}
+
+test "quotes and line breaks follow the shell" {
+    assert words("a 'b c' \"d\\\"e\" \\\n  f\\ g $'x\\ty' ''")? == ["a", "b c", "d\"e", "f g", "x\ty", ""]
+    assert (try words("curl 'open")).is_err()
 }
