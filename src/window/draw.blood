@@ -167,7 +167,7 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let y = l.field.y + 9
     let cols = std.num.max((l.field.w - LINE_X - 12) / CELL, 1).to_u64()
     if a.list is .Some(list) && asking {
-        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .Method => "Method", .Find => "Find", .Delete => "Delete", .KeepAnswer => "File", _ => "" }
+        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .Method => "Method", .Find => "Find", .KeepAnswer => "File", _ => "" }
         c.round(l.method, 6, t.accent)
         c.fill(rect(l.method.x + 8, l.method.y, l.method.w - 8, l.method.h), t.accent)
         let _ = c.text(.Bold, l.method.x + (METHOD_W - c.width(.Bold, label)) / 2, y + 1, label, t.ink)
@@ -224,7 +224,7 @@ priv fn App.draw_env(a: App, mut c: Canvas, t: Theme, l: Layout) {
 
 priv fn hint_of(ask: Ask) -> str {
     match ask {
-        .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .Delete => "Sure?", .KeepAnswer => "Where to put it",
+        .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .KeepAnswer => "Where to put it",
         .Commands => "Search commands, requests and environments", .Find => "Text in the answer",
         .NewEnv => "Name, like staging", .NewVar => "Name, like token", .Import => "Path of a Postman or OpenAPI file", .Export => "Where to put it", _ => "",
     }
@@ -296,6 +296,7 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let _ = c.text(.Small, r.x + 10, first + 16, "Postman or OpenAPI file here.", t.muted)
     }
     let to = a.landing()
+    let doomed = if a.list is .Some(open) && open.ask == .Delete { a.doomed.clone() } else { "" }
     for i in 0..shown {
         let y = first + i.to_i64() * 26
         let i = i + a.names_from()
@@ -304,7 +305,7 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let own = b.name[(if b.name.contains("/") { folder_of(b.name).len() + 1 } else { 0 })..].clone()
         if b.folder {
             let shut = a.shut.find_index({ f => f == b.name }).is_some()
-            if to is .Some(to) && to.onto && to.under == b.name { c.outline(rect(r.x + 4, y + 1, r.w - 12, 24), 4, 1, t.accent) } else if a.hover == .Folder(i) { c.fill(rect(r.x, y, r.w, 26), t.select) }
+            if to is .Some(to) && to.onto && to.under == b.name { c.outline(rect(r.x + 4, y + 1, r.w - 12, 24), 4, 1, t.accent) } else if a.hover == .Folder(i) || b.key() == doomed { c.fill(rect(r.x, y, r.w, 26), t.select) }
             let (cx, cy) = (left - 15, y + 13)
             if shut {
                 c.stroke(cx + 2, cy - 4, cx + 6, cy, t.muted)
@@ -318,7 +319,7 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
         }
         let method = a.names[b.at].1.clone()
         let open = b.name == a.name
-        if open || a.hover == .Saved(b.at) { c.fill(rect(r.x, y, r.w, 26), t.select) }
+        if open || a.hover == .Saved(b.at) || b.name == doomed { c.fill(rect(r.x, y, r.w, 26), t.select) }
         if open { c.fill(rect(r.x, y, 3, 26), t.bill) }
         let mw = c.width(.Small, method)
         let _ = c.text(.Small, right - 12 - mw, y + 5, method, t.method(method))
@@ -972,11 +973,11 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
             let _ = c.text(.Mono, x, y + 4, row.left, if on && !a.dark { t.text } else { t.method(row.left) })
             x += 72
         }
-        let mono = row.kind == 1 || l.ask != .Commands && l.ask != .Add && l.ask != .More && l.ask != .Copy && l.ask != .Forget && l.ask != .Delete && l.ask != .DeleteFolder && l.ask != .Color
+        let mono = row.kind == 1 || l.ask != .Commands && l.ask != .Add && l.ask != .More && l.ask != .Copy && l.ask != .Forget && l.ask != .Delete && l.ask != .Color
         let keys = (l.ask == .Commands || l.ask == .Add || l.ask == .More) && row.kind == 0 && !row.note.is_empty()
         let note = if row.kind == 2 { "environment" } else { c.cut(.Small, row.note, r.w * 6 / 10) }
         let nw = if keys { keycaps_width(c, row.note) } else { c.width(.Small, note) }
-        let ink = if l.ask == .Method { t.method(row.name) } else if l.ask == .Color && row.at > 0 { paints(t)[row.at - 1] } else if (l.ask == .Forget || l.ask == .Delete || l.ask == .DeleteFolder) && i == 1 { t.red } else { t.text }
+        let ink = if l.ask == .Method { t.method(row.name) } else if l.ask == .Color && row.at > 0 { paints(t)[row.at - 1] } else if (l.ask == .Forget || l.ask == .Delete) && i == 1 { t.red } else { t.text }
         let name = c.cut(if mono { .Mono } else { .Text }, row.name, r.x + r.w - 32 - nw - x)
         let _ = c.text(if mono { .Mono } else { .Text }, x, y + if mono { 4 } else { 5 }, name, ink)
         if keys { let _ = keycaps(mut c, t, r.x + r.w - 14 - nw, y + 6, row.note, if on { t.edge } else { t.line }) } else {

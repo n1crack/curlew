@@ -431,6 +431,8 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             continue
                         } }
                         s.save(name, r) catch { curlew.request.Problem { text } => {
+                            // It never got its file, so it has no name either
+                            if a.name == name && !s.names().contains(name) { a.name = "" }
                             a.say(text)
                             continue
                         } }

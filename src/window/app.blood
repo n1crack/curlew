@@ -13,10 +13,10 @@ pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelle
 pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, DeleteFolder, Color, Import, Export }
+pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, Color, Import, Export }
 
 /// Asked in a small box at the button it belongs to. The others take the whole bar.
-pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .Forget | .DeleteFolder | .Color => true, _ => false } }
+pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .Forget | .Delete | .Color => true, _ => false } }
 
 /// Small boxes with nothing but a line to type in.
 pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar }
@@ -103,6 +103,7 @@ pub enum Pick {
     NameTab(u64),
     /// Something to ask about a folder.
     About(str, Ask),
+    Doom(str),
     CloseTab(u64),
     CloseOthers(u64),
     DiscardTab(u64),
@@ -215,6 +216,8 @@ pub struct App {
     /// The keys of both in the order of the list. What is dragged, and what is getting a name.
     order: Vec<str> = []
     held: str = ""
+    /// What the question about deleting is about, by its key.
+    doomed: str = ""
     naming: Option<Naming> = Option.None
     /// Folders that are closed in the list, and the rows it has now.
     shut: Vec<str> = []
@@ -235,6 +238,8 @@ pub struct App {
     /// The folder a question is about, and the one a new request goes into.
     folder: str = ""
     place: str = ""
+    /// The name it got while it was still empty; the file that is made later has it.
+    wish: str = ""
     history: Vec<curlew.store.Entry> = []
     kept: Vec<Kept> = []
     /// The history row on show, by its time.
@@ -930,6 +935,7 @@ pub fn App.show(mut a: App, name: str, r: curlew.request.Request) {
     a.rebuild()
     a.name = name.clone()
     a.place = ""
+    a.wish = ""
     a.unfold(name)
     a.saved = if name.is_empty() { "" } else { r.to_text() }
     a.set(r.method, r.url, sheet_of(r))
@@ -987,9 +993,15 @@ pub fn App.saved_as(mut a: App, name: str, text: str) {
     a.leave_on()
 }
 
+/// Writes the request. Without a name it gets one from its address, which can be changed any time.
 fn App.save(mut a: App) {
-    if a.name.is_empty() { return a.ask(.SaveAs) }
     if !a.add_item() { return }
+    if a.name.is_empty() {
+        if a.address().is_empty() { return a.say("Type an address first; an empty request can't be saved") }
+        let own = if a.wish.is_empty() { name_from(a.address()) } else { a.wish.clone() }
+        a.name = curlew.exchange.free_name(if a.place.is_empty() { own } else { "${a.place}/$own" }, [n.0.clone() for n in a.names])
+        a.wish = ""
+    }
     a.effects.push(.Save { name: a.name.clone(), text: a.file_text() })
 }
 
@@ -1152,16 +1164,15 @@ priv fn App.refill(mut a: App) {
                 at = to
             }
         }
-        .Delete => for one in ["Keep it", "Delete ${a.name}"] { rows.push(Choice { name: one.clone() }) },
         .Forget => for one in ["Keep it", "Clear the history"] { rows.push(Choice { name: one.clone() }) },
         .Type => for i in 0..TYPES.len() { if hit(TYPES[i].0, q) { rows.push(Choice { name: TYPES[i].0.clone(), note: TYPES[i].1.clone(), at: i }) } },
         .Auth => for i in 0..AUTHS.len() { if hit(AUTHS[i].0, q) { rows.push(Choice { name: AUTHS[i].0.clone(), note: AUTHS[i].1.clone(), at: i }) } },
         .Add => for i in 0..ADDS.len() { if hit(ADDS[i].0, q) { rows.push(Choice { name: ADDS[i].0.clone(), note: ADDS[i].1.clone(), at: i }) } },
         .More => for i in 0..MORE.len() { if hit(MORE[i].0, q) { rows.push(Choice { name: MORE[i].0.clone(), note: MORE[i].1.clone(), at: i }) } },
         .KeepAnswer | .NewEnv | .NewVar | .Import | .Export => {}
-        .DeleteFolder => {
-            let count = [n.0.clone() for n in a.names if n.0.starts_with("${a.folder}/")].len()
-            for one in ["Keep it", if count == 0 { "Delete ${a.folder}" } else { "Delete it and $count request${if count == 1 { "" } else { "s" }}" }] { rows.push(Choice { name: one.clone() }) }
+        .Delete => {
+            let count = [n.0.clone() for n in a.names if is_folder(a.doomed) && n.0.starts_with(a.doomed)].len()
+            for one in ["Keep it", if count == 0 { "Delete it" } else { "Delete it and $count request${if count == 1 { "" } else { "s" }}" }] { rows.push(Choice { name: one.clone() }) }
         }
         .Color => for i in 0..COLORS.len() { if hit(COLORS[i], q) { rows.push(Choice { name: COLORS[i].clone(), at: i }) } },
         .Copy => for i in 0..COPIES.len() { if hit(COPIES[i], q) { rows.push(Choice { name: COPIES[i].clone(), at: i }) } },
@@ -1262,7 +1273,6 @@ priv fn App.choose(mut a: App, send: bool) {
             a.env = if row.name == "none" { "" } else { row.name.clone() }
             a.effects.push(.Values)
         }
-        .Delete => if at == 1 { a.effects.push(.Remove(a.name.clone())) },
         .Method => a.method = row.name.clone(),
         .Find => {
             a.needle = typed.clone()
@@ -1304,7 +1314,7 @@ priv fn App.choose(mut a: App, send: bool) {
             a.effects.push(.Settings)
             a.touch_all()
         }
-        .DeleteFolder => if at == 1 { a.effects.push(.RemoveFolder(a.folder.clone())) },
+        .Delete => if at == 1 { a.effects.push(if is_folder(a.doomed) { .RemoveFolder(bare_key(a.doomed)) } else { .Remove(a.doomed.clone()) }) },
         .SaveAs | .KeepAnswer | .NewEnv | .NewVar | .Import | .Export => {}
     }
 }
@@ -1425,7 +1435,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Rename => a.name_tab(),
         .Delete => {
             if a.name.is_empty() { return a.say("This request isn't saved yet") }
-            a.ask(.Delete)
+            a.doom(a.name.clone())
         }
         .All => a.ask(.Commands),
         .Answer => a.hide_answer(!a.answer_off),
@@ -2186,13 +2196,17 @@ pub fn App.list_box(a: App) -> Rect {
         }
         if !is_small(list.ask) { return rect(l.x, l.y, l.w, rows_h) }
         let at = a.layout()
-        let w = std.num.min(match list.ask { .Method => 230, .Type => 380, .Auth => 340, .Copy | .Add | .Forget => 240, .More => 230, _ => 260 }, a.w - 24)
+        let w = std.num.min(match list.ask { .Method => 230, .Type => 380, .Auth => 340, .Copy | .Add | .Forget => 240, .More => 230, .Delete => if list.rows.len() > 1 && list.rows[1].name.len() > 9 { 230 } else { 160 }, _ => 260 }, a.w - 24)
         let (x, y) = if a.vars_open() && list.ask == .NewEnv && a.side_rect(0).w > 0 { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
             .Method => (at.method.x, l.y),
             .Forget => (a.past_clear().x + a.past_clear().w - w, a.past_clear().y + 30),
             .NewVar => (at.body.x + 12, at.body.y + 8),
             .More => (std.num.max(at.rail.x + at.rail.w - 62, 14), a.side_y() + 30),
-            .DeleteFolder | .Color => (DOCK + 10, a.side_y() + 28),
+            .Delete | .Color => {
+                let r = a.spot_of(if list.ask == .Color { "${a.folder}/" } else { a.doomed.clone() })
+                let high = rows_h - 33
+                (std.num.min(r.x, a.w - w - 12), if r.y + r.h + 2 + high > a.h - 30 { r.y - high - 2 } else { r.y + r.h + 2 })
+            }
             .Env | .NewEnv => (at.env.x + at.env.w - w, at.env.y + at.env.h + 4),
             _ => {
                 let b = a.tool_rect(match list.ask { .Auth => 0, .Type => 1, .Add => 2, _ => TOOLS })
@@ -2635,7 +2649,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("", .Line))
             rows.push(("Duplicate", .OpenAnd(name.clone(), .Duplicate)))
             rows.push(("Rename", .NameRow(name.clone())))
-            rows.push(("Delete…", .OpenAnd(name.clone(), .Delete)))
+            rows.push(("Delete…", .Doom(name.clone())))
         }
         .Folder(_) | .Dock(_) => {
             let name = if z is .Folder(i) { a.branches[i].name.clone() } else if z is .Dock(n) && n >= DOCK_FIRST { a.collections()[n - DOCK_FIRST].clone() } else { return }
@@ -2646,7 +2660,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("Rename", .NameRow("$name/")))
             if !name.contains("/") { rows.push(("Color…", .About(name.clone(), .Color))) }
             rows.push(("Export…", .ExportFolder(name.clone())))
-            rows.push(("Delete…", .About(name.clone(), .DeleteFolder)))
+            rows.push(("Delete…", .Doom("$name/")))
         }
         .Past(i) => {
             rows.push(("Open", .Again(i)))
@@ -2775,6 +2789,7 @@ pub fn App.picked(mut a: App, i: u64) {
             a.run(.New)
             a.place = folder.clone()
         }
+        .Doom(key) => a.doom(key),
         .About(folder, what) => {
             a.folder = folder.clone()
             a.ask(what)

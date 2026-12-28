@@ -225,7 +225,7 @@ class Window(Base):
         s.press("Ctrl", "Shift", "b")
         got = json.loads(s.copied())
         self.assertEqual((got["method"], got["headers"]["x-a"], json.loads(got["body"])), ("POST", "1", {"name": "Ada", "age": 36}))
-        s.press("Ctrl", "s")
+        s.press("Ctrl", "Shift", "s")
         s.type("users/add\n")
         self.wait_for(lambda: self.saved("users/add"), "the saved file")
         self.assertTrue(self.saved("users/add").startswith(f"POST 127.0.0.1{self.at}/echo\nContent-Type: application/json\nX-A: 1\n\n{{"))
@@ -238,8 +238,7 @@ class Window(Base):
         s.press("Alt", "2")
         s.type("\nığşİçöü")
         s.press("Ctrl", "s")
-        s.type("tr\n")
-        self.wait_for(lambda: self.saved("tr").endswith("ığşİçöü\n"), "Turkish letters in the file")
+        self.wait_for(lambda: self.saved("x.dev").endswith("ığşİçöü\n"), "Turkish letters in the file")
 
     def test_window_cancels_at_once(self):
         s = self.window()
@@ -462,7 +461,7 @@ class Window(Base):
         s.type('{"n": 1')
         s.press("Ctrl", "Enter")
         self.wait_for(lambda: b"/echo" in self.run_it("history").stdout, "the request")
-        s.press("Ctrl", "s")
+        s.press("Ctrl", "Shift", "s")
         s.type("made\n")
         self.wait_for(lambda: self.saved("made") == f'POST 127.0.0.1{self.at}/echo?q=1\nX-A: 7\nAuthorization: Bearer secret\n\n{{"n": 1}}\n', "all four parts in the file")
 
@@ -480,8 +479,7 @@ class Window(Base):
         s.press("Ctrl", "s")
         s.press("Escape")
         s.press("Ctrl", "s")
-        s.type("x\n")
-        self.wait_for(lambda: self.saved("x") == "GET {{host}}/echo\n", "the saved request")
+        self.wait_for(lambda: self.saved("echo") == "GET {{host}}/echo\n", "the saved request")
 
     def test_window_renames_deletes_and_keeps_answers(self):
         self.run_it("import", "a", f"curl http://127.0.0.1{self.at}/echo")

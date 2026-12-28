@@ -80,10 +80,9 @@ pub fn App.leave_on(mut a: App) {
     a.save()
 }
 
-/// Saving didn't work, or its name wasn't given: then nothing leaves.
+/// Saving didn't work: then nothing leaves.
 pub fn App.leave_check(mut a: App) {
-    let naming = if a.list is .Some(l) { l.ask == .SaveAs } else { false }
-    if a.leave.going && a.effects.is_empty() && !naming { a.leave = Leave {} }
+    if a.leave.going && a.effects.is_empty() { a.leave = Leave {} }
 }
 
 /// The title, what is said under it, and the word on the button that saves.
@@ -159,7 +158,7 @@ test "nothing unsaved goes without a question" {
     a.run(.Close)
     press_leave(mut a, KEEP)
     assert !write(mut a) && a.name.is_empty() && !a.leave.going
-    // Two tabs, one without a name: it's asked for, and giving up on that keeps the window
+    // Two tabs, one without a name: it gets one, and both are saved
     a.show("b", curlew.request.Request { method: "GET", url: "x.dev/b" })
     a.focus(.Line)
     a.key(.Text("1"), Mods {})
@@ -167,13 +166,6 @@ test "nothing unsaved goes without a question" {
     a.key(.Text("n"), Mods {})
     a.run(.Quit)
     assert a.leave.open && a.leave_words().2 == "Save all"
-    a.key(.Enter, Mods {})
-    assert a.list is .Some(l) && l.ask == .SaveAs
-    a.key(.Escape, Mods {})
-    assert !write(mut a) && !a.leave.going && a.unsaved() == 2
-    a.run(.Quit)
-    a.key(.Enter, Mods {})
-    a.key(.Text("new"), Mods {})
     a.key(.Enter, Mods {})
     assert write(mut a) && a.unsaved() == 0
     // Or everything goes

@@ -130,11 +130,26 @@ priv fn App.start_name(mut a: App, what: Named, text: str) {
     a.touch_all()
 }
 
-/// The tab on show. A request without a file gets one with its name.
+/// The last part of an address that is a word, or its host: `orders` for https://x.dev/orders/42?page=2.
+pub fn name_from(address: str) -> str {
+    let rest = address[(if (try address.find("://")) is .Ok(i) { i + 3 } else { 0 })..].clone()
+    let path = rest[..std.num.min(rest.find("?") ?? rest.len(), rest.find("#") ?? rest.len())].clone()
+    let out = "request"
+    for part in path.split("/") {
+        // Neither a number nor a variable says what the request does
+        let word = part[..part.find(":") ?? part.len()].trim().clone()
+        if word.is_empty() || word.starts_with(".") || word.contains("{") || word.contains("\\") || word.len() > 60 { continue }
+        let digits = [i for i in 0..word.len() if word.byte(i) >= '0' && word.byte(i) <= '9'].len()
+        if out != "request" && digits * 2 >= word.len() { continue }
+        out = word
+    }
+    out
+}
+
+/// The tab on show. A request without a file gets one with its name, once it has an address.
 pub fn App.name_tab(mut a: App) {
     if a.page != .Request { return }
-    if a.name.is_empty() && a.address().is_empty() { return a.say("Type an address first; an empty request can't be saved") }
-    a.start_name(.Tab, own_of(a.name))
+    a.start_name(.Tab, if a.name.is_empty() { a.wish.clone() } else { own_of(a.name) })
 }
 
 /// A request or a folder in the list.
@@ -162,13 +177,38 @@ pub fn App.named_row(a: App) -> Option<u64> {
 pub fn App.name_rect(a: App) -> Rect {
     let .Some(n) = a.naming else { return Rect {} }
     if n.what == .Tab { return a.tab_rect(a.tab).inset(3) }
-    let r = a.layout().rail
     let .Some(i) = a.named_row() else { return Rect {} }
+    a.row_rect(i)
+}
+
+/// A row of the list, from where its text starts; empty when it's out of sight.
+priv fn App.row_rect(a: App, i: u64) -> Rect {
+    let r = a.layout().rail
     let (first, shown) = a.rail_rows()
     let from = a.names_from()
     if r.is_empty() || i < from || i >= from + shown { return Rect {} }
     let left = a.row_left(a.branches[i]) - 5
     rect(left, first + (i - from).to_i64() * 26 + 1, r.x + r.w - 8 - left, 24)
+}
+
+/// Asks whether a request or a folder may go.
+pub fn App.doom(mut a: App, key: str) {
+    a.doomed = key.clone()
+    a.ask(.Delete)
+}
+
+/// Where a question about something in the list is asked: at its row, its icon or its tab.
+pub fn App.spot_of(a: App, key: str) -> Rect {
+    if a.branches.find_index({ b => b.key() == key }) is .Some(i) {
+        let r = a.row_rect(i)
+        if !r.is_empty() { return r }
+    }
+    if is_folder(key) && a.collections().find_index({ f => f == bare_key(key) }) is .Some(n) {
+        let r = a.dock_icon(DOCK_FIRST + n)
+        if !r.is_empty() { return rect(DOCK + 6, r.y, 0, 24) }
+    }
+    if a.tab_of(key) is .Some(i) { return a.tab_rect(i) }
+    rect(DOCK + 10, a.side_y(), 0, 24)
 }
 
 priv fn App.name_scroll(a: App) -> u64 {
@@ -232,6 +272,11 @@ pub fn App.name_key(mut a: App, k: Key, m: Mods) -> bool {
         .Enter | .Tab => a.keep_name(false),
         .Text(t) => {
             let letter = curlew.request.lower(t)
+            // What can't be a name stays there with its reason, instead of being saved under another one
+            if m.ctrl && !m.shift && letter == "s" {
+                a.keep_name(false)
+                return a.naming.is_some()
+            }
             if m.ctrl && (letter == "c" || letter == "x") {
                 if edit.selected().is_empty() { return true }
                 a.effects.push(.Clip(edit.selected()))
@@ -265,6 +310,7 @@ pub fn App.keep_name(mut a: App, leaving: bool) {
     let (from, under) = match n.what { .Tab => (a.name.clone(), if a.name.is_empty() { a.place.clone() } else { folder_of(a.name) }), .Row(key) => (key.clone(), parent(key)), .Folder(up) => ("", up.clone()) }
     let folder = is_folder(from) || n.what is .Folder(_)
     let to = "${if under.is_empty() { "" } else { "$under/" }}$typed"
+    if typed.is_empty() && n.what == .Tab && from.is_empty() { a.wish = "" }
     if typed.is_empty() || (to == bare_key(from) && !from.is_empty()) { return a.drop_name() }
     let trouble = if a.order.find_index({ k => k == (if folder { "$to/" } else { to }) }).is_some() { "\"$to\" is already there" } else { try { curlew.store.check_name(to)?; "" } catch { curlew.request.Problem { text } => text.clone() } }
     if !trouble.is_empty() {
@@ -278,6 +324,10 @@ pub fn App.keep_name(mut a: App, leaving: bool) {
     a.touch_all()
     if what is .Folder(_) { return a.effects.push(.MakeFolder(to)) }
     if from.is_empty() {
+        if a.address().is_empty() {
+            a.wish = typed
+            return
+        }
         a.name = to
         return a.save()
     }
@@ -387,4 +437,57 @@ test "two clicks on a tab change its name in the tab" {
     a.key(.Text("why"), Mods {})
     a.key(.Text("s"), Mods { ctrl: true })
     assert a.naming.is_none() && a.name == "why" && a.effects[0] is .Save { name: "why", .. }
+}
+
+test "deleting is asked about at the row itself" {
+    let a = shop()
+    let (first, _) = a.rail_rows()
+    for one in [("orders/", 0i64), ("orders/list", 2), ("login", 5)] {
+        a.effects.clear()
+        a.doom(one.0)
+        let b = a.list_box()
+        assert b.y == first + one.1 * 26 + 27 && a.effects.is_empty()
+        a.pressed(b.x + 30, b.y + 45, 1, Mods {})
+        assert a.list.is_none() && a.effects.len() == 1
+    }
+    assert a.effects[0] is .Remove("login")
+    // Enter keeps it
+    a.doom("orders/")
+    assert a.list is .Some(l) && l.rows[1].name == "Delete it and 2 requests"
+    a.effects.clear()
+    a.key(.Enter, Mods {})
+    assert a.effects.is_empty() && a.list.is_none()
+    // Low in the window it opens upwards, and without the list it's at the tab
+    a.h = 260
+    a.doom("login")
+    assert a.list_box().y + a.list_box().h < first + 5 * 26
+    a.h = 760
+    a.show("login", curlew.request.Request { url: "x.dev" })
+    a.run(.Rail)
+    a.run(.Delete)
+    assert a.list_box().y > a.tab_rect(0).y && a.list_box().y < 100
+}
+
+test "saving never asks for a name" {
+    let a = shop()
+    a.run(.New)
+    a.run(.Save)
+    assert a.list.is_none() && a.effects.is_empty() && !a.notice.is_empty()
+    // A name that came first waits for the address
+    a.run(.Rename)
+    a.key(.Text("mine"), Mods {})
+    a.key(.Enter, Mods {})
+    assert a.tab_label(a.tab).1 == "mine" && !a.is_blank() && a.effects.is_empty()
+    a.focus(.Line)
+    a.key(.Text("x.dev/a"), Mods {})
+    a.run(.Save)
+    assert a.name == "mine" && a.effects[0] is .Save { name: "mine", .. } && a.list.is_none()
+    // Without one it comes from the address, and never takes the place of another request
+    a.show("", curlew.request.Request { url: "https://x.dev/login?next=1" })
+    a.run(.Save)
+    assert a.name == "login 2"
+    for one in [("https://x.dev/orders/1042?a=/b", "orders"), ("google.com", "google.com"), ("{{host}}/users/{{id}}", "users"), ("http://localhost:3000/", "localhost"), ("{{host}}", "request"), ("https://10.0.0.1/", "10.0.0.1"), (":3000", "request")] {
+        assert name_from(one.0) == one.1
+        curlew.store.check_name(name_from(one.0))?
+    }
 }
