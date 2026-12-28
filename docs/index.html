@@ -14,71 +14,136 @@
 <meta property="og:image:height" content="640">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fbf8f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1917" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="https://usecurlew.com/">
 <link rel="icon" type="image/svg+xml" href="assets/icon-small.svg">
 <style>
-:root{--bg:#fbf8f1;--sunk:#f1e7d3;--line:#e2d8c3;--text:#13201d;--mute:#5c6b66;--link:#955c05;--bill:#c9820f;--head:#13201d}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1917;--sunk:#17231f;--line:#2c3d38;--text:#ede6d6;--mute:#9ba8a1;--link:#e9a932;--bill:#e9a932;--head:#f1e7d3}}
+:root{--bg:#fbf8f1;--sunk:#f1e7d3;--line:#e2d8c3;--text:#13201d;--mute:#5c6b66;--link:#8a5504;--bill:#c9820f;--head:#13201d;--bar:#cbbd9e}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1917;--sunk:#17231f;--line:#2c3d38;--text:#ede6d6;--mute:#9ba8a1;--link:#e9a932;--bill:#e9a932;--head:#f1e7d3;--bar:#41564f}}
 *{box-sizing:border-box;margin:0}
-html{-webkit-text-size-adjust:100%}
-body{background:var(--bg);color:var(--text);font:1.0625rem/1.6 ui-sans-serif,system-ui,"Segoe UI",sans-serif;overflow-x:hidden}
-a{color:var(--link);text-underline-offset:.2em}
-a:focus-visible{outline:3px solid var(--bill);outline-offset:3px;border-radius:2px}
-code,pre{font-family:ui-monospace,"Cascadia Mono","SF Mono",Menlo,monospace}
-.wrap{max-width:68rem;margin:0 auto;padding:0 clamp(1.25rem,5vw,3rem)}
-nav{display:flex;align-items:center;justify-content:space-between;padding-block:1.25rem}
-nav b{font-size:1.2rem;letter-spacing:-.02em}
-nav a.home{display:flex;align-items:center;gap:.5rem;color:var(--text);text-decoration:none}
-nav svg{width:1.75rem;height:1.75rem;flex:none}
-nav .h{fill:var(--head)}nav .b{fill:var(--bill)}
-.top{max-width:84rem}
-.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:clamp(1.5rem,4vw,3.5rem);align-items:center;padding-block:clamp(1.5rem,4vw,3.5rem) clamp(3rem,7vw,5rem)}
-.shot{display:block;border:1px solid var(--line);border-radius:.6rem;overflow:hidden;box-shadow:0 1.25rem 3rem -1.25rem rgb(19 32 29/.35)}
-.shot img{display:block;width:100%;height:auto}
-h1{font-size:clamp(2.5rem,5vw,4.1rem);line-height:1.04;letter-spacing:-.04em;font-weight:750;text-wrap:balance}
-.hero p{max-width:29rem;margin-top:1.4rem;font-size:1.2rem;color:var(--mute)}
-.go{display:inline-block;margin-top:2rem;padding:.75rem 1.3rem;border-radius:.5rem;background:#e9a932;color:#13201d;font-weight:650;text-decoration:none}
-.go:hover{background:#f3ba4e}
-.term.get{margin-top:2rem;padding:.8rem 1rem;font-size:.9rem;user-select:all}
-.hero .note{margin-top:1rem;font-size:.95rem}
-.get+.go{margin-top:1rem}
-.film{margin-top:2rem}
-nav .links{display:flex;gap:1.25rem}
-.term{background:#13201d;color:#ede6d6;border:1px solid #2c3d38;border-radius:.75rem;padding:clamp(1rem,3vw,1.75rem);overflow-x:auto;font-size:.95rem;line-height:1.65}
-.term .p{color:#e9a932}.term .d{color:#9ba8a1}.term .g{color:#8fcf9f}.term .k{color:#8cc7d6}.term .n{color:#e9c46a}
-section,section.wrap{padding-block:clamp(3rem,7vw,5rem)}
-code{white-space:nowrap}
-h2{font-size:clamp(1.7rem,4vw,2.5rem);line-height:1.12;letter-spacing:-.03em;text-wrap:balance}
+html{-webkit-text-size-adjust:100%;scroll-padding-top:4rem}
+@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+body{background:var(--bg);color:var(--text);font:1.0625rem/1.6 ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+a{color:var(--link);text-underline-offset:.2em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid var(--bill);outline-offset:3px;border-radius:3px}
+code,pre,kbd{font-family:ui-monospace,"Cascadia Mono","SF Mono",Menlo,monospace}
+code{white-space:nowrap;font-size:.93em}
+button{font:inherit;color:inherit;cursor:pointer}
+.wrap{max-width:78rem;margin-inline:auto;padding-inline:clamp(1.25rem,4vw,3rem)}
+.skip{position:absolute;left:-99rem}
+.skip:focus{left:1rem;top:1rem;z-index:3;background:var(--bg);padding:.5rem 1rem}
+
+.bar{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line)}
+@supports (animation-timeline:scroll()){
+  .bar{border-color:transparent;animation:edge linear both;animation-timeline:scroll();animation-range:0 4rem}
+  @keyframes edge{to{border-color:var(--line)}}
+}
+.bar .wrap{display:flex;align-items:center;gap:1.75rem;height:4rem}
+.bar a{color:var(--text);text-decoration:none;font-size:.98rem}
+.bar nav{display:flex;align-items:center;gap:1.75rem;margin-left:auto}
+.bar nav a:not(.go):hover{color:var(--link)}
+.home{display:flex;align-items:center;gap:.5rem}
+.home b{font-size:1.2rem;letter-spacing:-.02em}
+.home svg{width:1.75rem;height:1.75rem}
+.home .h{fill:var(--head)}.home .b{fill:var(--bill)}
+.bar .go{padding:.4rem .95rem;border-radius:.4rem;background:#e9a932;color:#13201d;font-weight:650}
+.bar .go:hover{background:#f3ba4e}
+
+h1{font-size:clamp(2.6rem,6.2vw,5.1rem);line-height:1;letter-spacing:-.045em;font-weight:750;text-wrap:balance}
+h2{font-size:clamp(1.75rem,3.4vw,2.6rem);line-height:1.1;letter-spacing:-.03em;text-wrap:balance}
+.hero{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:1.75rem clamp(2rem,5vw,5rem);align-items:end;padding-block:clamp(2rem,5vw,4.5rem) clamp(2rem,4vw,3rem)}
+.lead{font-size:1.2rem;line-height:1.5;color:var(--mute)}
+.get{display:flex;align-items:center;margin-top:1.4rem;background:#13201d;color:#ede6d6;border:1px solid #2c3d38;border-radius:.5rem}
+.get code{flex:1;min-width:0;white-space:normal;padding:.85rem 1rem;font-size:.84rem}
+.get button{align-self:stretch;min-width:5.2rem;border:0;border-left:1px solid #2c3d38;background:none;color:#e9a932;font-size:.92rem;font-weight:600}
+.get button:hover{background:#1f2d29}
+.note{color:var(--mute);font-size:.95rem;margin-top:.8rem}
+.shot{position:relative}
+.shot img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:.6rem;box-shadow:0 2rem 4rem -2rem rgb(19 32 29/.4)}
+.shot button{position:absolute;left:50%;bottom:1.25rem;transform:translateX(-50%);padding:.55rem 1.2rem;border:0;border-radius:.4rem;background:#e9a932;color:#13201d;font-weight:650}
+.shot button:hover{background:#f3ba4e}
+
+section{padding-block:clamp(3.5rem,8vw,6.5rem)}
+.sunk{background:var(--sunk);border-block:1px solid var(--line)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:clamp(1.75rem,5vw,5rem);align-items:center}
+.two.flip{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
+.two.flip>:first-child{order:1}
 section p{max-width:36rem;margin-top:1rem}
-.two{display:grid;grid-template-columns:1fr 1.15fr;gap:clamp(1.5rem,5vw,4rem);align-items:center}
-.two>*{min-width:0}
-table{width:100%;border-collapse:collapse;margin-top:2rem;font-variant-numeric:tabular-nums}
-th,td{text-align:left;padding:.8rem 1rem .8rem 0;border-bottom:1px solid var(--line)}
-thead th,td{white-space:nowrap}
+.term{background:#13201d;color:#ede6d6;border:1px solid #2c3d38;border-radius:.6rem;padding:clamp(1rem,2.5vw,1.6rem);overflow-x:auto;font-size:.95rem;line-height:1.65}
+.term .p{color:#e9a932}.term .d{color:#9ba8a1}.term .g{color:#8fcf9f}.term .k{color:#8cc7d6}.term .n{color:#e9c46a}
+.keys{display:grid;grid-template-columns:max-content 1fr;gap:.7rem 1.5rem;align-items:baseline}
+.keys dd{margin:0}
+kbd{display:inline-block;padding:.05rem .5rem;border:1px solid var(--line);border-bottom-width:2px;border-radius:.3rem;background:var(--bg);font-size:.88rem}
+table{width:100%;border-collapse:collapse;margin-top:2.25rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:.65rem 1.5rem .65rem 0;border-bottom:1px solid var(--line);white-space:nowrap}
+thead th{color:var(--mute);font-weight:500}
 tbody th{font-weight:400}
+th:first-child{width:22%}
+td::after{content:"";display:block;height:.4rem;margin-top:.3rem;min-width:2px;width:calc(var(--share)*100%);background:var(--bar)}
 .own th,.own td{font-weight:700}
-.note{color:var(--mute);font-size:.95rem}
-.sunk{background:var(--sunk)}
-ul{padding-left:1.1rem;margin-top:1rem;max-width:36rem}li{margin-top:.4rem}
-footer{padding-block:2.5rem;color:var(--mute);border-top:1px solid var(--line)}
-@media (max-width:56rem){.two,.hero{grid-template-columns:minmax(0,1fr)}.hero{padding-top:1rem}.term{font-size:.85rem}}
+.own td::after{background:var(--bill)}
+.limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.75rem clamp(2rem,5vw,5rem);margin-top:2rem}
+.limits dt{font-weight:700}
+.limits dd{margin:.2rem 0 0;color:var(--mute)}
+footer{border-top:1px solid var(--line);color:var(--mute);font-size:.95rem}
+footer .wrap{display:flex;flex-wrap:wrap;gap:.75rem 1.75rem;padding-block:2rem}
+footer span{margin-right:auto}
+@media (max-width:60rem){.two,.two.flip,.hero{grid-template-columns:minmax(0,1fr)}.two.flip>:first-child{order:0}}
+@media (max-width:48rem){.bar .far{display:none}.bar nav{gap:1.1rem}.limits{grid-template-columns:minmax(0,1fr)}.get code,.term{font-size:.82rem}.get button{min-width:4.4rem}th,td{padding-right:.8rem}.shot button{bottom:.6rem;padding:.35rem .9rem;font-size:.9rem}}
 </style>
 </head>
 <body>
-<div class="wrap top">
-  <nav><a class="home" href="./"><svg viewBox="50 34 440 440" aria-hidden="true"><path class="b" d="M278.3 80.9 C315.2 111.9 450.7 261.1 473.8 361 A9 9 0 0 1 457 367.2 C422 299.9 366.5 254.7 318.4 216.4Z"/><path class="h" fill-rule="evenodd" d="M83 118.9 A128 128 0 1 1 178.1 305.7 A20 20 0 0 0 155.4 327.4 A300 300 0 0 0 201.4 461 L73.8 461 A384 384 0 0 1 83 118.9Z M220 141 a20 20 0 1 0 40 0 a20 20 0 1 0 -40 0Z"/></svg><b>curlew</b></a><span class="links"><a href="https://github.com/n1crack/curlew/blob/main/docs/BENCHMARKS.md">Benchmarks</a><a href="https://github.com/n1crack/curlew">GitHub</a></span></nav>
-  <header class="hero">
-    <div>
-    <h1>API requests, without the weight</h1>
-    <p>Curlew is an API client with a desktop window, a command line and an MCP server for AI agents. All of it is one 3.4 MB file, and you don't need an account.</p>
-    <pre class="term get" tabindex="0" aria-label="Install command for Linux">curl -fsSL https://usecurlew.com/install.sh | sh</pre>
-    <a class="go" href="https://github.com/n1crack/curlew#readme">Read the guide</a>
-    <p class="note">For Linux and WSL2. No sudo. <a href="install.sh">Read the script</a> first, or take the file from the <a href="https://github.com/n1crack/curlew/releases/latest">latest release</a>.</p>
-    </div>
-    <a class="shot" href="assets/window-dark.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png"><img src="assets/window-light.png" width="1200" height="700" alt="The Curlew window: saved requests and history on the left, a POST request in the middle, and its coloured JSON answer on the right."></picture></a>
-  </header>
-</div>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="bar"><div class="wrap">
+  <a class="home" href="./"><svg viewBox="50 34 440 440" aria-hidden="true"><path class="b" d="M278.3 80.9 C315.2 111.9 450.7 261.1 473.8 361 A9 9 0 0 1 457 367.2 C422 299.9 366.5 254.7 318.4 216.4Z"/><path class="h" fill-rule="evenodd" d="M83 118.9 A128 128 0 1 1 178.1 305.7 A20 20 0 0 0 155.4 327.4 A300 300 0 0 0 201.4 461 L73.8 461 A384 384 0 0 1 83 118.9Z M220 141 a20 20 0 1 0 40 0 a20 20 0 1 0 -40 0Z"/></svg><b>curlew</b></a>
+  <nav aria-label="Main">
+    <a class="far" href="#window">Window</a>
+    <a class="far" href="#command-line">Command line</a>
+    <a class="far" href="#agents">AI agents</a>
+    <a class="far" href="#benchmarks">Benchmarks</a>
+    <a href="https://github.com/n1crack/curlew">GitHub</a>
+    <a class="go" href="#install">Install</a>
+  </nav>
+</div></header>
+<main id="main">
 <div class="wrap">
+  <div class="hero">
+    <h1>API requests, without the weight</h1>
+    <div id="install">
+      <p class="lead">Curlew is an API client with a desktop window, a command line and an MCP server for AI agents. All of it is one 3.4 MB file, and you don't need an account.</p>
+      <div class="get"><code tabindex="0">curl -fsSL https://usecurlew.com/install.sh | sh</code><button type="button" id="copy" hidden>Copy</button></div>
+      <p class="note">For Linux and WSL2, without sudo. <a href="install.sh">Read the script</a> or <a href="https://github.com/n1crack/curlew/releases/latest">download the file</a>.</p>
+    </div>
+  </div>
+  <div class="shot">
+    <picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png"><img src="assets/window-light.png" width="1200" height="700" alt="The Curlew window: saved requests and history on the left, a POST request in the middle, and its coloured JSON answer on the right."></picture>
+    <button type="button" id="film" hidden>Watch it work</button>
+  </div>
+</div>
+<section id="window"><div class="wrap two">
+  <div>
+    <h2>A window that opens in a blink</h2>
+    <p><code>curlew window</code> shows its first picture in about 10 ms, then rests at 7 MB of memory and no CPU. There is no browser engine inside. Curlew draws every pixel itself, and only the ones that changed.</p>
+    <p>The history shows what you sent, what your terminal sent and what your agent sent.</p>
+  </div>
+  <dl class="keys">
+    <dt><kbd>Ctrl K</kbd></dt><dd>Find any command</dd>
+    <dt><kbd>Ctrl P</kbd></dt><dd>Open a saved request</dd>
+    <dt><kbd>Ctrl E</kbd></dt><dd>Switch environment</dd>
+    <dt><kbd>Ctrl F</kbd></dt><dd>Find in the answer</dd>
+    <dt><kbd>Ctrl V</kbd></dt><dd>Paste a cURL command into the address to read it</dd>
+    <dt><kbd>Ctrl Shift C</kbd></dt><dd>Copy the request as cURL</dd>
+  </dl>
+</div></section>
+<div class="sunk"><section id="command-line"><div class="wrap two flip">
+  <div>
+    <h2>Short to type, easy to pipe</h2>
+    <p>Write <code>key=value</code> and Curlew builds the JSON. Headers, forms and query parameters are as short.</p>
+    <p>In a terminal you get status, time and colour. In a pipe you get the body alone, byte for byte.</p>
+    <p><a href="https://github.com/n1crack/curlew#send-a-request">All the ways to write a request</a></p>
+  </div>
 <pre class="term" tabindex="0" aria-label="Example: sending a request"><span class="p">$</span> curlew :3000/users name=Ada age:=36
 
 <span class="g">HTTP 201</span><span class="d">  4 ms  30 B
@@ -89,28 +154,12 @@ Content-Type: application/json</span>
   <span class="k">"name"</span>: <span class="g">"Ada"</span>,
   <span class="k">"age"</span>: <span class="n">36</span>
 }</pre>
-  <section>
-    <h2>It costs almost nothing to run</h2>
-    <table>
-      <thead><tr><th scope="col">One local GET</th><th scope="col">Time</th><th scope="col">Peak memory</th></tr></thead>
-      <tbody>
-        <tr class=own><th scope="row">Curlew</th><td>1.8 ms</td><td>3.1 MB</td></tr>
-        <tr><th scope="row">wget</th><td>3.3 ms</td><td>6.0 MB</td></tr>
-        <tr><th scope="row">curl</th><td>5.9 ms</td><td>12.5 MB</td></tr>
-        <tr><th scope="row">xh</th><td>6.8 ms</td><td>6.7 MB</td></tr>
-        <tr><th scope="row">Restish</th><td>27.2 ms</td><td>27.9 MB</td></tr>
-        <tr><th scope="row">HTTPie</th><td>217 ms</td><td>40.3 MB</td></tr>
-        <tr><th scope="row">Newman (Postman)</th><td>638 ms</td><td>150 MB</td></tr>
-        <tr><th scope="row">Bruno CLI</th><td>1,032 ms</td><td>248 MB</td></tr>
-      </tbody>
-    </table>
-    <p class="note">Medians on Linux x86-64 under WSL2, with the server on the same machine. Over the internet, the network decides most of the time. <a href="https://github.com/n1crack/curlew/blob/main/docs/BENCHMARKS.md">Method and all results</a></p>
-  </section>
-</div>
-<div class="sunk"><section class="wrap two">
+</div></section></div>
+<section id="files"><div class="wrap two">
   <div>
     <h2>Saved requests are text files</h2>
     <p>Keep them next to your code, review them in a pull request, edit them in any editor. Keys stay in a separate file that you leave out of Git.</p>
+    <p><a href="https://github.com/n1crack/curlew#save-requests">Saving requests and environments</a></p>
   </div>
 <pre class="term" tabindex="0" aria-label="Example: a saved request file"><span class="d"># .curlew/requests/users/add.req</span>
 <span class="p">POST</span> {{host}}/users
@@ -118,34 +167,72 @@ Content-Type: application/json</span>
 <span class="k">Content-Type</span>: application/json
 
 {"name": "Ada"}</pre>
-</section></div>
-<div class="wrap">
-  <section>
-    <h2>A window that opens in a blink</h2>
-    <p><code>curlew window</code> shows its first picture in about 10 ms and rests at 7 MB of memory and no CPU. It has no browser engine inside and doesn't use the graphics card: Curlew draws every pixel itself, and only the ones that changed.</p>
-    <p>Everything has a key, and <code>Ctrl K</code> finds the rest. The history shows what you sent, what your terminal sent and what your agent sent.</p>
-    <picture class="shot film"><source media="(prefers-reduced-motion: reduce)" srcset="assets/window-dark.png"><img src="assets/demo.gif" loading="lazy" width="1200" height="700" alt="The window in use: a saved request is opened and sent, a word is found in its answer, and an address with JSON values is typed and sent."></picture>
-  </section>
-  <section class="two">
-<pre class="term" tabindex="0" aria-label="Example: adding Curlew to Claude Code"><span class="p">$</span> claude mcp add curlew -- \
+</div></section>
+<div class="sunk"><section id="agents"><div class="wrap two flip">
+  <div>
+    <h2>Let an agent call your API</h2>
+    <p>The built-in MCP server runs your saved requests for an AI agent. Curlew gives it the names of your variables, never their values.</p>
+    <p>The agent can't change saved requests through Curlew unless you start it with <code>--write</code>.</p>
+    <p><a href="https://github.com/n1crack/curlew#ai-agents-mcp">What this protects, and what it doesn't</a></p>
+  </div>
+<pre class="term" tabindex="0" aria-label="Example: adding Curlew to Claude Code"><span class="d"># Add it to Claude Code</span>
+<span class="p">$</span> claude mcp add curlew -- \
     curlew mcp --env dev</pre>
-    <div>
-      <h2>Let an agent call your API</h2>
-      <p>The built-in MCP server runs your saved requests for an AI agent. Curlew gives it the names of your variables, never their values.</p>
-      <p>The agent can't change saved requests through Curlew unless you start it with <code>--write</code>.</p>
-    </div>
-  </section>
-  <section>
-    <h2>Early, and honest about it</h2>
-    <ul>
-      <li>Linux only for now, on x86-64 and ARM64, including WSL2.</li>
-      <li>HTTPS works with TLS 1.3 servers. TLS 1.2 is planned.</li>
-      <li>The TLS code hasn't had an independent security audit, so keep production keys out of it.</li>
-      <li>The window is new. It needs X11 or XWayland, and scales in whole steps: 100% or 200%.</li>
-    </ul>
-    <p><a href="https://github.com/n1crack/curlew/blob/main/docs/ROADMAP.md">See the roadmap</a>, or <a href="https://github.com/n1crack/curlew/issues">tell us what is missing</a>.</p>
-  </section>
-  <footer>Curlew is open source under the <a href="https://github.com/n1crack/curlew/blob/main/LICENSE">MIT license</a> and written in <a href="https://github.com/anomalyco/blood">Blood</a>. A curlew is a wading bird with a long, curved bill.</footer>
-</div>
+</div></section></div>
+<section id="benchmarks"><div class="wrap">
+    <h2>It costs almost nothing to run</h2>
+    <table>
+      <thead><tr><th scope="col">One local GET</th><th scope="col">Time</th><th scope="col">Peak memory</th></tr></thead>
+      <tbody>
+        <tr class=own><th scope="row">Curlew</th><td style="--share:0.0018">1.8 ms</td><td style="--share:0.0125">3.1 MB</td></tr>
+        <tr><th scope="row">wget</th><td style="--share:0.0032">3.3 ms</td><td style="--share:0.0241">6.0 MB</td></tr>
+        <tr><th scope="row">curl</th><td style="--share:0.0057">5.9 ms</td><td style="--share:0.0505">12.5 MB</td></tr>
+        <tr><th scope="row">xh</th><td style="--share:0.0066">6.8 ms</td><td style="--share:0.0270">6.7 MB</td></tr>
+        <tr><th scope="row">Restish</th><td style="--share:0.0263">27.2 ms</td><td style="--share:0.1127">27.9 MB</td></tr>
+        <tr><th scope="row">HTTPie</th><td style="--share:0.2102">217 ms</td><td style="--share:0.1625">40.3 MB</td></tr>
+        <tr><th scope="row">Newman (Postman)</th><td style="--share:0.6177">638 ms</td><td style="--share:0.6060">150 MB</td></tr>
+        <tr><th scope="row">Bruno CLI</th><td style="--share:1.0000">1,032 ms</td><td style="--share:1.0000">248 MB</td></tr>
+      </tbody>
+    </table>
+    <p class="note">Bars are to scale, but never thinner than 2 pixels. Medians on Linux x86-64 under WSL2, with the server on the same machine. Over the internet, the network decides most of the time. <a href="https://github.com/n1crack/curlew/blob/main/docs/BENCHMARKS.md">Method and all results</a></p>
+</div></section>
+<div class="sunk"><section id="limits"><div class="wrap">
+  <h2>Before you use it</h2>
+  <dl class="limits">
+    <div><dt>Keep production keys out of it</dt><dd>The TLS code hasn't had an independent security audit.</dd></div>
+    <div><dt>TLS 1.3 only</dt><dd>HTTPS servers that stop at TLS 1.2 don't work yet. Support is planned.</dd></div>
+    <div><dt>Linux only for now</dt><dd>It runs on x86-64 and ARM64, including WSL2. Windows and macOS are planned.</dd></div>
+    <div><dt>The window is new</dt><dd>It needs X11 or XWayland, and scales in whole steps: 100% or 200%.</dd></div>
+  </dl>
+  <p><a href="https://github.com/n1crack/curlew/blob/main/docs/ROADMAP.md">See the roadmap</a>, or <a href="https://github.com/n1crack/curlew/issues">tell us what is missing</a>.</p>
+</div></section></div>
+</main>
+<footer><div class="wrap">
+  <span>Open source, written in <a href="https://github.com/anomalyco/blood">Blood</a></span>
+  <a href="https://github.com/n1crack/curlew#readme">Guide</a>
+  <a href="https://github.com/n1crack/curlew/releases">Releases</a>
+  <a href="https://github.com/n1crack/curlew/issues">Issues</a>
+  <a href="https://github.com/n1crack/curlew/blob/main/LICENSE">MIT license</a>
+</div></footer>
+<script>
+const copy = document.getElementById("copy"), film = document.getElementById("film")
+if (navigator.clipboard) {
+  copy.hidden = false
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(copy.previousElementSibling.textContent); copy.textContent = "Copied" }
+    catch { copy.textContent = "Failed" }
+    setTimeout(() => copy.textContent = "Copy", 2000)
+  }
+}
+const image = document.querySelector(".shot img"), source = document.querySelector(".shot source"), still = [image.src, source.srcset]
+film.hidden = false
+image.style.cursor = "pointer"
+image.onclick = film.onclick = () => {
+  const play = film.textContent != "Stop"
+  image.src = play ? "assets/demo.gif" : still[0]
+  source.srcset = play ? "assets/demo.gif" : still[1]
+  film.textContent = play ? "Stop" : "Watch it work"
+}
+</script>
 </body>
 </html>

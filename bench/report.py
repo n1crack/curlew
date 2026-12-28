@@ -51,7 +51,8 @@ page.write_text(replace(page.read_text(), "| | GET | POST |", [row(n, [cell(n, *
 page = ROOT / "docs/index.html"
 text = page.read_text()
 start, end = text.index("<tbody>") + 7, text.index("      </tbody>")
-rows = [f'        <tr{" class=own" if n == "curlew" else ""}><th scope="row">{NAMES[n]}</th><td>{show(v["ms"])} ms</td><td>{show(v["mb"])} MB</td></tr>\n' for n, v in ordered("get") if n != "curlie"]
+most = lambda key: max(v[key] for _, v in ordered("get"))  # The longest bar
+rows = [f'        <tr{" class=own" if n == "curlew" else ""}><th scope="row">{NAMES[n]}</th><td style="--share:{v["ms"] / most("ms"):.4f}">{show(v["ms"])} ms</td><td style="--share:{v["mb"] / most("mb"):.4f}">{show(v["mb"])} MB</td></tr>\n' for n, v in ordered("get") if n != "curlie"]
 page.write_text(text[:start] + "\n" + "".join(rows) + text[end:])
 
 subprocess.run([sys.executable, ROOT / "bench/chart.py", folder / "medians.json", ROOT / "docs/assets"], check=True)
