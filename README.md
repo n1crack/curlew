@@ -8,20 +8,17 @@
 <p align="center">A small, fast API client: a desktop window, a command line and an MCP server in one file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
 ```sh
-curlew api.example.com/users name=Ada age:=36
+curl -fsSL https://n1crack.github.io/curlew/install.sh | sh
 ```
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/window-dark.png">
-  <img src="docs/assets/window-light.png" alt="The Curlew window: saved requests and history on the left, a POST request in the middle, and its coloured JSON answer on the right.">
-</picture>
+<img src="docs/assets/demo.gif" width="1200" alt="Curlew's window in use: a saved request is opened and sent, a word is found in its answer, and an address with JSON values is typed and sent.">
 
 > **Early software.** Curlew's TLS comes from Blood's own library, which has had no independent security audit. Don't send production keys through it yet.
 
 ## Why Curlew
 
-- **Light.** One 3.3 MB file that needs only the C library. No browser engine, runtime or background service.
-- **Quick.** It starts in about a millisecond and was faster than curl in [our tests](#benchmarks).
+- **Light.** One 3.4 MB file that runs on any Linux. No browser engine, runtime or background service.
+- **Quick.** It starts in less than a millisecond and was faster than curl in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API without ever being told your keys.
 - **No account.** Nothing is synced, and Curlew sends no usage data.
@@ -42,20 +39,20 @@ Nine command-line API clients, one machine, the same requests. Lower is better e
 
 | | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
 |---|---:|---:|---:|---:|---:|---:|
-| **Curlew** | **2.2 ms** | **2.1 ms** | **13.4 ms** | **48.2 ms** | **4.6 MB** | **5.1 MB** |
-| wget | 3.4 ms | 3.2 ms | 16.2 ms | n/a | 6.1 MB | 6.1 MB |
-| curl | 6.1 ms | 5.9 ms | 17.0 ms | n/a | 12.5 MB | 12.7 MB |
-| xh | 7.3 ms | 7.1 ms | 54.8 ms | 546 ms | 6.7 MB | 57.2 MB |
-| curlie | 8.0 ms | 7.8 ms | 19.4 ms | 57.2 ms | 12.5 MB | 12.6 MB |
-| Restish | 28.5 ms | 27.3 ms | 727 ms | 4,314 ms | 28.3 MB | 536 MB |
-| HTTPie | 230 ms | 221 ms | 234 ms | 919 ms | 40.3 MB | 40.3 MB |
-| Newman (Postman) | 671 ms | 634 ms | n/a | n/a | 149 MB | n/a |
-| Bruno CLI | 1,102 ms | 1,070 ms | n/a | n/a | 248 MB | n/a |
+| **Curlew** | **1.8 ms** | **1.7 ms** | **12.0 ms** | **56.0 ms** | **3.1 MB** | **3.8 MB** |
+| wget | 3.3 ms | 3.3 ms | 16.7 ms | n/a | 6.0 MB | 6.1 MB |
+| curl | 5.9 ms | 5.8 ms | 17.9 ms | n/a | 12.5 MB | 12.6 MB |
+| xh | 6.8 ms | 6.9 ms | 53.5 ms | 539 ms | 6.7 MB | 57.3 MB |
+| curlie | 7.7 ms | 7.5 ms | 19.6 ms | 55.5 ms | 12.5 MB | 12.6 MB |
+| Restish | 27.2 ms | 26.5 ms | 960 ms | 4,196 ms | 27.9 MB | 539 MB |
+| HTTPie | 217 ms | 215 ms | 229 ms | 922 ms | 40.3 MB | 40.6 MB |
+| Newman (Postman) | 638 ms | 628 ms | n/a | n/a | 150 MB | n/a |
+| Bruno CLI | 1,032 ms | 1,025 ms | n/a | n/a | 248 MB | n/a |
 
-- **A small GET takes 2.2 ms**, start to finish: about 3 times faster than curl, 100 times faster than HTTPie and 300 times faster than Newman.
-- **A 50 MB download needs 5.1 MB of memory**, because Curlew passes the data on as it arrives.
-- **1 MB of JSON is formatted and coloured in 48 ms**; HTTPie takes 919 ms.
-- **The MCP server sits at 4.4 MB** and answers a tool call, request included, in 0.5 ms.
+- **A small GET takes 1.8 ms**, start to finish: about 3 times faster than curl, 120 times faster than HTTPie and 350 times faster than Newman.
+- **A 50 MB download needs 3.8 MB of memory**, because Curlew passes the data on as it arrives.
+- **1 MB of JSON is formatted and coloured in 56 ms**, level with curlie; HTTPie takes 922 ms.
+- **The MCP server sits at 3 MB** and answers a tool call, request included, in 0.5 ms.
 
 These are medians on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
 
@@ -63,9 +60,21 @@ These are medians on Linux x86-64 under WSL2, against a server on the same machi
 
 ## Install
 
-Curlew runs on **Linux x86-64** today, including WSL2. Windows and macOS are planned; see the [roadmap](docs/ROADMAP.md).
+```sh
+curl -fsSL https://n1crack.github.io/curlew/install.sh | sh
+curlew example.com
+```
 
-There are no prebuilt downloads yet. To build it you need [Blood](https://github.com/anomalyco/blood#get-started) and Clang 16 or newer:
+This puts one file in `~/.local/bin` and, on a desktop, adds Curlew to your applications. It checks the download's SHA-256 sum and never uses `sudo`. You can [read the script](docs/install.sh) first, or take the file from the [releases](https://github.com/n1crack/curlew/releases) yourself.
+
+It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, because the program needs no system libraries. HTTPS uses your system's list of trusted certificates (`ca-certificates`). Windows and macOS are planned; see the [roadmap](docs/ROADMAP.md).
+
+To remove it: `rm ~/.local/bin/curlew ~/.local/share/applications/curlew.desktop`. Your requests stay in `~/.config/curlew`.
+
+<details>
+<summary>Build it yourself</summary>
+
+You need [Blood](https://github.com/anomalyco/blood#get-started) and Clang 16 or newer. The project pins its Blood version, and `blood` downloads it if you don't have it.
 
 ```sh
 git clone https://github.com/n1crack/curlew.git
@@ -73,7 +82,9 @@ cd curlew
 blood build curlew.main -o ./curlew
 ```
 
-The project pins its Blood version, and `blood` downloads it if you don't have it.
+`tools/release.sh` builds the static programs of a release.
+
+</details>
 
 ## Send a request
 
@@ -109,7 +120,7 @@ curlew window                 # an empty request
 curlew window users/add       # a saved one
 ```
 
-It shows its first picture in about 11 ms, uses 11 MB of memory and no CPU while it waits. There is no browser engine in it, and it doesn't need the graphics card.
+It shows its first picture in about 10 ms, uses 7 MB of memory and no CPU while it waits. There is no browser engine in it, and it doesn't need the graphics card.
 
 Type an address and press Enter. After the address you can add the same items as on the command line: Tab adds one, Enter adds it and sends.
 
@@ -128,7 +139,7 @@ Type an address and press Enter. After the address you can add the same items as
 | `Ctrl +`, `Ctrl -` | 200%, 100% |
 | `F6`, `Esc` | next part, cancel or back to the address |
 
-The history on the left also lists what your terminal and your agent sent, the moment they send it. When you change a request file in your editor, the window reads it again. The window is new: it needs Linux with X11 or XWayland, and scales in whole steps, 100% or 200%.
+The history on the left also lists what your terminal and your agent sent, the moment they send it. When you change a request file in your editor, the window reads it again.
 
 ## Save requests
 
@@ -175,7 +186,7 @@ An option Curlew can't honour, such as a file upload, is an error instead of a r
 Curlew speaks the [Model Context Protocol](https://modelcontextprotocol.io). To add it to Claude Code:
 
 ```sh
-claude mcp add curlew -- /path/to/curlew mcp --env dev
+claude mcp add curlew -- curlew mcp --env dev
 ```
 
 | Tool | What it does |
@@ -202,7 +213,8 @@ What this protects, and what it doesn't:
 - HTTP/1.1 over IPv4 only, with a new connection for each request.
 - Answers shown in a terminal or read with `--include` or `--follow` are held in memory, up to 64 MB. Piped ones are streamed.
 - No file uploads, live streams, WebSockets, GraphQL helpers or proxies yet.
-- No desktop window yet. It's next on the [roadmap](docs/ROADMAP.md).
+- No way to accept a self-signed certificate yet.
+- The window needs X11 or XWayland, and scales in whole steps: 100% or 200%. It draws Latin, Greek and Cyrillic letters only.
 
 ## Development
 
@@ -228,7 +240,7 @@ python3 bench/run.py ./curlew --quick
 | `src/window/` | The window: X11, drawing, text editing, and what keys and clicks do |
 | `tests/e2e.py` | The real program against a local server |
 | `tests/screen.py` | A pretend display, so the window is tested without a real one |
-| `tools/` | All checks, the font baker, the screenshots for the docs |
+| `tools/` | All checks, the release build, the font baker, the pictures for the docs |
 | `bench/` | Benchmarks, their raw results and charts, and an installer for the other tools |
 
 ## The name

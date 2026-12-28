@@ -450,8 +450,9 @@ priv fn explain(text: str) -> (str, str) {
     if text.contains("onnection refused") { return ("Nothing is listening there", "The machine answered, but no server runs on that port. Is it started?") }
     if text.contains("no address found") { return ("There is no such host", "Check the spelling, or whether you are online.") }
     if text.contains("timed out") { return ("It took too long", "The server may be down, or something on the way drops the request.") }
+    if text.contains("ca-certificates") { return ("No list of trusted certificates", "Without it, no server can be checked. Your system has it as a package.") }
     if text.contains("ertificate") { return ("The certificate isn't trusted", "The server may not be the one it claims to be.") }
-    if text.contains("tls") { return ("No secure connection", "Curlew speaks TLS 1.3 only for now. This server may need an older version.") }
+    if text.contains("tls") || text.contains("TLS") { return ("No secure connection", "Curlew speaks TLS 1.3 only for now. This server may need an older version.") }
     ("No answer", "The connection ended before an answer came.")
 }
 

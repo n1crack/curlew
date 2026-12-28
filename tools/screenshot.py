@@ -28,11 +28,11 @@ class Shop(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = do_PATCH = answer
 
 
-program = os.path.abspath(sys.argv[1])
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Shop)
-threading.Thread(target=server.serve_forever, daemon=True).start()
-
-with tempfile.TemporaryDirectory() as folder:
+def fill(folder):
+    """Starts the server and makes a project with requests and some history; returns its folder and the server's address."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Shop)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    program = os.path.abspath(sys.argv[1])
     home = folder + "/shop/.curlew"
     files = {
         "env/dev.env": f"host=http://127.0.0.1:{server.server_port}\n", "env/live.env": "host=https://shop.example\n", "env/dev.secret.env": "token=demo\n",
@@ -49,13 +49,18 @@ with tempfile.TemporaryDirectory() as folder:
     calls = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}]
     calls += [{"id": 2 + i, "method": "tools/call", "params": {"name": "send_request", "arguments": {"url": host + path}}} for i, path in enumerate(("/coupons/9", "/orders/1042"))]
     run("mcp", input="".join(json.dumps({"jsonrpc": "2.0", **c}) + "\n" for c in calls).encode())
+    return home, host
 
-    s = Screen(program, "orders/add", "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 700))
-    s.settle()
-    s.press("Enter")
-    time.sleep(0.4)
-    s.settle()
-    s.png(ROOT + "/docs/assets/window-dark.png")
-    s.press("Ctrl", "Shift", "d")
-    s.png(ROOT + "/docs/assets/window-light.png")
-    print("closed with", s.close(), s.errors)
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        home, _ = fill(folder)
+        s = Screen(os.path.abspath(sys.argv[1]), "orders/add", "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 700))
+        s.settle()
+        s.press("Enter")
+        time.sleep(0.4)
+        s.settle()
+        s.png(ROOT + "/docs/assets/window-dark.png")
+        s.press("Ctrl", "Shift", "d")
+        s.png(ROOT + "/docs/assets/window-light.png")
+        print("closed with", s.close(), s.errors)
