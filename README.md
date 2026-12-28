@@ -173,7 +173,7 @@ What this protects, and what it doesn't:
 
 ## Development
 
-`tools/check.sh` runs every check: unit tests, lint, build, end-to-end tests and the size budget. CI runs the same script.
+`tools/check.sh` runs every check: unit tests, lint, build, end-to-end tests and the size budget.
 
 ```sh
 tools/check.sh
