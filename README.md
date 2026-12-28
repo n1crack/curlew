@@ -81,15 +81,15 @@ It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, bec
 
 On a **Mac** it needs an Apple chip and macOS 15 or newer. The window is a real Mac window, with a menu bar and `Cmd` in place of `Ctrl`.
 
+Windows is planned; see the [roadmap](docs/ROADMAP.md).
+
+To remove it: `rm ~/.local/bin/curlew ~/.local/share/applications/curlew.desktop`. On a Mac: `rm -r ~/.local/bin/curlew ~/Applications/Curlew.app`. Your requests stay in `~/.config/curlew`.
+
 ### Updates
 
 `curlew update` gets the newest version. The window asks GitHub once a day which version is the newest, with an ordinary request that says nothing about you, and shows a button when there is one. Nothing is installed until you click it. Turn it off in Settings under "New versions", or with `CURLEW_UPDATES=off`. On a Mac the menu also has "Check for Updates…".
 
 An update runs the same install script, and replaces the program where it is. It needs `curl` or `wget`.
-
-Windows is planned; see the [roadmap](docs/ROADMAP.md).
-
-To remove it: `rm ~/.local/bin/curlew ~/.local/share/applications/curlew.desktop`. On a Mac: `rm -r ~/.local/bin/curlew ~/Applications/Curlew.app`. Your requests stay in `~/.config/curlew`.
 
 <details>
 <summary>Build it yourself</summary>
