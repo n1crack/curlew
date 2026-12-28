@@ -6,12 +6,12 @@
 
 Fonts: Inter and JetBrains Mono, both under the SIL Open Font License 1.1 (tools/fonts).
 
-One face, all numbers little-endian:
+Every face comes in two sizes, for screens at 100% and 200%. One face is deflated, and inside, little-endian:
     u8 line height, u8 baseline, u16 glyph count
     per glyph, sorted: u16 code point, u8 advance, u8 width, u8 height, i8 left, u8 top, u8 0, u32 offset
     pixels: 4-bit coverage, rows padded to whole bytes, high half first
 """
-import base64, io, pathlib, struct, sys
+import base64, io, pathlib, struct, sys, zlib
 import freetype
 from fontTools.ttLib import TTFont
 
@@ -115,11 +115,17 @@ def mark(sizes):
     return struct.pack("<BBH", sizes[0], 0, len(glyphs)) + b"".join(glyphs) + pixels
 
 
+def packed(data):
+    squeeze = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return base64.b64encode(squeeze.compress(data) + squeeze.flush()).decode()
+
+
 here = pathlib.Path(__file__).resolve().parent.parent
 out = ["/// The window's fonts, drawn by tools/bake_fonts.py. Don't edit.", "namespace curlew.window", ""]
 for name, file, size, line, cell, chars in FACES:
-    data = bake(pathlib.Path(sys.argv[1]) / file, size, line, cell, chars)
-    print(f"{name}: {len(data)} bytes")
-    out.append(f'const FACE_{name}: str = "{base64.b64encode(data).decode()}"')
-out.append(f'const FACE_MARK: str = "{base64.b64encode(mark([24, 38])).decode()}"')
+    for by, end in ((1, ""), (2, "_2")):
+        data = packed(bake(pathlib.Path(sys.argv[1]) / file, size * by, line * by, cell * by, chars))
+        print(f"{name}{end}: {len(data)} characters")
+        out.append(f'const FACE_{name}{end}: str = "{data}"')
+for by, end in ((1, ""), (2, "_2")): out.append(f'const FACE_MARK{end}: str = "{packed(mark([24 * by, 38 * by]))}"')
 (here / "src/window/glyphs.blood").write_text("\n".join(out) + "\n")

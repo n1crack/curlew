@@ -97,13 +97,13 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let y = l.field.y + 9
     let cols = std.num.max((l.field.w - 90) / CELL, 1).to_u64()
     if a.list is .Some(list) {
-        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .History => "History", .Commands => "Do", .Method => "Method" }
+        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .History => "History", .Commands => "Do", .Method => "Method", .Find => "Find" }
         c.round(l.method, 6, t.accent)
         c.fill(rect(l.method.x + 8, l.method.y, l.method.w - 8, l.method.h), t.accent)
         let _ = c.text(.Bold, l.method.x + (68 - c.width(.Bold, label)) / 2, y + 1, label, t.ink)
         let hint = match list.ask {
             .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .Env => "Name of an environment",
-            .History => "Part of an address", .Commands => "What to do", .Method => "A method",
+            .History => "Part of an address", .Commands => "What to do", .Method => "A method", .Find => "Text in the answer",
         }
         a.draw_line(mut c, t, x, y, list.query, hint, cols, [])
         return
@@ -538,7 +538,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         return
     }
     if l.rows.is_empty() {
-        let text = match l.ask { .SaveAs => "Enter saves it under this name", .History => "Nothing sent yet", _ => "Nothing matches" }
+        let text = match l.ask { .SaveAs => "Enter saves it under this name", .History => "Nothing sent yet", .Find => if a.shown.is_empty() { "There is no answer to look in" } else if l.query.text.trim().is_empty() { "Capital letters don't matter" } else { "The answer doesn't have it" }, _ => "Nothing matches" }
         let _ = c.text(.Text, r.x + 16, r.y + 9, text, t.muted)
     }
     for i in l.top..std.num.min(l.rows.len(), l.top + LIST_ROWS) {
@@ -565,7 +565,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
     }
     let y = r.y + r.h - 32
     c.fill(rect(r.x + 1, y, r.w - 2, 1), t.line)
-    let word = match l.ask { .Open => "open", .SaveAs => "save", .Commands => "do it", .History => "use again", _ => "choose" }
+    let word = match l.ask { .Open => "open", .SaveAs => "save", .Commands => "do it", .History => "use again", .Find => "go there", _ => "choose" }
     let x = keycaps(mut c, t, r.x + 14, y + 7, "Enter", t.line)
     let x = c.text(.Small, x + 6, y + 8, word, t.muted)
     if l.ask == .Open {

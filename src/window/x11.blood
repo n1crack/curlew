@@ -39,7 +39,7 @@ priv const INCR: u64 = 8
 priv const EVENTS: u32 = 0x22_807d
 
 @derive(Copy)
-priv enum Asked { Atom, Keys, Clip }
+priv enum Asked { Look, Atom, Keys, Clip }
 
 pub struct Display {
     /// Bytes from the display, not read yet.
@@ -47,9 +47,15 @@ pub struct Display {
     /// Bytes for the display, not sent yet.
     pub outbox: std.bytes.Bytes
     pub ready: bool = false
+    /// How many real pixels one of ours is wide: 1 or 2. 0 asks the display.
+    pub scale: i64
+    /// The window's size in real pixels.
+    pub w: i64
+    pub h: i64
     priv title: str
-    priv w: i64
-    priv h: i64
+    priv screen: Rect = Rect {}
+    priv root: u32 = 0
+    priv visual: u32 = 0
     priv asked: Vec<Asked> = []
     priv atoms: Vec<u32> = []
     priv window: u32 = 0
@@ -98,8 +104,8 @@ pub fn cookie_in(data: [u8], number: str) -> Vec<u8> {
 }
 
 /// Starts the conversation. The window appears once the display has answered.
-pub fn Display.new(title: str, w: i64, h: i64, cookie: [u8]) -> Display {
-    let d = Display { inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), title: title.clone(), w, h }
+pub fn Display.new(title: str, w: i64, h: i64, scale: i64, cookie: [u8]) -> Display {
+    let d = Display { inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), title: title.clone(), scale, w, h }
     let kind = if cookie.is_empty() { "" } else { "MIT-MAGIC-COOKIE-1" }
     d.outbox.push_byte('l')
     d.outbox.push_byte(0)
@@ -133,20 +139,18 @@ pub fn Display.greeting(mut d: Display) -> Option<bool> {
     let low = b[34].to_u64()
     let high = b[35].to_u64()
     let screen = 40 + padded(u16_at(b, 24)) + b[29].to_u64() * 8
-    let root = u32_at(b, screen)
-    let visual = u32_at(b, screen + 32)
+    d.root = u32_at(b, screen)
+    d.visual = u32_at(b, screen + 32)
+    d.screen = rect(0, 0, u16_at(b, screen + 20).to_i64(), u16_at(b, screen + 22).to_i64())
     d.depth = b[screen + 38]
     d.inbox.consume(size)
     d.window = base
     d.gc = base + 1
     d.first_key = low
-    // The window keeps its picture at the top left while its size changes
-    d.ask(1, d.depth, 10)
-    d.put([d.window, root])
-    for v in [0u16, 0, d.w.to_u16(), d.h.to_u16(), 0, 1] { d.outbox.push_u16_le(v) }
-    d.put([visual, 0x810, 1, EVENTS])
-    d.ask(55, 0, 4)
-    d.put([d.gc, d.window, 0])
+    // The desktop's settings say how large text should be
+    d.ask(20, 0, 6)
+    d.put([d.root, 23, 31, 0, 16_384])
+    d.asked.push(.Look)
     for name in ATOMS {
         d.ask(16, 0, 2 + padded(name.len()) / 4)
         d.outbox.push_u16_le(name.len().to_u16())
@@ -157,6 +161,42 @@ pub fn Display.greeting(mut d: Display) -> Option<bool> {
     }
     d.ask_keys(high)
     .Some(true)
+}
+
+/// Makes the window, now that its scale is known.
+priv fn Display.create(mut d: Display, settings: str) -> Event {
+    if d.scale == 0 { d.scale = scale_in(settings) }
+    d.w = std.num.min(d.w * d.scale, d.screen.w)
+    d.h = std.num.min(d.h * d.scale, d.screen.h)
+    // The window keeps its picture at the top left while its size changes
+    d.ask(1, d.depth, 10)
+    d.put([d.window, d.root])
+    for v in [0u16, 0, d.w.to_u16(), d.h.to_u16(), 0, 1] { d.outbox.push_u16_le(v) }
+    d.put([d.visual, 0x810, 1, EVENTS])
+    d.ask(55, 0, 4)
+    d.put([d.gc, d.window, 0])
+    d.sized()
+}
+
+pub fn Display.sized(d: Display) -> Event { .Resize { w: (d.w + d.scale - 1) / d.scale, h: (d.h + d.scale - 1) / d.scale } }
+
+/// The nearest scale we have for `Xft.dpi`, where 96 means 100%.
+priv fn scale_in(settings: str) -> i64 {
+    for line in settings.lines() {
+        if line.starts_with("Xft.dpi:") {
+            let dpi = std.text.parse_u64(line[8..].trim()) ?? 96
+            return if dpi >= 144 { 2 } else { 1 }
+        }
+    }
+    1
+}
+
+test "the scale follows the desktop" {
+    assert scale_in("") == 1
+    assert scale_in("*color: red\nXft.dpi:\t120\n") == 1
+    assert scale_in("Xft.dpi:\t144\nXft.hinting: 1") == 2
+    assert scale_in("Xft.dpi: 288") == 2
+    assert scale_in("Xft.dpi: ?") == 1
 }
 
 priv fn Display.ask_keys(mut d: Display, last: u64) {
@@ -200,8 +240,8 @@ priv fn Display.show(mut d: Display) {
     // Smallest size
     let hints = std.bytes.Bytes.zeroed(72)
     hints.put_u32_le(0, 16)
-    hints.put_u32_le(20, 560)
-    hints.put_u32_le(24, 420)
+    hints.put_u32_le(20, (560 * d.scale).to_u32())
+    hints.put_u32_le(24, (420 * d.scale).to_u32())
     d.property(d.window, 40, 41, 32, 18, hints)
     let icon = icon_pixels()
     let name = d.atoms[ICON]
@@ -213,7 +253,7 @@ priv fn Display.show(mut d: Display) {
 
 /// The logo on its dark tile, 48 pixels wide.
 priv fn icon_pixels() -> std.bytes.Bytes {
-    let c = Canvas.new(48, 48)
+    let c = Canvas.blank(48, 48, 1)
     c.round(rect(0, 0, 48, 48), 10, 0x13201d)
     let _ = c.text(.Mark, 5, 5, "c", 0xf1e7d3)
     let _ = c.text(.Mark, 5, 5, "d", 0xe9a932)
@@ -226,7 +266,7 @@ priv fn icon_pixels() -> std.bytes.Bytes {
 
 /// Sends part of the picture. Large parts go in several strips, because one request has a size limit.
 pub fn Display.draw(mut d: Display, c: Canvas, area: Rect) {
-    let r = area.meet(rect(0, 0, c.w, c.h))
+    let r = c.real(area.meet(rect(0, 0, c.w, c.h)))
     if r.is_empty() || !d.ready { return }
     let most = std.num.max((d.most - 24) / (r.w.to_u64() * 4), 1).to_i64()
     let y = r.y
@@ -295,6 +335,11 @@ pub fn Display.next(mut d: Display) -> Option<Event> {
 priv fn Display.replied(mut d: Display, m: std.bytes.Bytes) -> Option<Event> {
     let asked = d.asked.remove(0) catch { std.NotFound {} => return .None }
     match asked {
+        .Look => {
+            let count = std.num.min(u32_at(m, 16).to_u64(), m.len() - 32)
+            let settings = if m.byte(1) == 8 { std.text.from_utf8_lossy(m.view_range(32, 32 + count)) } else { "" }
+            return .Some(d.create(settings))
+        }
         .Atom => {
             d.atoms.push(u32_at(m, 8))
             if d.atoms.len() == ATOMS.len() { d.show() }
@@ -314,6 +359,9 @@ priv fn Display.replied(mut d: Display, m: std.bytes.Bytes) -> Option<Event> {
 
 priv fn mods_of(state: u64) -> Mods { Mods { shift: state & 1 != 0, ctrl: state & 4 != 0, alt: state & 8 != 0 } }
 
+/// A position in our units.
+priv fn Display.ours(d: Display, m: std.bytes.Bytes, at: u64) -> i64 { i16_at(m, at) / d.scale }
+
 priv fn Display.happened(mut d: Display, kind: u8, m: std.bytes.Bytes) -> Option<Event> {
     match kind {
         // An error: a request that needed an answer won't get one, so don't wait for it
@@ -329,14 +377,21 @@ priv fn Display.happened(mut d: Display, kind: u8, m: std.bytes.Bytes) -> Option
         }
         4 => {
             d.time = u32_at(m, 4)
-            .Some(.Press { x: i16_at(m, 24), y: i16_at(m, 26), button: m.byte(1).to_u64(), mods: mods_of(u16_at(m, 28)) })
+            .Some(.Press { x: d.ours(m, 24), y: d.ours(m, 26), button: m.byte(1).to_u64(), mods: mods_of(u16_at(m, 28)) })
         }
-        5 => .Some(.Release { x: i16_at(m, 24), y: i16_at(m, 26) }),
-        6 => .Some(.Move { x: i16_at(m, 24), y: i16_at(m, 26) }),
+        5 => .Some(.Release { x: d.ours(m, 24), y: d.ours(m, 26) }),
+        6 => .Some(.Move { x: d.ours(m, 24), y: d.ours(m, 26) }),
         8 => .Some(.Leave),
         9 => .Some(.Focus),
-        12 => .Some(.Expose { area: rect(i16_at(m, 8), i16_at(m, 10), u16_at(m, 12).to_i64(), u16_at(m, 14).to_i64()) }),
-        22 => .Some(.Resize { w: u16_at(m, 20).to_i64(), h: u16_at(m, 22).to_i64() }),
+        12 => {
+            let s = d.scale
+            .Some(.Expose { area: rect(d.ours(m, 8), d.ours(m, 10), u16_at(m, 12).to_i64() / s + 2, u16_at(m, 14).to_i64() / s + 2) })
+        }
+        22 => {
+            d.w = u16_at(m, 20).to_i64()
+            d.h = u16_at(m, 22).to_i64()
+            .Some(d.sized())
+        }
         30 => {
             d.hand_over(u32_at(m, 12), u32_at(m, 16), u32_at(m, 20), u32_at(m, 24), u32_at(m, 4))
             .None

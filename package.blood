@@ -4,6 +4,7 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.25"
     entry: "curlew.main"
+    ffi: Ffi { symbols: ["inotify_init1", "inotify_add_watch"] }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]

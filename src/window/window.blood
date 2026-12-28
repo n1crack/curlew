@@ -8,6 +8,7 @@ priv struct Done { id: u64, answer: Option<curlew.send.Answer>, problem: str = "
 
 priv const DISPLAY: std.sys.Token = std.sys.Token { raw: 1 }
 priv const ANSWER: std.sys.Token = std.sys.Token { raw: 2 }
+priv const FILES: std.sys.Token = std.sys.Token { raw: 3 }
 
 priv fn trouble(text: str) -> curlew.request.Problem { curlew.request.problem("Can't open the window: $text") }
 priv fn lost(e: std.sys.IoError) -> curlew.request.Problem { trouble("the display closed the connection (${e.kind.message()})") }
@@ -20,9 +21,12 @@ priv fn cookie(number: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
     cookie_in(data, number)
 }
 
-pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll } fails { curlew.request.Problem } {
+pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify } fails { curlew.request.Problem } {
     let a = App { w: 1200, h: 760, env: env.clone(), now: std.sys.Clock.now(), follow: options.follow }
     a.store = store_label(s.root)
+    let kept = s.settings()
+    a.dark = (kept.get("theme") ?? "dark") != "light"
+    a.size = match std.sys.Env.var_non_empty("CURLEW_SCALE") ?? (kept.get("size") ?? "") { "1" => 1, "2" | "3" => 2, _ => 0 }
     a.refresh(s)
     if !name.is_empty() { a.show(name, s.load(name)?) }
     let show = std.sys.Env.var_non_empty("DISPLAY") ?? ""
@@ -35,7 +39,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
         if number.is_empty() { fail trouble("DISPLAY=$show isn't on this machine") }
         path = "/tmp/.X11-unix/X$number"
     }
-    let d = Display.new(title_of(a), a.w, a.h, cookie(number))
+    let d = Display.new(title_of(a), a.w, a.h, a.size, cookie(number))
     let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { kind, .. } => fail trouble("display $show: ${kind.message()}") }
     defer std.sys.Net.close_quiet(move fd)
 
@@ -49,9 +53,15 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
     defer std.sys.Waker.release(move waker)
     std.sys.Poll.register_fd(mut poller, fd.borrow(), DISPLAY, std.sys.Interest.of(.Readable)) catch { e => fail lost(e) }
 
+    // Without file news the window still works; it then looks again when it gets the focus
+    let files = std.os.from_raw(Inotify.start(QUIET) catch { std.os.Errno { .. } => -1 })
+    defer std.sys.Net.close_quiet(move files)
+    let _ = (try std.sys.Poll.register_fd(mut poller, files.borrow(), FILES, std.sys.Interest.of(.Readable))).is_ok()
+    watch_store(files, s, a.names)
+
     let ended = scope {
         let worker = fork { work(jobs, done, waker) }
-        let ended = try { run(mut a, mut d, s, fd, mut poller, jobs, done, options)? }
+        let ended = try { run(mut a, mut d, s, fd, files, mut poller, jobs, done, options)? }
         std.sync.Channel.close(jobs)
         http.ClientReactorCtrl.cancel_all()
         std.tasks.Task.join_ok(move worker)
@@ -73,8 +83,9 @@ priv fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: s
     }
 }
 
-priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, mut poller: std.sys.Poller, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { curlew.request.Problem } {
-    let c = Canvas.new(a.w, a.h)
+priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, mut poller: std.sys.Poller, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify } fails { curlew.request.Problem } {
+    let c = Canvas.blank(1, 1, 1)
+    let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
     let greeted = false
     let id: u64 = 0
@@ -96,6 +107,10 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, mu
                 let got = std.sys.Net.recv_upto(fd, mut d.inbox, 65_536) catch { e => fail lost(e) }
                 if got == 0 { return }
             }
+            if e.token.raw == FILES.raw {
+                while (std.os.Fd.read(files, mut news) catch { std.os.Errno { .. } => 0 }) > 0 {}
+                a.look_again(s, files)
+            }
         }
         if !greeted {
             let .Some(welcome) = d.greeting() else { continue }
@@ -109,18 +124,14 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, mu
                 .Release { .. } => a.released(),
                 .Move { x, y } => a.moved(x, y),
                 .Leave => a.moved(-1, -1),
-                .Focus => {
-                    a.refresh(s)
-                    a.touch(a.layout().rail)
-                    a.touch(a.layout().footer)
-                }
+                .Focus => a.look_again(s, files),
                 .Paste(text) => a.pasted(text),
                 .Close => a.run(.Quit),
                 .Expose { area } => d.draw(c, area),
-                .Resize { w, h } => if w != a.w || h != a.h {
+                .Resize { w, h } => if w != c.w || h != c.h || d.scale != c.scale {
                     a.w = w
                     a.h = h
-                    c.resize(w, h)
+                    if d.scale != c.scale || c.w == 1 { c = Canvas.new(w, h, d.scale) } else { c.resize(w, h) }
                     a.keep_caret()
                     a.touch_all()
                 },
@@ -141,6 +152,20 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, mu
         for e in move work {
             match move e {
                 .Quit => return,
+                .Settings => {
+                    if a.size > 0 && a.size != d.scale {
+                        d.scale = a.size
+                        let wide = (d.w + d.scale - 1) / d.scale
+                        let high = (d.h + d.scale - 1) / d.scale
+                        a.w = wide
+                        a.h = high
+                        c = Canvas.new(wide, high, d.scale)
+                        a.keep_caret()
+                        a.touch_all()
+                    }
+                    let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}"
+                    s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
+                }
                 .Cancel => {
                     id += 1
                     http.ClientReactorCtrl.cancel_all()
@@ -210,6 +235,15 @@ priv fn store_label(root: str) -> str {
     let up = root[..root.len() - 8].clone()
     let slash = up.rfind("/") catch { std.NotFound {} => return up }
     up[slash + 1..].clone()
+}
+
+/// Something in the store may have changed.
+priv fn App.look_again(mut a: App, s: curlew.store.Store, files: std.os.Fd) needs { std.sys.Fs, Inotify } {
+    a.refresh(s)
+    watch_store(files, s, a.names)
+    if !a.name.is_empty() { if (try s.load(a.name)) is .Ok(r) { a.reread(r) } }
+    a.touch(a.layout().rail)
+    a.touch(a.layout().footer)
 }
 
 /// Reads what the rail and the lists show.

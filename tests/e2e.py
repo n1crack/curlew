@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the real program against a server on this machine.
 
-    python3 tests/e2e.py ./curlew
+    python3 tests/e2e.py ./curlew [Commands|Window]
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
@@ -45,7 +45,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = answer
 
 
-class EndToEnd(unittest.TestCase):
+class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -85,6 +85,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(child.wait(30), 0)
         return out
 
+
+class Commands(Base):
     def test_items_become_json(self):
         got = self.echo(self.at + "/echo", "name=Ada", "age:=36", "q==a b", "X-Team:core")
         self.assertEqual((got["method"], got["path"]), ("POST", "/echo?q=a+b"))
@@ -164,8 +166,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(tools["send_request"]["inputSchema"]["required"], ["url"])
         self.assertIn("HTTP 200", replies[2]["result"]["content"][0]["text"])
 
-    # ------------------------------------------------------------ the window
 
+class Window(Base):
     def window(self, *args, **more):
         s = Screen(PROGRAM, *args, env={"CURLEW_HOME": self.home, "HOME": self.home}, **more)
         self.addCleanup(s.close)
@@ -252,7 +254,7 @@ class EndToEnd(unittest.TestCase):
     def test_window_survives_a_monkey(self):
         r = random.Random(7)
         s = self.window()
-        names = ["Enter", "Tab", "Escape", "Back", "Delete", "Left", "Up", "Right", "Down", "Home", "PageUp", "PageDown", "End", "F1", "F6"]
+        names = ["Enter", "Tab", "Escape", "Back", "Delete", "Left", "Up", "Right", "Down", "Home", "PageUp", "PageDown", "End", "F1", "F3", "F6"]
         s.clipboard = 'a\n\n{"ş": [1, "é"]}\t'
         s.type(f"127.0.0.1{self.at}/echo\n")
         for i in range(2500):
@@ -260,13 +262,68 @@ class EndToEnd(unittest.TestCase):
             pick, (w, h) = r.random(), s.size
             if pick < 0.5: s.key(r.choice(["a", "ş", "İ", " ", "=", ":", "{", '"', "{", "}", "?", "&", "1", "/"]))
             elif pick < 0.8: s.key(r.choice(names), r.choice([0, 0, 1, 4, 5]))
-            elif pick < 0.88: s.key(r.choice("nphikebrazycxvl"), r.choice([4, 4, 5]))
+            elif pick < 0.88: s.key(r.choice("nphikebrazycxvlf+-"), r.choice([4, 4, 5]))
             else:
                 x, y = r.randrange(w), r.randrange(h)
                 for kind in r.choice([(4, 5), (4,), (5,), (6,)]): s.point(kind, x, y, r.choice([1, 1, 1, 4, 5]))
             if i % 50 == 0: s.settle(0.02)
         s.settle()
         self.assertIsNone(s.program.poll(), "the window stopped")
+
+    def test_window_finds_in_the_answer(self):
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/echo\n")
+        self.wait_for(lambda: b"/echo" in self.run_it("history").stdout, "the request")
+        s.settle()
+        s.press("Ctrl", "f")
+        s.type("PATH\n")
+        s.press("Ctrl", "c")
+        self.assertEqual(s.copied(), "path")
+        s.press("F3")
+        s.press("Shift", "F3")
+        s.press("Ctrl", "f")
+        s.type("not there")
+        s.press("Escape")
+        self.assertIsNone(s.program.poll())
+
+    def test_window_hears_from_the_disk(self):
+        self.run_it("import", "deep/x", "curl https://x.dev/a")
+        path = f"{self.home}/requests/deep/x.req"
+        s = self.window("deep/x")
+        frames = s.frames
+        with open(path, "w") as f: f.write("GET https://x.dev/changed\n")
+        self.wait_for(lambda: s.frames > frames, "a new picture")
+        s.settle()
+        s.press("Ctrl", "Shift", "c")
+        self.assertEqual(self.wait_for(s.copied, "the command"), "curl 'https://x.dev/changed'")
+        # Unsaved work is kept, and saving it wins
+        s.type("/mine")
+        with open(path, "w") as f: f.write("GET https://x.dev/theirs\n")
+        time.sleep(0.2)
+        s.press("Ctrl", "s")
+        self.wait_for(lambda: self.saved("deep/x") == "GET https://x.dev/changed/mine\n", "the saved work")
+
+    def test_window_shows_other_senders_at_once(self):
+        self.run_it("import", "x", "curl https://x.dev/a")
+        s = self.window()
+        before = bytes(s.pixels)
+        frames = s.frames
+        self.run_it(self.at + "/echo")
+        self.wait_for(lambda: s.frames > frames, "a new picture")
+        s.settle()
+        self.assertNotEqual(before, bytes(s.pixels))
+
+    def test_window_fits_dense_screens_and_remembers(self):
+        s = self.window(settings="Xft.dpi:\t192\n")
+        self.assertEqual(s.size, (2400, 1520))
+        self.assertEqual(s.pixel(2000, 100), "#0f1917")
+        s.click(2280, 60)  # Send, where it would be at 100% times two
+        self.wait_for(lambda: s.frames > 3, "a picture")
+        s.press("Ctrl", "-")
+        s.press("Ctrl", "Shift", "d")
+        s.close()
+        s = self.window(settings="Xft.dpi:\t192\n")
+        self.assertEqual((s.size, s.pixel(1000, 60)), ((1200, 760), "#fbf8f1"))
 
     def test_window_without_a_display(self):
         for display, words in (("", b"DISPLAY isn't set"), ("far:0", b"isn't on this machine"), ("/nowhere", b"display /nowhere")):

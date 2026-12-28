@@ -9,10 +9,10 @@ pub enum Part { Line, Sheet, Body, Rail }
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Quit }
+pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, History, Commands, Method }
+pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
@@ -27,6 +27,8 @@ pub enum Effect {
     Load(str),
     Save { name: str, text: str },
     Curl(curlew.request.Request),
+    /// The theme or the size changed.
+    Settings,
     Quit,
 }
 
@@ -41,6 +43,8 @@ pub struct App {
     w: i64
     h: i64
     dark: bool = true
+    /// 1 or 2; 0 follows the display.
+    size: i64 = 0
     part: Part = Part.Line
     rail: bool = true
     line: Edit = Edit {}
@@ -76,6 +80,7 @@ pub struct App {
     side: u64 = 0
     mark: u64 = 0
     mark_end: u64 = 0
+    needle: str = ""
 
     list: Option<List> = Option.None
     notice: str = ""
@@ -392,8 +397,8 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
         ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("History", "Ctrl H", Cmd.History),
         ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
         ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
-        ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
-        ("Quit", "Ctrl Q", Cmd.Quit),
+        ("Find in the answer", "Ctrl F", Cmd.Find), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
+        ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
 }
 
@@ -417,6 +422,23 @@ priv fn App.refill(mut a: App) {
         .Commands => {
             let all = commands()
             for i in 0..all.len() { if hit(all[i].0, q) { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) } }
+        }
+        .Find => {
+            if q.is_empty() || a.starts.is_empty() { a.list = .Some(List { ask: .Find, query: l.query.clone() }); return }
+            let low = curlew.request.lower(a.shown)
+            let at: u64 = 0
+            while rows.len() < 200 {
+                at = low.find_from(q, at) catch { std.NotFound {} => { break } }
+                let i = a.line_at(at)
+                let (from, to) = a.row(i)
+                // Long lines start a little before the match
+                let first = if at > from + 60 { at - 40 } else { from }
+                while !a.shown.is_char_boundary(first) { first -= 1 }
+                let last = std.num.min(to, first + 300)
+                while last > first && !a.shown.is_char_boundary(last) { last -= 1 }
+                rows.push(Choice { left: "${i + 1}", name: a.shown[first..last].trim().clone(), at })
+                at = to
+            }
         }
         .Method => for m in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] { if hit(m, q) { rows.push(Choice { name: m.clone() }) } },
     }
@@ -450,7 +472,11 @@ priv fn App.choose(mut a: App, send: bool) {
         }
         .Env => a.env = if row.name == "none" { "" } else { row.name.clone() },
         .Method => a.method = row.name.clone(),
-        .History => a.again(row.at),
+        .History => a.show("", curlew.request.Request { method: row.left.clone(), url: row.name.clone() }),
+        .Find => {
+            a.needle = typed.clone()
+            a.reveal(row.at)
+        }
         .Commands => a.run(commands()[row.at].2),
         .SaveAs => {}
     }
@@ -494,7 +520,17 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.say(if a.follow { "Redirects are followed" } else { "Redirects are shown, not followed" })
         }
         .Rail => a.rail = !a.rail,
-        .Theme => a.dark = !a.dark,
+        .Theme => {
+            a.dark = !a.dark
+            a.effects.push(.Settings)
+        }
+        .Larger | .Smaller => {
+            a.size = if c == .Larger { 2 } else { 1 }
+            a.effects.push(.Settings)
+        }
+        .Find => a.ask(.Find),
+        .Next => a.next_match(),
+        .Before => a.match_before(),
         .Quit => {
             if a.edited() && !a.name.is_empty() && !a.leaving {
                 a.leaving = true
@@ -512,10 +548,11 @@ priv fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
     if m.alt && !m.ctrl { return if letter == "m" { .Some(.Method) } else { .None } }
     if !m.ctrl { return .None }
     if m.shift {
-        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "v" => .Some(.Paste), _ => .None }
+        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "+" => .Some(.Larger), "v" => .Some(.Paste), _ => .None }
     }
     match letter {
         "n" => .Some(.New), "p" => .Some(.Open), "s" => .Some(.Save), "e" => .Some(.Env), "h" => .Some(.History), "i" => .Some(.Headers),
+        "f" => .Some(.Find), "+" | "=" => .Some(.Larger), "-" => .Some(.Smaller),
         "r" => .Some(.Raw), "b" => .Some(.Rail), "q" | "w" => .Some(.Quit), "v" => .Some(.Paste), _ => .None,
     }
 }
@@ -533,6 +570,7 @@ pub fn App.key(mut a: App, k: Key, m: Mods) {
         }
     }
     if k == .Function(1) { return a.ask(.Commands) }
+    if k == .Function(3) { return a.run(if m.shift { .Before } else { .Next }) }
     if k == .Function(6) {
         a.list = .None
         return a.focus(match a.part { .Line => .Sheet, .Sheet => .Body, _ => .Line })
@@ -709,6 +747,74 @@ priv fn App.body_key(mut a: App, k: Key, m: Mods) {
         _ => return,
     }
     a.touch(a.layout().body)
+}
+
+/// The line of the answer that holds byte `at`.
+priv fn App.line_at(a: App, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = a.starts.len()
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if a.starts[mid].to_u64() <= at { low = mid } else { high = mid }
+    }
+    low
+}
+
+/// Selects a match and brings it into view.
+priv fn App.reveal(mut a: App, at: u64) {
+    a.mark = at
+    a.mark_end = at + a.needle.len()
+    a.part = .Body
+    let i = a.line_at(at)
+    let room = a.body_room()
+    if i < a.top || i >= a.top + room {
+        a.top = 0
+        a.scroll(i.to_i64() - room.to_i64() / 3)
+    }
+    let col = std.text.char_count(a.shown[a.row(i).0..at])
+    let cols = std.num.max((a.layout().body.w - a.gutter() - 16) / CELL, 1).to_u64()
+    if col < a.side || col + a.needle.len() > a.side + cols { a.side = if col + a.needle.len() <= cols { 0 } else { col - std.num.min(col, 10) } }
+    a.touch_all()
+}
+
+/// Goes round at the end.
+priv fn App.next_match(mut a: App) {
+    if a.needle.is_empty() { return a.ask(.Find) }
+    let low = curlew.request.lower(a.shown)
+    let q = curlew.request.lower(a.needle)
+    let from = std.num.min(std.num.min(a.mark, a.mark_end) + if a.mark == a.mark_end { 0 } else { q.len() }, low.len())
+    let at = low.find_from(q, from) ?? (low.find(q) ?? low.len())
+    if at < low.len() { a.reveal(at) } else { a.say("The answer doesn't have \"${a.needle}\"") }
+}
+
+priv fn App.match_before(mut a: App) {
+    if a.needle.is_empty() { return a.ask(.Find) }
+    let low = curlew.request.lower(a.shown)
+    let q = curlew.request.lower(a.needle)
+    let at = low[..std.num.min(a.mark, a.mark_end)].rfind(q) ?? (low.rfind(q) ?? low.len())
+    if at < low.len() { a.reveal(at) } else { a.say("The answer doesn't have \"${a.needle}\"") }
+}
+
+/// The open file changed outside the window.
+pub fn App.reread(mut a: App, r: curlew.request.Request) {
+    let text = r.to_text()
+    if text == a.saved { return }
+    let kept = a.edited() && a.file_text() != text
+    a.saved = text.clone()
+    if kept { a.say("${a.name} also changed on disk. Saving replaces that version") } else {
+        a.method = r.method.clone()
+        let line = if a.line.caret == a.line.text.len() { r.url.len() } else { a.line.caret }
+        let sheet = a.sheet.caret
+        a.line = Edit.of(r.url)
+        a.line.go(at_column(r.url, 0, r.url.len(), line), false)
+        a.sheet = Edit.of(sheet_of(r))
+        let to = std.num.min(sheet, a.sheet.text.len())
+        while !a.sheet.text.is_char_boundary(to) { to -= 1 }
+        a.sheet.go(to, false)
+        a.keep_caret()
+        a.say("${a.name} changed on disk and was read again")
+    }
+    a.touch_all()
 }
 
 pub fn App.marked(a: App) -> str { a.shown[std.num.min(a.mark, a.mark_end)..std.num.max(a.mark, a.mark_end)].clone() }

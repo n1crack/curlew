@@ -1,6 +1,7 @@
 /// The picture of the window: plain rectangles, rounded boxes and text, drawn by the processor.
 ///
 /// Every shape is cut to `clip`, so redrawing a small part costs only that part.
+/// Callers work in the same units on every screen; `scale` says how many real pixels one is wide.
 namespace curlew.window
 
 @derive(Copy, Eq)
@@ -36,7 +37,8 @@ priv const ENTRY: u64 = 12
 priv struct Glyph { advance: i64 = 8, w: i64 = 0, h: i64 = 0, left: i64 = 0, top: i64 = 0, at: u64 = 0 }
 
 priv fn face(text: str) -> Face {
-    let data = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? []
+    let packed = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? []
+    let data = std.compress.deflate.inflate_raw(packed, 1_048_576) ?? []
     if data.len() < HEAD { return Face { data: [], count: 0, line: 0 } }
     let count = data[2].to_u64() | (data[3].to_u64() << 8)
     let line = data[0].to_i64()
@@ -67,20 +69,34 @@ pub struct Canvas {
     w: i64
     h: i64
     clip: Rect
+    scale: i64
     priv px: std.bytes.Bytes
     priv faces: Vec<Face>
 }
 
-pub fn Canvas.new(w: i64, h: i64) -> Canvas {
-    let faces: Vec<Face> = [face(FACE_MONO), face(FACE_TEXT), face(FACE_BOLD), face(FACE_SMALL), face(FACE_LARGE), face(FACE_MARK)]
-    Canvas { w, h, clip: rect(0, 0, w, h), px: std.bytes.Bytes.zeroed((w * h * 4).to_u64()), faces }
+pub fn Canvas.new(w: i64, h: i64, scale: i64) -> Canvas {
+    let c = Canvas.blank(w, h, scale)
+    let own = if scale == 1 { [FACE_MONO, FACE_TEXT, FACE_BOLD, FACE_SMALL, FACE_LARGE, FACE_MARK] } else { [FACE_MONO_2, FACE_TEXT_2, FACE_BOLD_2, FACE_SMALL_2, FACE_LARGE_2, FACE_MARK_2] }
+    for i in 0..6 { c.faces[i] = face(own[i]) }
+    c
 }
+
+/// A picture that knows only the logo, which is quicker to make.
+pub fn Canvas.blank(w: i64, h: i64, scale: i64) -> Canvas {
+    let faces: Vec<Face> = []
+    for _ in 0..5 { faces.push(face("")) }
+    faces.push(face(FACE_MARK))
+    Canvas { w, h, scale, clip: rect(0, 0, w, h), px: std.bytes.Bytes.zeroed((w * h * scale * scale * 4).to_u64()), faces }
+}
+
+/// In real pixels.
+pub fn Canvas.real(c: Canvas, r: Rect) -> Rect { rect(r.x * c.scale, r.y * c.scale, r.w * c.scale, r.h * c.scale) }
 
 pub fn Canvas.resize(mut c: Canvas, w: i64, h: i64) {
     c.w = w
     c.h = h
     c.clip = rect(0, 0, w, h)
-    c.px = std.bytes.Bytes.zeroed((w * h * 4).to_u64())
+    c.px = std.bytes.Bytes.zeroed((w * h * c.scale * c.scale * 4).to_u64())
 }
 
 priv fn Canvas.face_of(c: Canvas, f: Font) -> view Face {
@@ -88,32 +104,35 @@ priv fn Canvas.face_of(c: Canvas, f: Font) -> view Face {
     c.faces[i]
 }
 
-/// The pixels of one row, for sending to the screen.
+/// The real pixels of one row, for sending to the screen.
 pub fn Canvas.row(c: Canvas, x: i64, y: i64, w: i64) -> [u8] {
-    let from = ((y * c.w + x) * 4).to_u64()
+    let from = ((y * c.w * c.scale + x) * 4).to_u64()
     c.px.view_range(from, from + (w * 4).to_u64())
 }
 
 pub fn Canvas.pixel(c: Canvas, x: i64, y: i64) -> u32 {
-    let at = ((y * c.w + x) * 4).to_u64()
+    let at = ((y * c.w * c.scale + x) * 4).to_u64()
     let p = c.px.view_of()
     p[at].to_u32() | (p[at + 1].to_u32() << 8) | (p[at + 2].to_u32() << 16)
 }
 
-pub fn Canvas.fill(mut c: Canvas, area: Rect, color: u32) {
-    let r = area.meet(c.clip)
+pub fn Canvas.fill(mut c: Canvas, area: Rect, color: u32) { c.flood(c.real(area), color) }
+
+priv fn Canvas.flood(mut c: Canvas, area: Rect, color: u32) {
+    let r = area.meet(c.real(c.clip))
     if r.is_empty() { return }
-    let first = ((r.y * c.w + r.x) * 4).to_u64()
+    let wide = c.w * c.scale
+    let first = ((r.y * wide + r.x) * 4).to_u64()
     let bytes = (r.w * 4).to_u64()
-    let stride = (c.w * 4).to_u64()
+    let stride = (wide * 4).to_u64()
     for i in 0..r.w.to_u64() { c.px.put_u32_le(first + i * 4, color) }
     for y in 1..r.h.to_u64() { c.px.copy_within(first + y * stride, first, bytes) }
 }
 
 /// Mixes `color` over one pixel; `part` of 0 leaves it, 15 covers it.
 priv fn Canvas.mix(mut c: Canvas, x: i64, y: i64, color: u32, part: u32) {
-    if part == 0 || !c.clip.has(x, y) { return }
-    let at = ((y * c.w + x) * 4).to_u64()
+    if part == 0 || !c.real(c.clip).has(x, y) { return }
+    let at = ((y * c.w * c.scale + x) * 4).to_u64()
     if part >= 15 {
         c.px.put_u32_le(at, color)
         return
@@ -141,22 +160,22 @@ priv fn corner(dx: i64, dy: i64, radius: i64) -> i64 {
     inside
 }
 
-pub fn Canvas.round(mut c: Canvas, r: Rect, radius: i64, color: u32) { c.shape(r, radius, 0, color) }
+pub fn Canvas.round(mut c: Canvas, r: Rect, radius: i64, color: u32) { c.shape(c.real(r), radius * c.scale, 0, color) }
 
 /// Only the outline, `thick` pixels wide, drawn inside `r`.
-pub fn Canvas.outline(mut c: Canvas, r: Rect, radius: i64, thick: i64, color: u32) { c.shape(r, radius, thick, color) }
+pub fn Canvas.outline(mut c: Canvas, r: Rect, radius: i64, thick: i64, color: u32) { c.shape(c.real(r), radius * c.scale, thick * c.scale, color) }
 
 priv fn Canvas.shape(mut c: Canvas, r: Rect, radius: i64, thick: i64, color: u32) {
-    if r.meet(c.clip).is_empty() || r.w < 2 * radius || r.h < 2 * radius { return }
+    if r.meet(c.real(c.clip)).is_empty() || r.w < 2 * radius || r.h < 2 * radius { return }
     if thick == 0 {
-        c.fill(rect(r.x + radius, r.y, r.w - 2 * radius, r.h), color)
-        c.fill(rect(r.x, r.y + radius, radius, r.h - 2 * radius), color)
-        c.fill(rect(r.x + r.w - radius, r.y + radius, radius, r.h - 2 * radius), color)
+        c.flood(rect(r.x + radius, r.y, r.w - 2 * radius, r.h), color)
+        c.flood(rect(r.x, r.y + radius, radius, r.h - 2 * radius), color)
+        c.flood(rect(r.x + r.w - radius, r.y + radius, radius, r.h - 2 * radius), color)
     } else {
-        c.fill(rect(r.x + radius, r.y, r.w - 2 * radius, thick), color)
-        c.fill(rect(r.x + radius, r.y + r.h - thick, r.w - 2 * radius, thick), color)
-        c.fill(rect(r.x, r.y + radius, thick, r.h - 2 * radius), color)
-        c.fill(rect(r.x + r.w - thick, r.y + radius, thick, r.h - 2 * radius), color)
+        c.flood(rect(r.x + radius, r.y, r.w - 2 * radius, thick), color)
+        c.flood(rect(r.x + radius, r.y + r.h - thick, r.w - 2 * radius, thick), color)
+        c.flood(rect(r.x, r.y + radius, thick, r.h - 2 * radius), color)
+        c.flood(rect(r.x + r.w - thick, r.y + radius, thick, r.h - 2 * radius), color)
     }
     for dy in 0i64..radius {
         for dx in 0i64..radius {
@@ -173,13 +192,15 @@ priv fn Canvas.shape(mut c: Canvas, r: Rect, radius: i64, thick: i64, color: u32
 
 /// A 1.5 pixel line, for icons.
 pub fn Canvas.stroke(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, color: u32) {
-    let ax = x0.to_f64()
-    let ay = y0.to_f64()
-    let dx = (x1 - x0).to_f64()
-    let dy = (y1 - y0).to_f64()
+    let s = c.scale
+    let wide = s.to_f64()
+    let ax = (x0.to_f64() + 0.5) * wide - 0.5
+    let ay = (y0.to_f64() + 0.5) * wide - 0.5
+    let dx = ((x1 - x0) * s).to_f64()
+    let dy = ((y1 - y0) * s).to_f64()
     let len2 = dx * dx + dy * dy
-    for y in std.num.min(y0, y1) - 1..std.num.max(y0, y1) + 2 {
-        for x in std.num.min(x0, x1) - 1..std.num.max(x0, x1) + 2 {
+    for y in (std.num.min(y0, y1) - 1) * s..(std.num.max(y0, y1) + 2) * s {
+        for x in (std.num.min(x0, x1) - 1) * s..(std.num.max(x0, x1) + 2) * s {
             let px = x.to_f64() - ax
             let py = y.to_f64() - ay
             let t: f64 = if len2 > 0.0 { (px * dx + py * dy) / len2 } else { 0.0 }
@@ -187,38 +208,41 @@ pub fn Canvas.stroke(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, color: u
             let ex = px - t * dx
             let ey = py - t * dy
             let far = std.f64.sqrt(ex * ex + ey * ey)
-            let part = (1.25 - far) * 15.0
+            let part = (0.75 * wide + 0.5 - far) * 15.0
             if part > 0.0 { c.mix(x, y, color, std.num.min(part.to_u32(), 15)) }
         }
     }
 }
 
 /// Draws one line of text with its line box starting at `y`; gives the x after it.
-pub fn Canvas.text(mut c: Canvas, f: Font, x: i64, y: i64, s: str, color: u32) -> i64 {
+pub fn Canvas.text(mut c: Canvas, f: Font, left: i64, above: i64, s: str, color: u32) -> i64 {
     let at: u64 = 0
-    let pen = x
+    let pen = left * c.scale
+    let y = above * c.scale
     let line = c.face_of(f).line
-    let seen = y < c.clip.y + c.clip.h && y + line > c.clip.y
-    while at < s.len() && pen < c.clip.x + c.clip.w {
+    let clip = c.real(c.clip)
+    let seen = y < clip.y + clip.h && y + line > clip.y
+    while at < s.len() && pen < clip.x + clip.w {
         let code = std.text.scalar_at(s, at).to_u64()
         at += std.text.scalar_len(s.byte(at))
         let found = c.face_of(f).glyph(code)
         if found is .Some(g) {
-            if seen && pen + g.left + g.w > c.clip.x { c.glyph(f, g, pen + g.left, y + g.top, color) }
+            if seen && pen + g.left + g.w > clip.x { c.glyph(f, g, pen + g.left, y + g.top, color) }
             pen += g.advance
         } else {
             // A character the font lacks: a box of one cell
-            if seen { c.outline(rect(pen + 1, y + 4, 6, line - 8), 0, 1, color) }
-            pen += 8
+            if seen { c.shape(rect(pen + c.scale, y + 4 * c.scale, 6 * c.scale, line - 8 * c.scale), 0, c.scale, color) }
+            pen += 8 * c.scale
         }
     }
-    pen
+    (pen + c.scale - 1) / c.scale
 }
 
 priv fn Canvas.glyph(mut c: Canvas, f: Font, g: Glyph, x: i64, y: i64, color: u32) {
     let stride = (g.w + 1) / 2
+    let clip = c.real(c.clip)
     for gy in 0i64..g.h {
-        if y + gy < c.clip.y || y + gy >= c.clip.y + c.clip.h { continue }
+        if y + gy < clip.y || y + gy >= clip.y + clip.h { continue }
         for gx in 0i64..g.w {
             let pair = c.face_of(f).data[g.at + (gy * stride + gx / 2).to_u64()]
             let part = if gx % 2 == 0 { pair >> 4 } else { pair & 15 }
@@ -233,9 +257,9 @@ pub fn Canvas.width(c: Canvas, f: Font, s: str) -> i64 {
     while at < s.len() {
         let code = std.text.scalar_at(s, at).to_u64()
         at += std.text.scalar_len(s.byte(at))
-        total += if c.face_of(f).glyph(code) is .Some(g) { g.advance } else { 8 }
+        total += if c.face_of(f).glyph(code) is .Some(g) { g.advance } else { 8 * c.scale }
     }
-    total
+    (total + c.scale - 1) / c.scale
 }
 
 /// `s`, or as much of it as fits in `room` with an ellipsis.
@@ -252,7 +276,7 @@ pub fn Canvas.cut(c: Canvas, f: Font, s: str, room: i64) -> str {
 // ---------------------------------------------------------------- tests
 
 test "shapes stay inside the clip" {
-    let c = Canvas.new(20, 10)
+    let c = Canvas.new(20, 10, 1)
     c.clip = rect(5, 2, 4, 3)
     c.fill(rect(0, 0, 100, 100), 0xff0000)
     assert c.pixel(5, 2) == 0xff0000
@@ -265,7 +289,7 @@ test "shapes stay inside the clip" {
 }
 
 test "round corners are soft and the middle is solid" {
-    let c = Canvas.new(40, 40)
+    let c = Canvas.new(40, 40, 1)
     c.round(rect(0, 0, 40, 40), 6, 0xffffff)
     assert c.pixel(0, 0) == 0
     assert c.pixel(20, 0) == 0xffffff
@@ -275,7 +299,7 @@ test "round corners are soft and the middle is solid" {
 }
 
 test "text has a width, leaves ink, and is cut with an ellipsis" {
-    let c = Canvas.new(200, 30)
+    let c = Canvas.new(200, 30, 1)
     assert c.text(.Mono, 0, 0, "GET ş", 0xffffff) == 40
     assert c.width(.Mono, "GET ş") == 40
     let ink = false
@@ -283,4 +307,23 @@ test "text has a width, leaves ink, and is cut with an ellipsis" {
     assert ink
     assert c.cut(.Mono, "abcdefgh", 40) == "abcd…"
     assert c.cut(.Mono, "abc", 40) == "abc"
+}
+
+test "a screen at 200% gets the same layout in twice the pixels" {
+    let c = Canvas.new(60, 30, 2)
+    c.fill(rect(10, 10, 5, 5), 0xff0000)
+    assert c.pixel(20, 20) == 0xff0000
+    assert c.pixel(29, 29) == 0xff0000
+    assert c.pixel(19, 20) == 0
+    assert c.pixel(30, 20) == 0
+    assert c.text(.Mono, 0, 0, "GET", 0xffffff) == 24
+    assert c.width(.Mono, "GET") == 24
+    c.clip = rect(0, 0, 60, 30)
+    c.stroke(0, 0, 59, 29, 0xffffff)
+    c.fill(rect(0, 0, 60, 30), 0)
+    c.outline(rect(10, 10, 20, 10), 0, 1, 0xffffff)
+    assert c.pixel(20, 20) == 0xffffff
+    assert c.pixel(59, 39) == 0xffffff
+    assert c.pixel(60, 40) == 0
+    assert c.pixel(22, 22) == 0
 }

@@ -6,18 +6,19 @@ import os, shutil, socket, struct, subprocess, tempfile, threading, time, zlib
 
 SHIFT, CTRL, ALT, ALTGR = 1, 4, 8, 0x80
 NAMED = {"Enter": 0xFF0D, "Tab": 0xFF09, "Escape": 0xFF1B, "Back": 0xFF08, "Delete": 0xFFFF, "Left": 0xFF51, "Up": 0xFF52, "Right": 0xFF53, "Down": 0xFF54,
-         "Home": 0xFF50, "PageUp": 0xFF55, "PageDown": 0xFF56, "End": 0xFF57, "F1": 0xFFBE, "F6": 0xFFC3}
+         "Home": 0xFF50, "PageUp": 0xFF55, "PageDown": 0xFF56, "End": 0xFF57, "F1": 0xFFBE, "F3": 0xFFC0, "F6": 0xFFC3}
 TURKISH = {"ı": 0x2B9, "ğ": 0x2BB, "ş": 0x1BA, "İ": 0x2A9}
 
 
 class Screen:
-    def __init__(self, program, *args, env=None, size=(1200, 760)):
+    def __init__(self, program, *args, env=None, size=(1200, 760), settings=""):
         self.folder = tempfile.mkdtemp()
         self.path = self.folder + "/display"
         self.listener = socket.socket(socket.AF_UNIX)
         self.listener.bind(self.path)
         self.listener.listen(1)
         self.size, self.pixels, self.frames, self.bytes = size, bytearray(size[0] * size[1] * 4), 0, 0
+        self.settings = settings.encode()
         self.atoms, self.titles, self.offered, self.clipboard = {}, [], None, ""
         self.lock, self.changed = threading.Lock(), time.monotonic()
         # Every character gets its own key; column 1 is Shift, column 4 is AltGr
@@ -40,7 +41,7 @@ class Screen:
         try:
             _, _, _, name, data, _ = struct.unpack("<HHHHHH", self.take(12))
             self.take((name + 3) // 4 * 4 + (data + 3) // 4 * 4)
-            screen = struct.pack("<IIIIIHHHHHHIBBBB", 1, 2, 0, 0, 0, 1920, 1080, 500, 300, 1, 1, 33, 0, 0, 24, 0)
+            screen = struct.pack("<IIIIIHHHHHHIBBBB", 1, 2, 0, 0, 0, 3840, 2160, 500, 300, 1, 1, 33, 0, 0, 24, 0)
             rest = struct.pack("<IIIIHHBBBBBBBBxxxx", 0, 0x200000, 0x1FFFFF, 0, 4, 65535, 1, 1, 0, 0, 32, 32, 8, 8 + len(self.keys) - 1) + b"fake" + struct.pack("<BBBxxxxx", 24, 32, 32) + screen
             self.peer.sendall(struct.pack("<BxHHH", 1, 11, 0, len(rest) // 4) + rest)
             self.count = 0
@@ -58,7 +59,9 @@ class Screen:
     def event(self, kind, small, body): self.peer.sendall((struct.pack("<BBH", kind, small, 0) + body).ljust(32, b"\0"))
 
     def handle(self, op, small, body):
-        if op == 1: self.window = struct.unpack("<I", body[:4])[0]
+        if op == 1:
+            self.window, _, _, _, w, h = struct.unpack("<IIhhHH", body[:16])
+            with self.lock: self.size, self.pixels = (w, h), bytearray(w * h * 4)
         elif op == 8:
             self.event(22, 0, struct.pack("<IIIhhHHH", self.window, self.window, 0, 0, 0, *self.size, 0))
             self.event(12, 0, struct.pack("<IHHHHH", self.window, 0, 0, *self.size, 0))
@@ -71,8 +74,8 @@ class Screen:
             if name == 39: self.titles.append(body[20:20 + count].decode())
             if window == 77: self.offered = body[20:20 + count * form // 8]
         elif op == 20:
-            data = self.clipboard.encode()
-            self.reply(8, struct.pack("<III", self.atoms["UTF8_STRING"], 0, len(data)), data)
+            data = self.settings if struct.unpack("<I", body[4:8])[0] == 23 else self.clipboard.encode()
+            self.reply(8, struct.pack("<III", self.atoms.get("UTF8_STRING", 31), 0, len(data)), data)
         elif op == 22: self.owned = True
         elif op == 24: self.event(31, 0, struct.pack("<IIIII", 0, self.window, self.atoms["CLIPBOARD"], self.atoms["UTF8_STRING"], self.atoms["CURLEW"]))
         elif op == 72:

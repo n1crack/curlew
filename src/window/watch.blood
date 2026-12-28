@@ -1,0 +1,35 @@
+/// Hears from Linux when files in the store change, so the window can sleep until then.
+namespace curlew.window
+
+shareable extern service Inotify {
+    fn start(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    fn add(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
+}
+
+/// Written, moved, made or deleted.
+priv const CHANGES: u32 = 0x3c8
+/// Close it in programs we start, and never wait in a read.
+priv const QUIET: i32 = 0x80800
+
+/// Watches a folder; one that doesn't exist is left out. Asking twice changes nothing.
+priv fn watch(fd: std.os.Fd, folder: str) needs { Inotify } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(folder) catch { std.Malformed { .. } => return }
+        let _ = (try Inotify.add(fd.borrow().raw_fd(), path, CHANGES)).is_ok()
+    }
+}
+
+/// Watches the store: history, environments, and every folder of requests.
+pub fn watch_store(fd: std.os.Fd, s: curlew.store.Store, names: Vec<(str, str)>) needs { Inotify } {
+    let requests = std.path.join(s.root, "requests")
+    for folder in [s.root.clone(), s.state.clone(), std.path.join(s.root, "env"), requests.clone()] { watch(fd, folder) }
+    let seen: Vec<str> = []
+    for n in names {
+        let slash = n.0.rfind("/") catch { std.NotFound {} => { continue } }
+        let folder = n.0[..slash].clone()
+        if !seen.contains(folder) {
+            watch(fd, std.path.join(requests, folder))
+            seen.push(folder)
+        }
+    }
+}

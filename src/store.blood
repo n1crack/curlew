@@ -148,6 +148,19 @@ pub fn Store.record(s: Store, e: Entry) needs { std.sys.Fs } {
 }
 
 /// Records a request that got an answer. `r` still has its variables in place, so no secret is written.
+/// What the window remembers on this machine: `theme` and `size`.
+pub fn Store.settings(s: Store) -> curlew.request.Vars needs { std.sys.Fs } {
+    let v = curlew.request.Vars {}
+    let text = std.sys.Fs.read_text(std.path.join(s.state, "window")) ?? ""
+    v.read(text)
+    v
+}
+
+pub fn Store.keep_settings(s: Store, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(s.state)?
+    std.sys.Fs.write(std.path.join(s.state, "window"), std.bytes.of_str(text))?
+}
+
 pub fn Store.note(s: Store, r: curlew.request.Request, a: curlew.send.Answer, by: str) needs { std.sys.Fs, std.sys.Clock } {
     let at = std.time.format_rfc3339(std.sys.Clock.wall())
     s.record(Entry { at, method: r.method.clone(), url: bare(r.url), status: a.status, ms: a.ms, bytes: a.size, by: by.clone() })
