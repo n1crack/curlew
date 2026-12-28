@@ -111,13 +111,13 @@ pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Clie
             let r = request_from(args)?
             r.url = curlew.request.full_url(r.url)
             let a = curlew.send.send(r, s.options)?
-            s.store.note(r, a)
+            s.store.note(r, a, "mcp")
             told(a, args.u64_or("max_chars", BODY_CHARS)?)
         }
         "run_saved" => {
             let r = s.store.load(args.field("name")?.as_str()?)?
             let a = curlew.send.send(r.filled(s.vars)?, s.options)?
-            s.store.note(r, a)
+            s.store.note(r, a, "mcp")
             told(a, args.u64_or("max_chars", BODY_CHARS)?)
         }
         "list_saved" => {

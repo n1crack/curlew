@@ -52,7 +52,10 @@ priv fn list(s: curlew.store.Store) -> str needs { std.sys.Fs } {
 
 priv fn history(s: curlew.store.Store) -> str needs { std.sys.Fs } {
     let out = ""
-    for e in s.history(50) { out.push("${e.at}  ${e.status}  ${curlew.paint.time(e.ms)}  ${e.method} ${e.url}\n") }
+    for e in s.history(50) {
+        let by = if e.by == "mcp" { "  (agent)" } else { "" }
+        out.push("${e.at}  ${e.status}  ${curlew.paint.time(e.ms)}  ${e.method} ${e.url}$by\n")
+    }
     out
 }
 
@@ -94,7 +97,7 @@ priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request)
     let streams = !l.follow && !l.include && !tty
     let a = if streams { curlew.send.stream(ready, options_of(l))? } else { curlew.send.send(ready, options_of(l))? }
     if !streams { curlew.output.write(a, curlew.output.View { tty, head: l.include || (tty && !l.body) })? }
-    s.note(r, a)
+    s.note(r, a, "cli")
     curlew.cli.exit_code(l, a.status)
 }
 
