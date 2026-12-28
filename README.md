@@ -7,8 +7,18 @@
 
 <p align="center">A small, fast API client: a desktop window, a command line and an MCP server in one file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
+<p align="center">
+  <a href="https://usecurlew.com">Website</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#send-a-request">Command line</a> ·
+  <a href="#the-window">Window</a> ·
+  <a href="#ai-agents-mcp">AI agents</a> ·
+  <a href="docs/BENCHMARKS.md">Benchmarks</a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a>
+</p>
+
 ```sh
-curl -fsSL https://usecurlew.com/install.sh | sh
+curl -fsSL https://usecurlew.com/install.sh | sh    # Linux and WSL2
 ```
 
 <img src="docs/assets/demo.gif" width="1200" alt="Curlew's window in use: a saved request is opened and sent, a word is found in its answer, and an address with JSON values is typed and sent.">
@@ -215,6 +225,10 @@ What this protects, and what it doesn't:
 - No file uploads, live streams, WebSockets, GraphQL helpers or proxies yet.
 - No way to accept a self-signed certificate yet.
 - The window needs X11 or XWayland, and scales in whole steps: 100% or 200%. It draws Latin, Greek and Cyrillic letters only.
+
+## Feedback
+
+Something broken, or missing before you could use Curlew for a day? [Open an issue](https://github.com/n1crack/curlew/issues). `curlew --version` and the name of your Linux help.
 
 ## Development
 
