@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds Curlew.app: tools/mac.sh FOLDER
-# Signed for this Mac only, unless CURLEW_SIGN names a "Developer ID Application" certificate.
+# Signed for this Mac only, unless CURLEW_SIGN names a "Developer ID Application" certificate. With CURLEW_NOTARY, the name of
+# what `xcrun notarytool store-credentials` kept, Apple checks it, too, and curlew-macos-arm64.zip is ready to give away.
 set -eu
 cd "$(dirname "$0")/.."
 out=$1
@@ -49,3 +50,11 @@ END
 if [ -n "${CURLEW_SIGN:-}" ]; then codesign --force --options runtime --timestamp --sign "$CURLEW_SIGN" "$app"; else codesign --force --sign - "$app"; fi
 codesign --verify --strict "$app"
 du -sh "$app"
+if [ -n "${CURLEW_NOTARY:-}" ]; then
+    ditto -c -k --keepParent "$app" "$work/check.zip"
+    xcrun notarytool submit "$work/check.zip" --keychain-profile "$CURLEW_NOTARY" --wait
+    xcrun stapler staple "$app"
+    spctl --assess --type execute --verbose "$app"
+fi
+ditto -c -k --keepParent "$app" "$out/curlew-macos-arm64.zip"
+(cd "$out" && shasum -a 256 curlew-macos-arm64.zip)
