@@ -3,20 +3,35 @@
 namespace curlew.window
 
 @derive(Copy, Eq)
-pub enum Part { Line, Sheet, Body, Rail }
+pub enum Part { Line, Sheet, Grid, Body, Rail }
 
 /// What a request is doing, or how it ended.
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, EditSecret, Rename, Delete, KeepAnswer, Quit }
+pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find, Rename, Delete, KeepAnswer }
+pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find, Rename, Delete, KeepAnswer, NewEnv, Type, Copy, Forget, NewFolder, RenameFolder, DeleteFolder, Import, Export }
+
+/// Asked in a small box at the button it belongs to. The others take the whole bar.
+pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Forget | .NewFolder | .RenameFolder | .DeleteFolder => true, _ => false } }
+
+/// Small boxes with nothing but a line to type in.
+pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewFolder || ask == .RenameFolder }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, Headers, Raw, Body, Thumb, Commands, Latest, Choice(u64) }
+pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, Headers, Raw, Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Done, Panel, Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, RailNames, RailLog, DiscardButton }
+
+/// What a suggestion at the caret puts in the text.
+@derive(Copy, Eq)
+pub enum Fill { Var, Define, Name, Value, Method, Address }
+
+pub struct Hint { name: str, note: str = "", fill: Fill }
+
+/// A row of the list of requests: a folder, or `names[at]`.
+pub struct Branch { folder: bool, name: str, at: u64 = 0, depth: i64 = 0 }
 
 /// Work for the loop around the window.
 pub enum Effect {
@@ -24,7 +39,17 @@ pub enum Effect {
     Cancel,
     Clip(str),
     Paste,
+    Forget,
+    /// Asks for a file with the system's own window.
+    PickFile { save: bool, name: str },
+    Import(str),
+    Export { path: str, folder: str },
+    MakeFolder(str),
+    RenameFolder { from: str, to: str },
+    RemoveFolder(str),
     Load(str),
+    /// Reads the open request again.
+    Look,
     Save { name: str, text: str },
     Rename { from: str, to: str },
     Remove(str),
@@ -33,19 +58,55 @@ pub enum Effect {
     /// Reads the values of the chosen environment.
     Values,
     OpenEnv(str),
-    SaveEnv { name: str, text: str },
+    SaveEnv { name: str, plain: str, hidden: str },
     Curl(curlew.request.Request),
     /// The theme or the size changed.
     Settings,
+    /// Shows `menu` at the pointer; `picked` says what became of it.
+    Menu,
+    Run(Cmd),
     Quit,
 }
 
-pub struct Choice { left: str = "", name: str, note: str = "", at: u64 = 0 }
+/// How the pointer looks.
+@derive(Copy, Eq)
+pub enum Cursor { Arrow, Text, Hand, Sides }
+
+/// What a row of the right-click menu does.
+@derive(Eq)
+pub enum Pick {
+    Line,
+    /// A key with Ctrl, for the part that was clicked.
+    Press(str),
+    Run(Cmd),
+    Open(str),
+    OpenAndSend(str),
+    /// A command for a saved request, which opens first.
+    OpenAnd(str, Cmd),
+    Again(u64),
+    AgainAndSend(u64),
+    Copy(str),
+    Variable(str),
+    NewIn(str),
+    /// Something to ask about a folder.
+    About(str, Ask),
+    CloseTab(u64),
+    CloseOthers(u64),
+    DiscardTab(u64),
+    ExportFolder(str),
+}
+
+/// `kind` tells the rows of the command panel apart: 0 a command, 1 a request, 2 an environment.
+pub struct Choice { left: str = "", name: str, note: str = "", at: u64 = 0, kind: u64 = 0 }
 
 /// The list under the line: it answers whatever the line is asking.
 pub struct List { ask: Ask, query: Edit = Edit {}, rows: Vec<Choice> = [], at: u64 = 0, top: u64 = 0 }
 
-pub struct Draft { name: str, saved: str, method: str, line: str, sheet: str }
+/// What was sent from this window and what came back, for as long as the window is open. The disk never gets it.
+pub struct Kept { at: str, request: curlew.request.Request, answer: curlew.send.Answer }
+
+priv const MOST_KEPT: u64 = 50
+priv const MOST_KEPT_BYTES: u64 = 33_554_432
 
 pub struct App {
     w: i64
@@ -55,29 +116,94 @@ pub struct App {
     size: i64 = 0
     part: Part = Part.Line
     rail: bool = true
+    /// The list on the left lies over the rest, in a window too narrow for both.
+    over: bool = false
+    /// The first saved request and the first history row that show.
+    names_top: u64 = 0
+    past_top: u64 = 0
     line: Edit = Edit {}
     /// Empty when the request never got a method: then the body decides.
     method: str = ""
     sheet: Edit = Edit {}
     sheet_top: u64 = 0
+    /// The request shows as a table: its rows, the text they were read from, and the cell with the caret.
+    grid: bool = false
+    pairs: Vec<Pair> = []
+    pairs_of: str = ""
+    grid_top: u64 = 0
+    cell: Edit = Edit {}
+    cell_part: u64 = 0
+    cell_at: u64 = 0
+    cell_value: bool = false
+    /// The first line of the sheet, as it was when the line at the top last agreed with it.
+    first: str = ""
+    /// Widths the user gave the columns; 0 for our own.
+    rail_w: i64 = 0
+    card_w: i64 = 0
+    /// What is wrong with the request, once typing has rested; `found` waits for that until `check_at`.
+    trouble: Option<(u64, str)> = Option.None
+    found: Option<(u64, str)> = Option.None
+    check_at: u64 = 0
+    checked: str = ""
+    checked_with: str = ""
+    /// Suggestions at the caret, the one that Enter takes, and where the text that they replace starts.
+    hints: Vec<Hint> = []
+    hint_at: Option<u64> = Option.None
+    hint_from: u64 = 0
+    /// A variable that the environment needs, once the panel is open.
+    wanted: str = ""
+    /// The layout that the columns are leaving, and since when.
+    glide: Option<Glide> = Option.None
+    /// The bird is in the bar at the top; a Mac has it in the title bar.
+    bird: bool = true
+    /// Only the list and the answer can be hidden; the request always shows.
+    answer_off: bool = false
     /// Name in the store, and the text the file has.
     name: str = ""
     saved: str = ""
-    drafts: Vec<Draft> = []
+    /// The open requests, which of them shows, and those that were closed.
+    tabs: Vec<Tab> = []
+    tab: u64 = 0
+    closed: Vec<Tab> = []
+    /// What the last answer was asked with, and the number it is waited for under.
+    sent: curlew.request.Request = curlew.request.Request {}
+    job: u64 = 0
+    /// The list on the left shows the history.
+    log: bool = false
     store: str = "curlew"
     env: str = ""
     envs: Vec<str> = []
     /// The chosen environment's values; the last part says whether it's a secret.
     values: Vec<(str, str, bool)> = []
-    /// The environment file on the card, if any, and the request's sheet meanwhile.
-    env_open: str = ""
-    env_saved: str = ""
-    aside: Edit = Edit {}
+    /// Where environments are set, and the variable under the pointer.
+    vars: Panel = Panel {}
+    /// What rests under the pointer: its text, whether it is known, and where that is drawn.
+    peek: Option<(str, bool, Rect)> = Option.None
+    /// When it shows; 0 once it does.
+    peek_at: u64 = 0
     /// What is known about the variable at the caret.
     tip: str = ""
     home: str = ""
-    names: Vec<(str, str)> = []
+    /// Saved requests: name, method and address.
+    names: Vec<(str, str, str)> = []
+    folders: Vec<str> = []
+    /// Folders that are closed in the list, and the rows it has now.
+    shut: Vec<str> = []
+    branches: Vec<Branch> = []
+    /// A request on its way to a folder: where the pointer is.
+    carry: Option<(i64, i64)> = Option.None
+    /// A tab on its way: where in it the pointer took it, and where that would put its left side.
+    grip: i64 = 0
+    tab_x: Option<i64> = Option.None
+    /// The folder a question is about, and the one a new request goes into.
+    folder: str = ""
+    place: str = ""
     history: Vec<curlew.store.Entry> = []
+    kept: Vec<Kept> = []
+    /// The history row on show, by its time.
+    past: str = ""
+    /// Only the status of the answer on show is known.
+    bare: bool = false
     last: str = "example.com"
     follow: bool = false
 
@@ -112,6 +238,8 @@ pub struct App {
     pressed_at: u64 = 0
     pressed_spot: Rect = Rect {}
     leaving: bool = false
+    /// The open right-click menu.
+    menu: Vec<(str, Pick)> = []
     /// A name that was asked about once; doing it again means yes.
     sure: str = ""
     effects: Vec<Effect> = []
@@ -123,53 +251,145 @@ pub struct App {
 pub const CELL: i64 = 8
 pub const ROW: i64 = 22
 
+/// Below this width the list on the left has no place of its own.
+priv const NARROW: i64 = 760
+
+/// Room at the bottom of the card for what is wrong.
+pub const NOTE: i64 = 24
+
+/// The card's buttons need this much.
+priv const LEAST_CARD: i64 = 392
+
+/// How long columns take to move.
+priv const GLIDE: u64 = 160_000_000
+
+pub struct Glide { from: Layout, at: u64 }
+
 pub struct Layout {
     rail: Rect, rail_button: Rect, field: Rect, method: Rect, env: Rect, send: Rect,
-    card: Rect, sheet: Rect, status: Rect, body: Rect, footer: Rect, commands: Rect, list: Rect,
+    card: Rect, tools: Rect, grid: Rect, sheet: Rect, status: Rect, body: Rect, footer: Rect, commands: Rect, list: Rect,
+    /// The list on the left has a place of its own.
+    docked: bool,
+    /// Where the card and the answer start, how far the list on the left reaches, and whether the answer is under the card.
+    left: i64, edge: i64, rail_to: i64, stacked: bool,
 }
 
 pub fn App.layout(a: App) -> Layout {
     let (w, h) = (a.w, a.h)
-    let docked = a.rail && w >= 960
-    let r: i64 = if !docked { 0 } else if w < 1480 { 216 } else { 248 }
-    let x0: i64 = if docked { r } else { 52 }
+    let docked = a.rail && w >= NARROW
+    let r: i64 = if !docked { 0 } else if a.rail_w > 0 { std.num.max(184, std.num.min(a.rail_w, std.num.min(440, w - 560))) } else if w < 1100 { 216 } else { 248 }
+    let x0: i64 = if docked { r } else { (if a.bird { 44 } else { 8 }) + if w < NARROW { 36 } else { 64 } }
     let cx: i64 = if docked { r } else { 12 }
     let env_w = std.num.max(std.num.min(74 + a.env_label().len().to_i64() * CELL, 200), 88)
     let send = rect(w - 108, 8, 96, 40)
     let env = rect(send.x - 8 - env_w, 8, env_w, 40)
     // A list takes the whole bar
-    let asking = a.list.is_some()
+    let asking = a.asks_in_bar()
     let field = rect(x0, 8, if asking { w - 12 - x0 } else { env.x - 8 - x0 }, 40)
     let footer = rect(0, h - 28, w, 28)
     let wide = w >= 960
-    let card_w = if wide { std.num.max(360, std.num.min((w - r) * 39 / 100, 560)) } else { w - 24 }
-    let lines = std.num.min(std.num.max(a.sheet_rows((card_w - 56) / CELL).len(), 3), 8).to_i64()
-    let card_h = if wide { h - 92 } else { std.num.min(54 + ROW * lines, (h - 84) / 2) }
-    let card = rect(cx, 56, card_w, card_h)
-    let ax: i64 = if wide { cx + card_w + 8 } else { 12 }
-    let ay: i64 = if wide { 56 } else { 56 + card_h }
+    let tools_h: i64 = 32
+    let card_w = if a.answer_off { w - cx - 12 } else if wide { std.num.max(LEAST_CARD, std.num.min(if a.card_w > 0 { a.card_w } else { std.num.min((w - r) * 39 / 100, 560) }, w - cx - 340)) } else { w - cx - 12 }
+    let lines = std.num.min(std.num.max(a.sheet_rows((card_w - 56) / CELL).len(), 3), 8).to_i64() + if a.grid { 8 } else { 0 }
+    let card_h = if wide || a.answer_off { h - 92 - a.strip_h() } else { std.num.min(54 + tools_h + NOTE + ROW * lines, (h - 84 - a.strip_h()) / 2) }
+    let card = rect(cx, 56 + a.strip_h(), card_w, card_h)
+    // The table takes what it needs, but leaves room for the body
+    let top = card.y + 37 + tools_h
+    let room = card.h - 38 - tools_h - NOTE
+    let form = a.grid && is_form(parts_of(a.request_text()).0)
+    let grid_h: i64 = if !a.grid { 0 } else if form { room } else { std.num.min(a.grid_height(), std.num.max(room - std.num.max(room * 4 / 10, 96), 0)) }
+    let above: i64 = if a.grid { grid_h + 26 } else { 0 }
+    let ax: i64 = if wide { cx + card_w + 8 } else { cx }
+    let ay: i64 = if wide { 56 + a.strip_h() } else { 56 + a.strip_h() + card_h }
+    let rail = if docked { rect(0, 56, r - 8, h - 84) } else if a.over && w < NARROW { rect(0, 56, 256, h - 84) } else { Rect {} }
     Layout {
-        rail: if docked { rect(0, 56, r - 8, h - 84) } else { Rect {} },
-        rail_button: rect(if docked { r - 40 } else { 12 }, 12, 32, 32),
+        docked, rail, rail_to: rail.w, left: cx, edge: if a.answer_off { w } else { ax }, stacked: !wide && !a.answer_off,
+        rail_button: rect(if docked { r - 68 } else if a.bird { 44 } else { 8 }, 14, 28, 28),
         field, method: rect(field.x, 8, 68, 40), env: if asking { Rect {} } else { env }, send: if asking { Rect {} } else { send }, card,
-        sheet: rect(card.x, card.y + 37, card.w, card.h - 38),
-        status: rect(ax, ay, w - ax, 56),
-        body: rect(ax, ay + 60, w - ax - 8, h - 36 - ay - 60),
+        tools: rect(card.x, card.y + 37, card.w, tools_h),
+        grid: rect(card.x, top, card.w, grid_h),
+        sheet: if form { Rect {} } else { rect(card.x, top + above, card.w, room - above) },
+        status: if a.answer_off { Rect {} } else { rect(ax, ay, w - ax, 40) },
+        body: if a.answer_off { Rect {} } else { rect(ax, ay + 42, w - ax - 8, h - 36 - ay - 42) },
         footer, commands: rect(w - 148, h - 25, 140, 22),
         list: rect(x0, 52, w - x0 - 12, 0),
     }
 }
 
+pub fn App.asks_in_bar(a: App) -> bool { if a.list is .Some(l) { !is_small(l.ask) && l.ask != .Commands } else { false } }
+
+/// The button beside the list's that hides the answer. A narrow window has no room for it.
+pub fn App.answer_button(a: App) -> Rect {
+    let b = a.seen().rail_button
+    if a.w < NARROW { Rect {} } else { rect(b.x + 28, b.y, 28, 28) }
+}
+
+/// The buttons over the text of the request.
+pub const TOOLS: u64 = 5
+
+pub fn App.tool_rect(a: App, i: u64) -> Rect {
+    let r = a.seen().tools
+    let wide: [i64; 5] = [70, 64, 58, 74, 56]
+    let x = r.x + 10
+    for n in 0..i { x += wide[n] + 6 }
+    if i + 1 == TOOLS { x = std.num.max(x, r.x + r.w - 66) }
+    if r.is_empty() { r } else { rect(x, r.y + 4, wide[i], 24) }
+}
+
+priv fn between(from: i64, to: i64, left: i64) -> i64 { to + (from - to) * left / 1000 }
+
+/// The layout as it's drawn: columns that come or go are on their way.
+pub fn App.seen(a: App) -> Layout {
+    let l = a.layout()
+    let .Some(g) = a.glide else { return l }
+    let f = g.from
+    // It starts fast and ends softly
+    let rest = ((GLIDE - std.num.min(a.now - std.num.min(g.at, a.now), GLIDE)) * 1000 / GLIDE).to_i64()
+    let k = rest * rest / 1000
+    let left = between(f.left, l.left, k)
+    // In a window that isn't wide the answer is below, and goes down
+    let under = a.w < 960
+    let edge = if under { left } else { between(f.edge, l.edge, k) }
+    let card_w = if under { a.w - left - 12 } else { edge - 8 - left }
+    let card_h = between(f.card.h, l.card.h, k)
+    let (status, body) = if l.body.is_empty() { (f.status, f.body) } else { (l.status, l.body) }
+    let y = if under { l.card.y + card_h } else { status.y }
+    let field_x = between(f.field.x, l.field.x, k)
+    Layout {
+        docked: l.docked || f.docked, left, edge, rail_to: between(f.rail_to, l.rail_to, k),
+        rail: if l.rail.is_empty() { f.rail } else { l.rail },
+        rail_button: rect(between(f.rail_button.x, l.rail_button.x, k), l.rail_button.y, 28, 28),
+        field: rect(field_x, l.field.y, l.field.x + l.field.w - field_x, l.field.h), method: rect(field_x, l.method.y, l.method.w, l.method.h),
+        stacked: under,
+        card: rect(left, l.card.y, card_w, card_h), tools: rect(left, l.tools.y, card_w, l.tools.h), grid: rect(left, l.grid.y, card_w, l.grid.h), sheet: if l.sheet.is_empty() { l.sheet } else { rect(left, l.sheet.y, card_w, std.num.max(l.sheet.h + card_h - l.card.h, 0)) },
+        status: rect(edge, y, a.w - edge, status.h), body: rect(edge, y + 42, std.num.max(a.w - edge - 8, 340), body.h),
+        ..l
+    }
+}
+
+/// Moves the columns from where they are to where they belong now.
+priv fn App.glide_from(mut a: App, move from: Layout) {
+    a.glide = .Some(Glide { from, at: a.now })
+    if !a.answer_off { a.lay_out() }
+    a.touch_all()
+}
+
 pub fn App.env_label(a: App) -> str { if a.env.is_empty() { "none" } else { a.env.clone() } }
 
 /// Rows of the sheet that fit `cols` characters.
-pub fn App.sheet_rows(a: App, cols: i64) -> Vec<Row> { rows_of(a.sheet.text, std.num.max(cols, 8).to_u64()) }
+pub fn App.sheet_rows(a: App, cols: i64) -> Vec<Row> {
+    let most = std.num.max(cols, 8).to_u64()
+    if !a.grid { return rows_of(a.sheet.text, most) }
+    // Beside the table only the body is text
+    let from = a.body_from()
+    [Row { from: r.from + from, to: r.to + from, ..r } for r in rows_of(a.sheet.text[from..], most)]
+}
 
-pub fn App.sheet_cols(a: App) -> i64 { (a.layout().card.w - 56) / CELL }
+pub fn App.sheet_cols(a: App) -> i64 { (a.seen().card.w - 56) / CELL }
 
-pub fn App.sheet_room(a: App) -> u64 { std.num.max((a.layout().sheet.h - 12) / ROW, 1).to_u64() }
+pub fn App.sheet_room(a: App) -> u64 { std.num.max((a.seen().sheet.h - 12) / ROW, 1).to_u64() }
 
-pub fn App.body_room(a: App) -> u64 { std.num.max((a.layout().body.h - 12) / ROW, 1).to_u64() }
+pub fn App.body_room(a: App) -> u64 { std.num.max((a.seen().body.h - 12) / ROW, 1).to_u64() }
 
 /// Width of the numbers left of the answer.
 pub fn App.gutter(a: App) -> i64 {
@@ -186,7 +406,7 @@ pub fn App.touch(mut a: App, r: Rect) { if !r.is_empty() { a.dirty.push(r) } }
 
 pub fn App.touch_all(mut a: App) {
     a.dirty.clear()
-    a.dirty.push(rect(0, 0, a.w, a.h))
+    a.dirty.push(rect(0, -a.up(), a.w, a.h + a.up()))
 }
 
 // ---------------------------------------------------------------- the request
@@ -203,14 +423,108 @@ pub fn App.item(a: App) -> str {
     std.text.trim_start(a.line.text[gap..]).clone()
 }
 
-/// Headers and body of the request, also while the card shows an environment.
-pub fn App.request_text(a: App) -> str { if a.env_open.is_empty() { a.sheet.text.clone() } else { a.aside.text.clone() } }
+/// Headers and body of the request.
+pub fn App.request_text(a: App) -> str {
+    let end = a.sheet.text.find("\n") catch { std.NotFound {} => return "" }
+    a.sheet.text[end + 1..].clone()
+}
 
-pub fn App.word(a: App) -> str {
+/// The folder a name is in.
+pub fn folder_of(name: str) -> str { name[..name.rfind("/") ?? 0].clone() }
+
+/// Lays out the list again: folders first, then requests, each under its folder.
+pub fn App.grow(mut a: App) {
+    for n in a.names {
+        let up = folder_of(n.0)
+        while !up.is_empty() && a.folders.find_index({ f => f == up }).is_none() {
+            a.folders.push(up.clone())
+            up = folder_of(up)
+        }
+    }
+    a.folders.sort()
+    let out: Vec<Branch> = []
+    a.branch("", 0, mut out)
+    a.branches = move out
+}
+
+priv fn App.branch(a: App, under: str, depth: i64, mut out: Vec<Branch>) {
+    for f in a.folders {
+        if folder_of(f) != under { continue }
+        out.push(Branch { folder: true, name: f.clone(), depth })
+        if a.shut.find_index({ s => s == f }).is_none() { a.branch(f, depth + 1, mut out) }
+    }
+    for i in 0..a.names.len() { if folder_of(a.names[i].0) == under { out.push(Branch { folder: false, name: a.names[i].0.clone(), at: i, depth }) } }
+}
+
+/// Opens the folders above a request.
+pub fn App.unfold(mut a: App, name: str) {
+    let was = a.shut.len()
+    a.shut.retain { f => !name.starts_with("$f/") }
+    if a.shut.len() != was { a.grow() }
+}
+
+/// What a name becomes when `from` is called `to`; folders take everything in them along.
+priv fn moved_name(name: str, from: str, to: str) -> str {
+    if name == from { to.clone() } else if name.starts_with("$from/") { "$to${name[from.len()..]}" } else { name.clone() }
+}
+
+/// A folder or a request has another name now.
+pub fn App.renamed(mut a: App, from: str, to: str) {
+    a.name = moved_name(a.name, from, to)
+    for i in 0..a.tabs.len() { a.tabs[i].name = moved_name(a.tabs[i].name, from, to) }
+    for i in 0..a.closed.len() { a.closed[i].name = moved_name(a.closed[i].name, from, to) }
+    a.shut = [moved_name(f, from, to) for f in a.shut]
+}
+
+/// Where a request that is let go here would go.
+pub fn App.landing(a: App) -> Option<str> {
+    let .Some(p) = a.carry else { return .None }
+    let .Saved(i) = a.drag else { return .None }
+    if i >= a.names.len() || !a.layout().rail.has(p.0, p.1) { return .None }
+    let to = match a.zone(p.0, p.1) {
+        .Folder(f) => a.branches[f].name.clone(),
+        .Saved(s) => folder_of(a.names[s].0),
+        _ => {
+            ""
+        }
+    }
+    if to == folder_of(a.names[i].0) { .None } else { .Some(to) }
+}
+
+/// The method the request has, or gets from `rest`: its headers and body.
+priv fn App.word_for(a: App, rest: str) -> str {
     if !a.method.is_empty() { return a.method.clone() }
-    let (_, body) = parts_of(a.request_text())
+    let (_, body) = parts_of(rest)
     if body.trim().is_empty() { "GET" } else { "POST" }
 }
+
+/// Puts headers and body on the card, below the first line.
+pub fn App.put(mut a: App, rest: str) {
+    a.first = "${a.word_for(rest)} ${a.address()}"
+    a.sheet.replace("${a.first}\n$rest")
+}
+
+/// The first line of the sheet and the line at the top say the same. The one that was changed wins.
+pub fn App.sync(mut a: App) {
+    let first = a.sheet.text[..a.sheet.text.find("\n") ?? a.sheet.text.len()].clone()
+    if first != a.first {
+        if first_of(first) is .Some(got) {
+            a.first = first
+            if got.0 != a.word() { a.method = got.0.clone() }
+            if got.1 != a.address() { a.line.replace("${got.1}${a.line.text[a.address().len()..]}") }
+            return a.touch_all()
+        }
+        // Half typed: it gets its time
+        if a.part == .Sheet { return }
+    } else if first_of(first) is .Some(got) {
+        if got.0 == a.word() && got.1 == a.address() { return }
+    }
+    a.first = "${a.word()} ${a.address()}"
+    a.sheet.set_first(a.first)
+    a.touch(a.layout().card)
+}
+
+pub fn App.word(a: App) -> str { a.word_for(a.request_text()) }
 
 /// The text the file would have if it were saved now.
 pub fn App.file_text(a: App) -> str {
@@ -230,15 +544,15 @@ priv fn App.add_item(mut a: App) -> bool {
     let text = a.item()
     if text.is_empty() { return true }
     a.close_env()
-    let (address, sheet) = try { place(curlew.items.read(text)?, a.address(), a.sheet.text)? } catch {
+    let (address, sheet) = try { place(curlew.items.read(text)?, a.address(), a.request_text())? } catch {
         curlew.request.Problem { text } => {
-            a.problem = text.clone()
+            a.problem = if (try curlew.items.read(a.item())).is_err() { "This can't follow an address. Headers and the body go in the request below" } else { text.clone() }
             a.touch_all()
             return false
         }
     }
     a.line.replace(address)
-    if sheet != a.sheet.text { a.sheet.replace(sheet) }
+    a.put(sheet)
     a.problem = ""
     a.touch_all()
     true
@@ -247,6 +561,10 @@ priv fn App.add_item(mut a: App) -> bool {
 pub fn App.submit(mut a: App) {
     if a.state is .Sending { return }
     a.close_env()
+    // What comes of it is shown there
+    a.hide_answer(false)
+    a.sync()
+    if a.part == .Sheet && first_of(a.sheet.text[..a.sheet.text.find("\n") ?? a.sheet.text.len()]).is_none() { return a.not_sent("The first line must be a method and an address, like: GET https://example.com") }
     if a.line.text.trim().is_empty() { a.line.replace(a.last.clone()) }
     if !a.add_item() { return }
     let r = request_of(a.method, a.address(), a.request_text()) catch {
@@ -266,7 +584,7 @@ pub fn App.submit(mut a: App) {
 pub fn App.not_sent(mut a: App, text: str) {
     // The command line's advice doesn't help here
     let tail = text.find(". Set it in an environment") ?? text.len()
-    let file = if a.env.is_empty() { "Choose an environment that has it with Ctrl E." } else { "Add it with Ctrl Shift E, as name = value." }
+    let file = if a.env.is_empty() { "Choose an environment that has it with ${key_names("Ctrl E")}." } else { "Add it with ${key_names("Ctrl Shift E")}, as name = value." }
     a.state = .NotSent(if tail < text.len() { "${text[..tail]}. $file" } else { text.clone() })
     a.clear_answer()
 }
@@ -286,6 +604,7 @@ priv fn App.clear_answer(mut a: App) {
 pub fn App.answered(mut a: App, move r: curlew.send.Answer) {
     a.answer = r
     a.state = .Answered
+    a.bare = false
     a.slow = false
     a.rebuild()
     a.touch_all()
@@ -300,7 +619,7 @@ pub fn App.cancel(mut a: App) {
 }
 
 /// Lays the answer out as the text that is shown.
-priv fn App.rebuild(mut a: App) {
+pub fn App.rebuild(mut a: App) {
     a.top = 0
     a.side = 0
     a.mark = 0
@@ -381,7 +700,7 @@ priv fn break_near(text: str, from: u64, to: u64) -> u64 {
 }
 
 /// Characters of the answer that fit in one row.
-pub fn App.body_cols(a: App) -> u64 { std.num.max((a.layout().body.w - a.gutter() - 18) / CELL, 8).to_u64() }
+pub fn App.body_cols(a: App) -> u64 { std.num.max(((if a.answer_off { a.seen() } else { a.layout() }).body.w - a.gutter() - 18) / CELL, 8).to_u64() }
 
 /// The line a row belongs to, counted from 0.
 pub fn App.number(a: App, i: u64) -> u64 { if a.numbers.is_empty() { i } else { a.numbers[i].to_u64() } }
@@ -400,6 +719,19 @@ pub fn App.row(a: App, i: u64) -> (u64, u64) {
 /// Moves time on. While a request runs, the loop calls this so the counter can move.
 pub fn App.tick(mut a: App, now: u64) {
     a.now = now
+    if a.peek_at > 0 && now >= a.peek_at {
+        a.peek_at = 0
+        a.touch(a.peek_box())
+    }
+    if a.check_at > 0 && now >= a.check_at {
+        a.check_at = 0
+        a.trouble = std.mem.replace(mut a.found, Option.None)
+        a.touch(a.layout().card)
+    }
+    if a.glide is .Some(g) {
+        if now >= g.at + GLIDE { a.glide = .None }
+        a.touch_all()
+    }
     if !(a.state is .Sending) || now < a.started + 300_000_000 { return }
     let l = a.layout()
     if a.slow { a.touch(l.status) } else {
@@ -411,45 +743,53 @@ pub fn App.tick(mut a: App, now: u64) {
 
 /// How long the loop may sleep, or `None` for until something happens.
 pub fn App.wait(a: App) -> Option<u64> {
+    if a.glide.is_some() { return .Some(8_000_000) }
+    if a.peek.is_some() && a.peek_at > 0 { return .Some(std.num.min(std.num.max(a.peek_at, a.now + 1_000_000) - a.now, 100_000_000)) }
+    if a.check_at > 0 { return .Some(std.num.min(std.num.max(a.check_at, a.now + 1_000_000) - a.now, 100_000_000)) }
     if !(a.state is .Sending) { .None } else if a.slow { .Some(100_000_000) } else { .Some(a.started + 300_000_000 - std.num.min(a.now, a.started + 299_000_000)) }
 }
 
 // ---------------------------------------------------------------- opening and saving
 
-/// Remembers unsaved work before another request takes its place.
-priv fn App.leave(mut a: App) {
-    a.close_env()
-    let name = a.name.clone()
-    a.drafts.retain { d => d.name != name }
-    if a.edited() {
-        if a.drafts.len() >= 16 { drop_first(mut a.drafts) }
-        a.drafts.push(Draft { name, saved: a.saved.clone(), method: a.method.clone(), line: a.line.text.clone(), sheet: a.sheet.text.clone() })
-    }
-}
-
-/// Shows a request. With `name`, `r` is what the file has.
+/// Shows a request in its own tab. With `name`, `r` is what the file has.
 pub fn App.show(mut a: App, name: str, r: curlew.request.Request) {
-    a.leave()
-    a.cancel()
+    if a.tab_of(name) is .Some(i) {
+        a.close_env()
+        a.turn_to(i)
+        a.close_over()
+        a.reread(r)
+        a.focus(.Line)
+        return
+    }
+    a.make_room()
     a.state = .Nothing
     a.answer = curlew.send.Answer { status: 0, url: "" }
+    a.bare = false
+    a.past = ""
+    a.close_over()
     a.rebuild()
     a.name = name.clone()
+    a.place = ""
+    a.unfold(name)
     a.saved = if name.is_empty() { "" } else { r.to_text() }
     a.set(r.method, r.url, sheet_of(r))
-    if a.drafts.find_index({ d => d.name == name && !name.is_empty() }) is .Some(i) {
-        let d = Draft { ..a.drafts[i].clone() }
-        a.saved = d.saved.clone()
-        a.set(d.method, d.line, d.sheet)
+    if a.closed.find_index({ c => c.name == name && c.edited && !name.is_empty() }) is .Some(i) {
+        let c = a.closed.remove(i) catch { std.NotFound { .. } => return }
+        a.saved = c.saved.clone()
+        a.set(c.method, c.line.text, c.sheet.text[std.num.min(c.first.len() + 1, c.sheet.text.len())..].clone())
         a.say("Your unsaved changes are back")
+        a.reread(r)
     }
 }
 
 priv fn App.set(mut a: App, method: str, line: str, sheet: str) {
     a.method = method.clone()
     a.line = Edit.of(line)
-    a.sheet = Edit.of(sheet)
-    a.sheet.go(0, false)
+    a.sheet = Edit {}
+    a.put(sheet)
+    // Nothing to undo from the request before
+    a.sheet = Edit.of(a.sheet.text)
+    a.sheet.go(a.first.len() + 1, false)
     a.sheet_top = 0
     a.part = .Line
     a.list = .None
@@ -461,57 +801,30 @@ priv fn App.set(mut a: App, method: str, line: str, sheet: str) {
 pub fn App.saved_as(mut a: App, name: str, text: str) {
     a.name = name.clone()
     a.saved = text.clone()
-    a.drafts.retain { d => d.name != name }
+    a.closed.retain { c => c.name != name }
+    // It took the place of a request that is open, too
+    for i in 0..a.tabs.len() {
+        if i != a.tab && a.tabs[i].name == name {
+            a.tabs[i].name = ""
+            a.tabs[i].saved = ""
+        }
+    }
     a.say("Saved $name")
     a.touch_all()
 }
 
 priv fn App.save(mut a: App) {
-    if !a.env_open.is_empty() { return a.close_env() }
     if a.name.is_empty() { return a.ask(.SaveAs) }
     if !a.add_item() { return }
     a.effects.push(.Save { name: a.name.clone(), text: a.file_text() })
 }
 
-// ---------------------------------------------------------------- environments
-
-/// Puts an environment file on the card, in place of the request.
-pub fn App.open_env(mut a: App, name: str, text: str) {
-    a.close_env()
-    a.aside = a.sheet.clone()
-    a.env_open = name.clone()
-    a.env_saved = text.clone()
-    a.sheet = Edit.of(text)
-    a.sheet_top = 0
-    a.focus(.Sheet)
-    a.keep_caret()
-}
-
-/// Saves the environment on the card and brings the request back.
-pub fn App.close_env(mut a: App) {
-    if a.env_open.is_empty() { return }
-    if a.sheet.text != a.env_saved {
-        a.effects.push(.SaveEnv { name: a.env_open.clone(), text: if a.sheet.text.ends_with("\n") { a.sheet.text.clone() } else { "${a.sheet.text}\n" } })
-    }
-    a.env_open = ""
-    a.sheet = a.aside.clone()
-    a.aside = Edit {}
-    a.sheet_top = 0
-    a.focus(.Line)
-}
-
-priv fn App.edit_env(mut a: App, secret: bool) {
-    if a.env.is_empty() {
-        a.ask(.Env)
-        return a.say("Choose an environment first, or type a name for a new one")
-    }
-    a.effects.push(.OpenEnv(if secret { "${a.env}.secret" } else { a.env.clone() }))
-}
+// ---------------------------------------------------------------- variables
 
 /// The `{{variable}}` the caret is in, and what it stands for.
 priv fn App.find_tip(a: App) -> str {
-    if !a.env_open.is_empty() || a.list.is_some() || (a.part != .Line && a.part != .Sheet) { return "" }
-    let (text, at) = if a.part == .Line { (a.line.text.clone(), a.line.caret) } else { (a.sheet.text.clone(), a.sheet.caret) }
+    if a.vars_open() || a.list.is_some() || (a.part != .Line && a.part != .Sheet && a.part != .Grid) { return "" }
+    let (text, at) = if a.part == .Line { (a.line.text.clone(), a.line.caret) } else if a.part == .Grid { (a.cell.text.clone(), a.cell.caret) } else { (a.sheet.text.clone(), a.sheet.caret) }
     let from = text[..at].rfind("{{") catch { std.NotFound {} => return "" }
     let to = text.find_from("}}", from) catch { std.NotFound {} => return "" }
     if at > to + 2 || text[from..to].contains("\n") { return "" }
@@ -520,7 +833,25 @@ priv fn App.find_tip(a: App) -> str {
     if a.env.is_empty() { "$name has no value: no environment is chosen" } else { "$name has no value in ${a.env}" }
 }
 
+/// Looks for trouble when the request or the variables changed. What was fixed goes at once, new trouble waits for a pause.
+priv fn App.check(mut a: App) {
+    let names = [v.0.clone() for v in a.values]
+    let with = "${a.env} ${std.text.join(names, " ")}"
+    if a.sheet.text == a.checked && with == a.checked_with { return }
+    a.checked = a.sheet.text.clone()
+    a.checked_with = with
+    a.found = trouble_in(a.sheet.text, names, a.env)
+    a.check_at = if a.found.is_some() { a.now + 500_000_000 } else { 0 }
+    if a.trouble.is_some() {
+        a.trouble = .None
+        a.touch(a.layout().card)
+    }
+}
+
 pub fn App.note_tip(mut a: App) {
+    a.sync()
+    a.fresh()
+    a.check()
     let tip = a.find_tip()
     if tip != a.tip {
         a.tip = tip
@@ -532,7 +863,16 @@ pub fn App.note_tip(mut a: App) {
 
 pub fn App.ask(mut a: App, ask: Ask) {
     let query = Edit {}
+    // These are about the request, not about the environment on the card
+    if ask == .Type || ask == .Copy {
+        a.close_env()
+    }
+    a.no_hints()
     if ask == .Rename { query = Edit.of(a.name) }
+    if ask == .RenameFolder { query = Edit.of(a.folder) }
+    if ask == .SaveAs && a.name.is_empty() && !a.place.is_empty() { query = Edit.of("${a.place}/") }
+    if ask == .Import { query = Edit.of("${a.home}/") }
+    if ask == .Export { query = Edit.of("${a.home}/${a.export_name()}") }
     if ask == .KeepAnswer {
         let slash = a.last.rfind("/") ?? a.last.len()
         let end = std.num.min(a.last.find("?") ?? a.last.len(), a.last.len())
@@ -542,23 +882,38 @@ pub fn App.ask(mut a: App, ask: Ask) {
     a.sure = ""
     a.list = .Some(List { ask, query })
     a.refill()
-    if ask == .Env && a.list is .Some(l) { a.pick(l.rows.find_index({ row => row.name == a.env }) ?? 0) }
+    if (ask == .Env || ask == .Method) && a.list is .Some(l) {
+        let now = if ask == .Env { a.env.clone() } else { a.word() }
+        a.pick(l.rows.find_index({ row => row.name == (if ask == .Env && now.is_empty() { "none" } else { now }) }) ?? 0)
+    }
     a.touch_all()
 }
 
+/// The file an export is offered as.
+priv fn App.export_name(a: App) -> str { "${if a.folder.is_empty() { a.store.clone() } else { a.folder.replace("/", "-") }}.postman_collection.json" }
+
 priv fn commands() -> Vec<(str, str, Cmd)> {
     [
-        ("New request", "Ctrl N", Cmd.New), ("Open a saved request", "Ctrl P", Cmd.Open), ("Save", "Ctrl S", Cmd.Save),
-        ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit the environment", "Ctrl Shift E", Cmd.EditEnv), ("Edit its secret values", "", Cmd.EditSecret),
+        ("New request", "Ctrl N", Cmd.New), ("Close this tab", "Ctrl W", Cmd.Close), ("Bring back the closed tab", "Ctrl Shift T", Cmd.Reopen), ("Next tab", "Ctrl Tab", Cmd.NextTab), ("Previous tab", "Ctrl Shift Tab", Cmd.LastTab), ("Discard the changes", "Alt U", Cmd.Discard), ("Open a saved request", "Ctrl P", Cmd.Open), ("Save", "Ctrl S", Cmd.Save),
+        ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit variables", "Ctrl Shift E", Cmd.EditEnv),
         ("History", "Ctrl H", Cmd.History),
-        ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
+        ("New environment", "", Cmd.NewEnv), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman collection", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
         ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
-        ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
+        ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Older in the history", "Alt Up", Cmd.Older), ("Newer in the history", "Alt Down", Cmd.Newer), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Show or hide the answer", "Alt R", Cmd.Answer), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
         ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
 }
 
-priv fn hit(s: str, q: str) -> bool { q.is_empty() || curlew.request.lower(s).contains(q) }
+pub fn hit(s: str, q: str) -> bool { q.is_empty() || curlew.request.lower(s).contains(q) }
+
+priv fn fits(s: str, q: str) -> bool {
+    for w in q.split(" ") { if !hit(s, w) { return false } }
+    true
+}
+
+priv const TYPES: [(str, str); 5] = [("JSON", "application/json"), ("Form", "application/x-www-form-urlencoded"), ("Text", "text/plain"), ("XML", "application/xml"), ("No body", "")]
+
+priv const COPIES: [str; 5] = ["The whole request", "The first line", "The address", "The body", "A cURL command"]
 
 /// The rows that match what is typed.
 priv fn App.refill(mut a: App) {
@@ -568,8 +923,10 @@ priv fn App.refill(mut a: App) {
     match l.ask {
         .Open | .SaveAs => for n in a.names { if hit(n.0, q) { rows.push(Choice { left: n.1.clone(), name: n.0.clone() }) } },
         .Env => {
-            if hit("none", q) { rows.push(Choice { name: "none", note: "No environment" }) }
-            for e in a.envs { if hit(e, q) { rows.push(Choice { name: e.clone(), note: if e == a.env { "In use" } else { "" } }) } }
+            for e in a.envs { if hit(e, q) { rows.push(Choice { name: e.clone() }) } }
+            if hit("none", q) { rows.push(Choice { name: "none" }) }
+            let typed = l.query.text.trim().clone()
+            if a.envs.find_index({ e => e == typed }).is_none() { rows.push(Choice { name: typed, at: 3 }) }
         }
         .History => for i in 0..a.history.len() {
             let e = a.history[i].clone()
@@ -577,7 +934,17 @@ priv fn App.refill(mut a: App) {
         },
         .Commands => {
             let all = commands()
-            for i in 0..all.len() { if hit(all[i].0, q) { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) } }
+            // Each word can be anywhere, so `head add` finds a header too
+            if !q.is_empty() {
+                for n in a.names { if fits("${n.0} ${n.1}", q) { rows.push(Choice { name: n.0.clone(), note: n.1.clone(), kind: 1 }) } }
+                for e in a.envs { if e != a.env && fits("Switch to $e", q) { rows.push(Choice { name: "Switch to $e", note: e.clone(), kind: 2 }) } }
+            }
+            // What starts with the text comes before what has it somewhere
+            for early in [true, false] {
+                for i in 0..all.len() {
+                    if fits(all[i].0, q) && curlew.request.lower(" ${all[i].0}").contains(" $q") == early { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) }
+                }
+            }
         }
         .Find => {
             if q.is_empty() || a.starts.is_empty() { a.list = .Some(List { ask: .Find, query: l.query.clone() }); return }
@@ -597,8 +964,15 @@ priv fn App.refill(mut a: App) {
             }
         }
         .Delete => for one in ["Keep it", "Delete ${a.name}"] { rows.push(Choice { name: one.clone() }) },
-        .Rename | .KeepAnswer => {}
-        .Method => for m in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] { if hit(m, q) { rows.push(Choice { name: m.clone() }) } },
+        .Forget => for one in ["Keep it", "Clear the history"] { rows.push(Choice { name: one.clone() }) },
+        .Type => for i in 0..TYPES.len() { if hit(TYPES[i].0, q) { rows.push(Choice { name: TYPES[i].0.clone(), note: TYPES[i].1.clone(), at: i }) } },
+        .Rename | .KeepAnswer | .NewEnv | .NewFolder | .RenameFolder | .Import | .Export => {}
+        .DeleteFolder => {
+            let count = [n.0.clone() for n in a.names if n.0.starts_with("${a.folder}/")].len()
+            for one in ["Keep it", if count == 0 { "Delete ${a.folder}" } else { "Delete it and $count request${if count == 1 { "" } else { "s" }}" }] { rows.push(Choice { name: one.clone() }) }
+        }
+        .Copy => for i in 0..COPIES.len() { if hit(COPIES[i], q) { rows.push(Choice { name: COPIES[i].clone(), at: i }) } },
+        .Method => for m in METHODS { if hit(m, q) { rows.push(Choice { name: m.clone() }) } },
     }
     a.list = .Some(List { ask: l.ask, query: l.query.clone(), rows, at: 0, top: 0 })
 }
@@ -606,7 +980,7 @@ priv fn App.refill(mut a: App) {
 pub fn who(by: str) -> str { match by { "mcp" => "agent", "window" => "you", _ => "terminal" } }
 
 /// Rows a list shows at once; fewer in a low window.
-pub fn App.list_rows(a: App) -> u64 { std.num.max(std.num.min((a.h - 105) / 30, 12), 1).to_u64() }
+pub fn App.list_rows(a: App) -> u64 { std.num.max(std.num.min((a.h - (if a.list is .Some(l) && l.ask == .Commands { 190 } else if a.list.is_some() && !a.asks_in_bar() { 230 } else { 105 })) / 30, 12), 1).to_u64() }
 
 priv fn App.choose(mut a: App, send: bool) {
     let .Some(l) = a.list else { return }
@@ -631,12 +1005,23 @@ priv fn App.choose(mut a: App, send: bool) {
         a.effects.push(if ask == .Rename { .Rename { from: a.name.clone(), to: typed } } else { .Keep(typed) })
         return a.touch_all()
     }
-    if ask == .Env && row.is_none() && !typed.is_empty() {
+    if ask == .Import || ask == .Export {
+        if typed.is_empty() { return }
+        a.list = .None
+        a.effects.push(if ask == .Import { .Import(typed) } else { .Export { path: typed, folder: a.folder.clone() } })
+        return a.touch_all()
+    }
+    if ask == .NewFolder || ask == .RenameFolder {
+        let to = if ask == .NewFolder && !a.folder.is_empty() { "${a.folder}/$typed" } else { typed }
+        curlew.store.check_name(to) catch { curlew.request.Problem { text } => return a.say(text) }
+        a.list = .None
+        a.effects.push(if ask == .NewFolder { .MakeFolder(to) } else { .RenameFolder { from: a.folder.clone(), to } })
+        return a.touch_all()
+    }
+    if (ask == .NewEnv || (ask == .Env && (if row is .Some(one) { one.at == 3 } else { false }))) && !typed.is_empty() {
         curlew.store.check_name(typed) catch { curlew.request.Problem { text } => return a.say(text) }
         a.list = .None
-        a.env = typed.clone()
-        a.effects.push(.OpenEnv(typed))
-        return a.touch_all()
+        return a.make_env(typed)
     }
     let .Some(row) = row else { return }
     let at = l.at
@@ -648,31 +1033,117 @@ priv fn App.choose(mut a: App, send: bool) {
             a.leaving = send
         }
         .Env => {
-            a.close_env()
+            if row.at > 0 { return a.ask(.NewEnv) }
+            // Looking at the values of an environment doesn't choose it
+            if send && row.name != "none" { return a.effects.push(.OpenEnv(row.name.clone())) }
             a.env = if row.name == "none" { "" } else { row.name.clone() }
             a.effects.push(.Values)
-            if send { a.edit_env(false) }
         }
         .Delete => if at == 1 { a.effects.push(.Remove(a.name.clone())) },
         .Method => a.method = row.name.clone(),
-        .History => a.show("", curlew.request.Request { method: row.left.clone(), url: row.name.clone() }),
+        .History => a.again(row.at),
         .Find => {
             a.needle = typed.clone()
             a.reveal(row.at)
         }
-        .Commands => a.run(commands()[row.at].2),
-        .SaveAs | .Rename | .KeepAnswer => {}
+        .Commands => match row.kind {
+            1 => {
+                a.effects.push(.Load(row.name.clone()))
+                a.leaving = send
+            }
+            2 => {
+                a.env = row.note.clone()
+                a.effects.push(.Values)
+            }
+            _ => a.run(commands()[row.at].2),
+        },
+        .Forget => if at == 1 {
+            a.kept.clear()
+            a.past = ""
+            a.effects.push(.Forget)
+        },
+        .Type => {
+            let (heads, body) = parts_of(a.request_text())
+            if row.note.is_empty() {
+                let left = std.text.join([line.clone() for line in heads.lines() if !curlew.request.lower(line).starts_with("content-type:")], "\n")
+                a.put(left)
+            } else { a.put(joined(with_header(heads, "Content-Type", row.note, true), if body.is_empty() { "\n" } else { body })) }
+            a.focus(.Sheet)
+            a.sheet.go(a.sheet.text.len(), false)
+            a.keep_caret()
+        }
+        .Copy => {
+            let text = a.file_text()
+            let (_, body) = parts_of(a.request_text())
+            match row.at {
+                0 => a.effects.push(.Clip(text)),
+                1 => a.effects.push(.Clip(text[..text.find("\n") ?? text.len()].clone())),
+                2 => a.effects.push(.Clip(a.address())),
+                3 => a.effects.push(.Clip(body)),
+                _ => a.run(.Curl),
+            }
+        }
+        .DeleteFolder => if at == 1 { a.effects.push(.RemoveFolder(a.folder.clone())) },
+        .SaveAs | .Rename | .KeepAnswer | .NewEnv | .NewFolder | .RenameFolder | .Import | .Export => {}
     }
 }
 
-/// Puts an old request's method and address in a new request.
+/// Remembers the newest answer, and which history row it belongs to.
+pub fn App.keep(mut a: App, r: curlew.request.Request, answer: curlew.send.Answer) {
+    let .Some(i) = a.history.find_index({ e => e.by == "window" }) else { return }
+    let at = a.history[i].at.clone()
+    a.past = at.clone()
+    a.past_top = 0
+    if answer.body.len() > MOST_KEPT_BYTES { return }
+    let total = answer.body.len()
+    for k in a.kept { total += k.answer.body.len() }
+    while !a.kept.is_empty() && (a.kept.len() >= MOST_KEPT || total > MOST_KEPT_BYTES) {
+        total -= a.kept[0].answer.body.len()
+        drop_first(mut a.kept)
+    }
+    a.kept.push(Kept { at, request: r.clone(), answer: answer.clone() })
+}
+
+/// Goes through the history from the row on show.
+priv fn App.step(mut a: App, older: bool) {
+    let here = a.history.find_index({ e => e.at == a.past })
+    let to = match here {
+        .None => if older { 0u64 } else { return a.say("This is the newest") },
+        .Some(i) => if older { i + 1 } else if i > 0 { i - 1 } else { return a.say("This is the newest") },
+    }
+    if to >= a.history.len() { return a.say("There is nothing older") }
+    a.again(to)
+    // The row stays in view
+    let room = std.num.max(a.past_room(), 1)
+    if to < a.past_top { a.past_top = to } else if to >= a.past_top + room { a.past_top = to + 1 - room }
+}
+
+/// Shows an old request with its answer. Of what others sent, or an earlier window, only the address and the status are known.
 priv fn App.again(mut a: App, i: u64) {
     if i >= a.history.len() { return }
+    a.hide_answer(false)
     let e = a.history[i].clone()
-    a.show("", curlew.request.Request { method: e.method.clone(), url: e.url.clone() })
+    let k = a.kept.find_index({ k => k.at == e.at })
+    if k is .Some(n) {
+        let r = a.kept[n].request.clone()
+        let answer = a.kept[n].answer.clone()
+        a.show("", r)
+        a.answered(move answer)
+    } else {
+        a.show("", curlew.request.Request { method: e.method.clone(), url: e.url.clone() })
+        a.answered(curlew.send.Answer { status: e.status, url: e.url.clone(), size: e.bytes, ms: e.ms })
+        a.bare = true
+    }
+    a.past = e.at.clone()
+    // Until it is changed, the next one can have its tab
+    a.saved = a.file_text()
 }
 
 pub fn App.run(mut a: App, c: Cmd) {
+    if a.vars_open() && c != .Paste && c != .Theme && c != .Larger && c != .Smaller && c != .NewEnv {
+        a.close_env()
+        if c == .EditEnv || c == .Save { return }
+    }
     match c {
         .New => {
             a.show("", curlew.request.Request {})
@@ -703,8 +1174,9 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.say(if a.follow { "Redirects are followed" } else { "Redirects are shown, not followed" })
         }
         .Rail => {
-            a.rail = !a.rail
-            a.lay_out()
+            let from = a.seen()
+            if a.w < NARROW { a.over = !a.over } else { a.rail = !a.rail }
+            a.glide_from(move from)
         }
         .Theme => {
             a.dark = !a.dark
@@ -715,13 +1187,46 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.effects.push(.Settings)
         }
         .Find => a.ask(.Find),
-        .EditEnv => if a.env_open.is_empty() { a.edit_env(false) } else { a.close_env() },
-        .EditSecret => a.edit_env(true),
+        .EditEnv => a.edit_env(""),
         .Rename | .Delete => {
             if a.name.is_empty() { return a.say("This request isn't saved yet") }
             a.ask(if c == .Rename { .Rename } else { .Delete })
         }
-        .KeepAnswer => if a.state is .Answered { a.ask(.KeepAnswer) } else { return a.say("There is no answer to save") },
+        .All => a.ask(.Commands),
+        .Answer => a.hide_answer(!a.answer_off),
+        .Grid => a.turn_grid(),
+        .Header => a.start_header(),
+        .Param => a.start_param(),
+        .Type => a.ask(.Type),
+        .Var => a.start_var(),
+        .CopyAs => a.ask(.Copy),
+        .NewEnv => a.ask(.NewEnv),
+        .Forget => a.ask(.Forget),
+        .NewFolder => {
+            a.folder = ""
+            a.ask(.NewFolder)
+        }
+        .Duplicate => {
+            if a.name.is_empty() { return a.say("This request isn't saved yet") }
+            let name = curlew.exchange.free_name("${a.name} copy", [n.0.clone() for n in a.names])
+            a.split_off()
+            a.name = name
+            a.saved = ""
+            a.save()
+        }
+        .Import => if a.bird { a.ask(.Import) } else { a.effects.push(.PickFile { save: false, name: "" }) },
+        .Export => {
+            a.folder = ""
+            a.export()
+        }
+        .Close => a.close_tab(a.tab),
+        .Reopen => a.reopen(),
+        .NextTab => a.step_tab(false),
+        .LastTab => a.step_tab(true),
+        .Discard => a.discard(),
+        .Older => a.step(true),
+        .Newer => a.step(false),
+        .KeepAnswer => if a.state is .Answered && !a.bare { a.ask(.KeepAnswer) } else { return a.say("There is no answer to save") },
         .Wrap => {
             a.wrap = !a.wrap
             a.lay_out()
@@ -731,9 +1236,11 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Before => a.match_before(),
         .Quit => {
             a.close_env()
-            if a.edited() && !a.name.is_empty() && !a.leaving {
+            let n = a.unsaved()
+            if n > 0 && !a.leaving {
                 a.leaving = true
-                return a.say("${a.name} has unsaved changes. Quit again to lose them, or save with Ctrl S")
+                if n > 1 || !a.edited() { return a.say("$n ${if n == 1 { "tab has" } else { "tabs have" }} unsaved changes. Quit again to lose them") }
+                return a.say("${a.name} has unsaved changes. Quit again to lose them, or save with ${key_names("Ctrl S")}")
             }
             a.effects.push(.Quit)
         }
@@ -744,20 +1251,37 @@ pub fn App.run(mut a: App, c: Cmd) {
 // ---------------------------------------------------------------- keys
 
 priv fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
-    if m.alt && !m.ctrl { return match letter { "m" => .Some(.Method), "z" => .Some(.Wrap), _ => .None } }
+    if m.alt && !m.ctrl { return match letter { "m" => .Some(.Method), "z" => .Some(.Wrap), "v" => .Some(.Var), "a" => .Some(.Header), "p" => .Some(.Param), "t" => .Some(.Type), "c" => .Some(.CopyAs), "g" => .Some(.Grid), "u" => .Some(.Discard), "r" => .Some(.Answer), _ => .None } }
     if !m.ctrl { return .None }
     if m.shift {
-        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "e" => .Some(.EditEnv), "a" => .Some(.KeepAnswer), "+" => .Some(.Larger), "v" => .Some(.Paste), _ => .None }
+        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "e" => .Some(.EditEnv), "a" => .Some(.KeepAnswer), "+" => .Some(.Larger), "v" => .Some(.Paste), "t" => .Some(.Reopen), "]" | "}" => .Some(.NextTab), "[" | "{" => .Some(.LastTab), "n" => .Some(.NewFolder), "o" => .Some(.Export), _ => .None }
     }
     match letter {
-        "n" => .Some(.New), "p" => .Some(.Open), "s" => .Some(.Save), "e" => .Some(.Env), "h" => .Some(.History), "i" => .Some(.Headers),
+        "n" | "t" => .Some(.New), "w" => .Some(.Close), "o" => .Some(.Import), "p" => .Some(.Open), "s" => .Some(.Save), "e" => .Some(.Env), "h" => .Some(.History), "i" => .Some(.Headers),
         "f" => .Some(.Find), "+" | "=" => .Some(.Larger), "-" => .Some(.Smaller),
-        "r" => .Some(.Raw), "b" => .Some(.Rail), "q" | "w" => .Some(.Quit), "v" => .Some(.Paste), _ => .None,
+        "r" => .Some(.Raw), "b" => .Some(.Rail), "q" => .Some(.Quit), "v" => .Some(.Paste), _ => .None,
     }
 }
 
 pub fn App.key(mut a: App, k: Key, m: Mods) {
+    a.touch(a.peek_box())
+    a.peek = .None
+    if k == .Tab && m.ctrl {
+        a.no_hints()
+        return a.run(if m.shift { .LastTab } else { .NextTab })
+    }
+    if a.vars_open() && a.list.is_none() {
+        if !a.notice.is_empty() { a.say("") }
+        if k is .Text(t) { if shortcut(curlew.request.lower(t), m) is .Some(c) { return a.run(c) } }
+        return a.vars_key(k, m)
+    }
+    if a.hint_key(k, m) { return a.note_tip() }
+    a.no_hints()
     a.take_key(k, m)
+    if k == .Back || (k is .Text(_) && !m.ctrl && !m.alt) {
+        a.sync()
+        a.suggest(false)
+    }
     a.note_tip()
 }
 
@@ -767,9 +1291,10 @@ priv fn App.take_key(mut a: App, k: Key, m: Mods) {
         let letter = curlew.request.lower(t)
         if shortcut(letter, m) is .Some(c) { return a.run(c) }
         if m.ctrl && letter == "k" { return a.ask(.Commands) }
+        if m.ctrl && !m.shift && t.len() == 1 && t.byte(0) >= '1' && t.byte(0) <= '9' { return a.turn_to((t.byte(0) - '1').to_u64()) }
         if m.ctrl && letter == "l" { return a.focus(.Line) }
         if m.alt && !m.ctrl {
-            match letter { "1" => a.focus(.Line), "2" => a.focus(.Sheet), "3" => a.focus(.Body), _ => {} }
+            match letter { "1" => a.focus(.Line), "2" => a.focus_card(), "3" => a.focus(.Body), _ => {} }
             return
         }
     }
@@ -778,13 +1303,17 @@ priv fn App.take_key(mut a: App, k: Key, m: Mods) {
     if k == .Function(3) { return a.run(if m.shift { .Before } else { .Next }) }
     if k == .Function(6) {
         a.list = .None
-        return a.focus(match a.part { .Line => .Sheet, .Sheet => .Body, _ => .Line })
+        return match a.part { .Line => a.focus_card(), .Sheet | .Grid => a.focus(.Body), _ => a.focus(.Line) }
     }
     if a.list.is_some() { return a.list_key(k, m) }
+    if m.alt && !m.ctrl {
+        if k == .Up { return a.run(.Older) }
+        if k == .Down { return a.run(.Newer) }
+    }
     if k == .Enter && m.ctrl { return a.submit() }
     if k == .Escape {
         if a.state is .Sending { return a.cancel() }
-        if !a.env_open.is_empty() { return a.close_env() }
+        if a.over { return a.close_over() }
         if a.part != .Line { return a.focus(.Line) }
         if !a.item().is_empty() {
             let keep = a.address()
@@ -797,18 +1326,52 @@ priv fn App.take_key(mut a: App, k: Key, m: Mods) {
     match a.part {
         .Line => a.line_key(k, m),
         .Sheet => a.sheet_key(k, m),
+        .Grid => a.grid_key(k, m),
         .Body | .Rail => a.body_key(k, m),
     }
 }
 
+priv fn App.export(mut a: App) { if a.bird { a.ask(.Export) } else { a.effects.push(.PickFile { save: true, name: a.export_name() }) } }
+
+/// Hides the answer or brings it back; the request takes its room.
+priv fn App.hide_answer(mut a: App, off: bool) {
+    if a.answer_off == off { return }
+    let from = a.seen()
+    a.answer_off = off
+    if off && a.part == .Body { a.part = .Line }
+    a.drag = .None
+    a.list = .None
+    a.no_hints()
+    a.glide_from(move from)
+}
+
+/// Closes the list that lies over a narrow window.
+pub fn App.close_over(mut a: App) {
+    if !a.over { return }
+    let from = a.seen()
+    a.over = false
+    a.glide_from(move from)
+}
+
 pub fn App.focus(mut a: App, p: Part) {
+    // A hidden part shows itself when it's needed
+    if p == .Body { a.hide_answer(false) }
+    a.no_hints()
     a.part = p
     a.list = .None
+    if p == .Sheet && a.grid {
+        // A form is rows, too
+        if is_form(parts_of(a.request_text()).0) {
+            a.fresh()
+            return a.grid_go(FORM, NEW, false)
+        }
+        a.hold_body()
+    }
     a.touch_all()
 }
 
 /// Keys that mean the same in every piece of text. False when it wasn't one of them.
-priv fn edit_key(mut e: Edit, k: Key, m: Mods) -> bool {
+pub fn edit_key(mut e: Edit, k: Key, m: Mods) -> bool {
     match k {
         .Left => e.left(m),
         .Right => e.right(m),
@@ -846,9 +1409,8 @@ priv fn App.clip_key(mut a: App, k: Key, m: Mods) -> bool {
 
 /// The open request's row, where a dot says it has changes.
 priv fn App.touch_name(mut a: App) {
-    let r = a.layout().rail
-    let (first, shown, _) = a.rail_rows()
-    for i in 0..shown { if !r.is_empty() && a.names[i].0 == a.name { a.touch(rect(0, first + i.to_i64() * 26, r.w, 26)) } }
+    a.touch(a.layout().rail)
+    a.touch(a.tab_strip())
 }
 
 priv fn App.line_key(mut a: App, k: Key, m: Mods) {
@@ -856,14 +1418,14 @@ priv fn App.line_key(mut a: App, k: Key, m: Mods) {
     match k {
         .Enter => return a.submit(),
         .Tab => {
-            if a.item().is_empty() { return a.focus(.Sheet) }
+            if a.item().is_empty() { return a.focus_card() }
             if a.add_item() {
                 a.line.insert(" ")
                 a.touch_all()
             }
             return
         }
-        .Down => return a.focus(.Sheet),
+        .Down => return a.focus_card(),
         _ => {}
     }
     let had = !a.item().is_empty()
@@ -887,13 +1449,21 @@ priv fn App.line_key(mut a: App, k: Key, m: Mods) {
 }
 
 priv fn App.sheet_key(mut a: App, k: Key, m: Mods) {
+    a.hold_body()
     if a.clip_key(k, m) { return }
     let cols = a.sheet_cols()
+    if a.grid && k == .Back && a.sheet.caret == a.sheet.anchor {
+        if a.sheet.caret == a.body_from() { return }
+        if m.ctrl {
+            a.sheet.left(Mods { ctrl: true, shift: true })
+            a.hold_body()
+        }
+    }
     match k {
         .Up | .Down | .PageUp | .PageDown => {
             let rows = a.sheet_rows(cols)
             let here = row_of(rows, a.sheet.caret)
-            if k == .Up && here == 0 { return a.focus(.Line) }
+            if k == .Up && here == 0 { return if a.grid { a.grid_go(HEADS, NEW, false) } else { a.focus(.Line) } }
             let step: u64 = if k == .Up || k == .Down { 1 } else { a.sheet_room() }
             let to = if k == .Up || k == .PageUp { here - std.num.min(step, here) } else { std.num.min(here + step, rows.len() - 1) }
             let col = std.text.char_count(a.sheet.text[rows[here].from..a.sheet.caret])
@@ -906,9 +1476,20 @@ priv fn App.sheet_key(mut a: App, k: Key, m: Mods) {
             while i < a.sheet.caret && a.sheet.text.byte(i) == ' ' { i += 1 }
             a.sheet.insert("\n${a.sheet.text[from..i]}")
         }
-        .Tab => a.sheet.insert("  "),
+        .Tab => {
+            // From a parameter's name to its value
+            let to = a.sheet.caret
+            let line_end = a.sheet.text.find("\n") ?? a.sheet.text.len()
+            if to < line_end && a.sheet.text.byte(to) == '=' {
+                let end = to + 1
+                while end < line_end && a.sheet.text.byte(end) != '&' && a.sheet.text.byte(end) != '#' { end += 1 }
+                a.sheet.go(to + 1, false)
+                a.sheet.go(end, true)
+            } else { a.sheet.insert("  ") }
+        }
         _ => if !edit_key(mut a.sheet, k, m) { return },
     }
+    a.hold_body()
     a.keep_caret()
     let l = a.layout()
     a.touch(l.card)
@@ -1004,17 +1585,17 @@ priv fn App.match_before(mut a: App) {
 /// The open file changed outside the window.
 pub fn App.reread(mut a: App, r: curlew.request.Request) {
     let text = r.to_text()
-    if text == a.saved || !a.env_open.is_empty() { return }
+    if text == a.saved { return }
     let kept = a.edited() && a.file_text() != text
     a.saved = text.clone()
     if kept { a.say("${a.name} also changed on disk. Saving replaces that version") } else {
         a.method = r.method.clone()
         let line = if a.line.caret == a.line.text.len() { r.url.len() } else { a.line.caret }
-        let sheet = a.sheet.caret
+        let caret = a.sheet.caret
         a.line = Edit.of(r.url)
         a.line.go(at_column(r.url, 0, r.url.len(), line), false)
-        a.sheet = Edit.of(sheet_of(r))
-        let to = std.num.min(sheet, a.sheet.text.len())
+        a.put(sheet_of(r))
+        let to = std.num.min(caret, a.sheet.text.len())
         while !a.sheet.text.is_char_boundary(to) { to -= 1 }
         a.sheet.go(to, false)
         a.keep_caret()
@@ -1079,74 +1660,380 @@ pub fn App.pasted(mut a: App, raw: str) {
         a.refill()
         return a.touch_all()
     }
+    if a.vars_open() { return a.vars_pasted(text) }
     let first = std.text.trim_start(text)
     if a.part != .Sheet && (first.starts_with("curl ") || first.starts_with("curl.exe ")) {
         let r = curlew.curl.read(text) catch { curlew.request.Problem { text } => return a.say("Nothing was imported. $text") }
         a.show("", r)
         return a.say("Read a cURL command")
     }
-    if a.part == .Sheet {
+    if a.part == .Grid { a.grid_pasted(text) } else if a.part == .Sheet {
         a.sheet.insert(text)
         a.keep_caret()
     } else if a.part == .Line {
         a.line.insert(text.trim().replace("\n", " "))
     }
     a.touch_all()
+    a.note_tip()
+}
+
+// ---------------------------------------------------------------- suggestions at the caret
+
+priv const NAMES: [str; 18] = [
+    "Accept", "Accept-Encoding", "Accept-Language", "Authorization", "Cache-Control", "Content-Type", "Cookie", "Host", "Idempotency-Key", "If-Match",
+    "If-Modified-Since", "If-None-Match", "Origin", "Range", "Referer", "User-Agent", "X-Api-Key", "X-Request-Id",
+]
+priv const KNOWN: [(str, str); 21] = [
+    ("accept", "application/json"), ("accept", "text/html"), ("accept", "text/event-stream"), ("accept", "application/xml"), ("accept", "*/*"),
+    ("authorization", "Bearer {{token}}"), ("authorization", "Basic name:password"),
+    ("content-type", "application/json"), ("content-type", "application/x-www-form-urlencoded"), ("content-type", "text/plain"), ("content-type", "application/xml"), ("content-type", "application/graphql"),
+    ("cache-control", "no-cache"), ("cache-control", "no-store"), ("cache-control", "max-age=0"),
+    ("accept-encoding", "identity"), ("accept-language", "en"), ("accept-language", "tr"), ("range", "bytes=0-1023"), ("x-api-key", "{{key}}"), ("if-none-match", "*"),
+]
+pub const METHODS: [str; 9] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "QUERY", "TRACE"]
+
+pub fn App.no_hints(mut a: App) {
+    if a.hints.is_empty() { return }
+    a.hints.clear()
+    a.hint_at = .None
+    a.touch_all()
+}
+
+/// What is being typed in.
+priv fn App.edited_text(a: App) -> Edit { match a.part { .Sheet => a.sheet.clone(), .Grid => a.cell.clone(), _ => a.line.clone() } }
+
+/// Looks at what is before the caret and offers what can go there. With `all` also when nothing is typed yet.
+pub fn App.suggest(mut a: App, all: bool) {
+    a.no_hints()
+    if a.list.is_some() || a.vars_open() || (a.part != .Line && a.part != .Sheet && a.part != .Grid) { return }
+    let sheet = a.part == .Sheet
+    let e = a.edited_text()
+    if e.caret != e.anchor { return }
+    let start = e.line_start()
+    let before = e.text[start..e.caret].clone()
+    a.hint_from = start
+    let rows: Vec<Hint> = []
+    if (try before.rfind("{{")) is .Ok(i) && is_name(before[i + 2..]) {
+        let typed = before[i + 2..].clone()
+        let low = curlew.request.lower(typed)
+        let exact = false
+        for v in a.values {
+            if v.0 == typed { exact = true }
+            if hit(v.0, low) && rows.find_index({ row => row.name == v.0 }).is_none() { rows.push(Hint { name: v.0.clone(), note: if v.2 { "secret" } else { v.1.clone() }, fill: .Var }) }
+        }
+        if !exact && !typed.is_empty() { rows.push(Hint { name: typed.clone(), note: "set it in ${if !a.env.is_empty() { a.env } else if !a.envs.is_empty() { a.envs[0] } else { "dev" }}", fill: .Define }) }
+        a.hint_from = start + i + 2
+    } else if a.part == .Grid {
+        a.hint_from = 0
+        if a.cell_part != HEADS || (before.is_empty() && !all) { return }
+        let typed = curlew.request.lower(before)
+        if a.cell_value {
+            let name = curlew.request.lower(a.pairs[a.cell_at].name)
+            for one in KNOWN { if one.0 == name && hit(one.1, typed) && one.1 != before { rows.push(Hint { name: one.1.clone(), fill: .Value }) } }
+        } else { for one in NAMES { if curlew.request.lower(one).starts_with(typed) && one != before { rows.push(Hint { name: one.clone(), fill: .Name }) } } }
+    } else if sheet && start == 0 && !before.contains(" ") {
+        let up = curlew.request.upper(before)
+        if all || !before.is_empty() { for m in METHODS { if m.starts_with(up) && m != up { rows.push(Hint { name: m.clone(), fill: .Method }) } } }
+    } else if sheet && start > 0 {
+        // An empty line above means that this is the body
+        if e.text[..start].contains("\n\n") { return }
+        if (try before.find(":")) is .Ok(colon) {
+            let name = curlew.request.lower(before[..colon].trim())
+            let typed = std.text.trim_start(before[colon + 1..]).clone()
+            for one in KNOWN { if one.0 == name && hit(one.1, curlew.request.lower(typed)) && one.1 != typed { rows.push(Hint { name: one.1.clone(), fill: .Value }) } }
+            if rows.is_empty() || KNOWN.find_index({ one => one.0 == name && one.1 == typed }).is_some() { return }
+            a.hint_from = e.caret - typed.len()
+        } else if all || !before.is_empty() {
+            for one in NAMES { if curlew.request.lower(one).starts_with(curlew.request.lower(before)) { rows.push(Hint { name: one.clone(), fill: .Name }) } }
+        }
+    } else {
+        // Addresses that were used before
+        let from: u64 = if sheet { (before.find(" ") ?? 0) + 1 } else { 0 }
+        let typed = curlew.request.lower(before[from..])
+        if typed.len() < 2 || typed.contains(" ") { return }
+        for h in a.history {
+            if rows.len() < 8 && hit(h.url, typed) && h.url.len() > typed.len() && rows.find_index({ row => row.name == h.url }).is_none() { rows.push(Hint { name: h.url.clone(), note: h.method.clone(), fill: .Address }) }
+        }
+        a.hint_from = start + from
+    }
+    if rows.is_empty() { return }
+    // Enter still sends an address as it was typed, until one of these is chosen
+    a.hint_at = if rows[0].fill == .Address { .None } else { .Some(0) }
+    a.hints = move rows
+    a.touch_all()
+}
+
+pub fn is_name(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c <= ' ' || "\"'(),/:;<=>?[\\]{|}".contains(if c < 0x80 { s[i..i + 1] } else { "" }) && c < 0x80 { return false }
+    }
+    true
+}
+
+/// Keys that belong to the open suggestions. False when the text should get them.
+priv fn App.hint_key(mut a: App, k: Key, m: Mods) -> bool {
+    if a.hints.is_empty() || m.ctrl || m.alt { return false }
+    let last = a.hints.len() - 1
+    match k {
+        .Down => a.hint_at = .Some(if a.hint_at is .Some(i) { if i == last { 0 } else { i + 1 } } else { 0 }),
+        .Up => a.hint_at = .Some(if a.hint_at is .Some(i) { if i == 0 { last } else { i - 1 } } else { last }),
+        .Escape => {
+            // The line made for a header goes when no header comes
+            let empty = a.part == .Sheet && a.hints[0].fill == .Name && a.sheet.caret == a.sheet.line_start() && a.sheet.caret == a.sheet.line_end()
+            a.no_hints()
+            if empty { if a.sheet.caret > a.first.len() + 1 { a.sheet.back(false) } else { a.sheet.forward(false) } }
+        }
+        .Enter | .Tab => {
+            let .Some(i) = a.hint_at else { return false }
+            a.take_hint(i)
+        }
+        _ => return false,
+    }
+    a.touch_all()
+    true
+}
+
+priv fn App.take_hint(mut a: App, i: u64) {
+    if i >= a.hints.len() { return }
+    let h = Hint { name: a.hints[i].name.clone(), fill: a.hints[i].fill }
+    let from = a.hint_from
+    a.no_hints()
+    let e = a.edited_text()
+    let to = e.caret
+    let line_end = e.text.find_from("\n", to) ?? e.text.len()
+    let rest = e.text[to..line_end].clone()
+    let text = h.name.clone()
+    match h.fill {
+        .Var | .Define => {
+            text.push("}}")
+            if rest.starts_with("}}") { to += 2 }
+        }
+        .Name => if a.part == .Grid { to = line_end } else if !rest.starts_with(":") { text.push(": ") },
+        .Value => to = line_end,
+        .Method => if !rest.starts_with(" ") { text.push(" ") },
+        .Address => to += rest.find(" ") ?? rest.len(),
+    }
+    e.go(from, false)
+    e.go(to, true)
+    e.insert(text)
+    if h.fill == .Value && text.starts_with("Basic ") {
+        e.go(from + 6, false)
+        e.go(from + text.len(), true)
+    }
+    if a.part == .Grid {
+        a.cell = e
+        a.cell_changed()
+        if h.fill == .Name { a.grid_go(a.cell_part, a.cell_at, true) }
+    } else if a.part == .Sheet { a.sheet = e } else { a.line = e }
+    a.sync()
+    if a.part == .Sheet { a.keep_caret() }
+    a.touch_all()
+    if h.fill == .Name && (a.part != .Grid || a.cell.text.is_empty()) { a.suggest(true) }
+    if h.fill == .Define {
+        a.edit_env(h.name)
+    }
+}
+
+/// A new line under the last header.
+pub fn App.start_header(mut a: App) {
+    a.sync()
+    if a.grid {
+        a.fresh()
+        a.grid_go(HEADS, NEW, false)
+        return a.suggest(true)
+    }
+    a.focus(.Sheet)
+    let rest = a.request_text()
+    let head = a.sheet.text.len() - rest.len()
+    if rest.starts_with("\n") {
+        // The body keeps its empty line
+        a.sheet.go(head, false)
+        a.sheet.insert("\n")
+        a.sheet.go(head, false)
+    } else {
+        a.sheet.go(if (try rest.find("\n\n")) is .Ok(gap) { head + gap } else { a.sheet.text.len() }, false)
+        if a.sheet.caret > head && a.sheet.text.byte(a.sheet.caret - 1) != '\n' { a.sheet.insert("\n") }
+    }
+    a.keep_caret()
+    a.suggest(true)
+}
+
+/// A parameter in the first line, with its name selected. Tab goes on to the value.
+priv fn App.start_param(mut a: App) {
+    if a.address().is_empty() {
+        a.focus(.Line)
+        return a.say("Type an address first")
+    }
+    if a.grid {
+        a.fresh()
+        return a.grid_go(QUERY, NEW, false)
+    }
+    let r = curlew.request.Request { url: a.address() }
+    r.add_query("name=value")
+    a.line.replace("${r.url}${a.line.text[a.address().len()..]}")
+    a.sync()
+    a.focus(.Sheet)
+    let at = a.first.rfind("name=value") ?? 0
+    a.sheet.go(at, false)
+    a.sheet.go(at + 4, true)
+    a.keep_caret()
+}
+
+priv fn App.start_var(mut a: App) {
+    if a.part != .Sheet && a.part != .Grid { a.focus(.Line) }
+    if a.part == .Grid {
+        a.cell.insert("{{")
+        a.cell_changed()
+    } else if a.part == .Sheet { a.sheet.insert("{{") } else { a.line.insert("{{") }
+    a.sync()
+    a.touch_all()
+    a.suggest(true)
+    if a.hints.is_empty() { a.say("Type a name for a new variable") }
+}
+
+priv const MOST_HINTS: u64 = 8
+
+/// The first suggestion that shows.
+pub fn App.hint_top(a: App) -> u64 { if a.hint_at is .Some(i) && i >= MOST_HINTS { i + 1 - MOST_HINTS } else { 0 } }
+
+/// Under the text it replaces, or above it when there's no room.
+pub fn App.hint_box(a: App) -> Rect {
+    if a.hints.is_empty() { return Rect {} }
+    let l = a.layout()
+    let w: i64 = match a.hints[0].fill { .Method => 140, .Name => 220, .Address => 440, _ => 320 }
+    let h = std.num.min(a.hints.len(), MOST_HINTS).to_i64() * 26 + 8
+    let (x, y, high) = if a.part == .Sheet {
+        let rows = a.sheet_rows(a.sheet_cols())
+        let at = std.num.min(a.hint_from, a.sheet.text.len())
+        let here = row_of(rows, at)
+        (l.sheet.x + 44 + std.text.char_count(a.sheet.text[rows[here].from..at]).to_i64() * CELL, l.sheet.y + 8 + (here.to_i64() - a.sheet_top.to_i64()) * ROW, ROW)
+    } else if a.part == .Grid {
+        let r = a.grid_cell(a.places().find_index({ p => !p.title && p.part == a.cell_part && p.at == a.cell_at }) ?? 1, a.cell_value)
+        (r.x + 10 + (std.text.char_count(a.cell.text[..std.num.min(a.hint_from, a.cell.text.len())]).to_i64() - a.grid_left(r).to_i64()) * CELL, r.y, r.h)
+    } else { (l.field.x + 78 + (std.text.char_count(a.line.text[..std.num.min(a.hint_from, a.line.text.len())]).to_i64() - a.line_left().to_i64()) * CELL, l.field.y, l.field.h) }
+    let w = std.num.min(w, a.w - 24)
+    rect(std.num.max(std.num.min(x - 12, a.w - w - 12), 12), if y + high + 2 + h > a.h && y - h - 2 >= 0 { y - h - 2 } else { y + high + 2 }, w, h)
 }
 
 // ---------------------------------------------------------------- the pointer
 
+/// Where the rows of the open list start.
+pub fn App.list_top(a: App) -> i64 { a.list_box().y + if a.list is .Some(l) && l.ask == .Commands { 52 } else { 4 } }
+
 pub fn App.list_box(a: App) -> Rect {
     let l = a.layout().list
     if a.list is .Some(list) {
-        let narrow = list.ask == .Commands || list.ask == .Method || list.ask == .Env
-        return rect(l.x, l.y, if narrow { std.num.min(560, l.w) } else { l.w }, std.num.min(std.num.max(list.rows.len(), 1), a.list_rows()).to_i64() * 30 + 41)
+        let rows_h = std.num.min(std.num.max(list.rows.len(), 1), a.list_rows()).to_i64() * 30 + 41
+        if list.ask == .Commands {
+            let w = std.num.min(600, a.w - 24)
+            return rect((a.w - w) / 2, 64, w, rows_h + 48)
+        }
+        if !is_small(list.ask) { return rect(l.x, l.y, l.w, rows_h) }
+        let at = a.layout()
+        let w = std.num.min(match list.ask { .Method => 230, .Type => 380, .Copy | .Forget => 220, _ => 260 }, a.w - 24)
+        let (x, y) = if a.vars_open() { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
+            .Method => (at.method.x, l.y),
+            .Forget => (14i64, a.rail_rows().2),
+            .NewFolder | .RenameFolder | .DeleteFolder => (14i64, l.y + 32),
+            .Env | .NewEnv => (at.env.x + at.env.w - w, l.y),
+            _ => {
+                (std.num.min(a.tool_rect(if list.ask == .Type { 2 } else { 4 }).x, a.w - w - 12), at.tools.y + at.tools.h)
+            }
+        } }
+        return rect(std.num.max(x, 12), y, w, if is_typed(list.ask) { 112 } else { rows_h - 33 })
     }
-    if a.item().is_empty() || a.part != .Line { Rect {} } else { rect(l.x, l.y, l.w, 36) }
+    if a.part != .Line || (a.problem.is_empty() && (try curlew.items.read(a.item())).is_err()) { Rect {} } else { rect(l.x, l.y, l.w, 36) }
 }
 
 /// Where the rail's rows start: the first saved request, how many fit, and the first history row.
-pub fn App.rail_rows(a: App) -> (i64, u64, i64) {
-    let r = a.layout().rail
-    let most = std.num.max((r.h * 6 / 10 - 28) / 26, 1).to_u64()
-    let shown = std.num.min(a.names.len(), most)
-    let past = r.y + 28 + (if shown == 0 { 56 } else { shown.to_i64() * 26 }) + 10
-    (r.y + 28, shown, past + 28)
+/// Cancel, and the button that does what the box asks.
+pub fn App.box_button(a: App, accept: bool) -> Rect {
+    let .Some(l) = a.list else { return Rect {} }
+    if !is_typed(l.ask) { return Rect {} }
+    let r = a.list_box()
+    rect(r.x + r.w - if accept { 86 } else { 166 }, r.y + r.h - 36, 74, 26)
 }
+
+pub fn App.rail_rows(a: App) -> (i64, u64, i64) {
+    let r = a.seen().rail
+    let first = r.y + 28
+    if a.log { return (first, 0, first) }
+    (first, std.num.min(a.branches.len(), std.num.max((r.h - 28) / 26, 1).to_u64()), r.y + r.h + 28)
+}
+
+/// History rows that fit.
+pub fn App.past_room(a: App) -> u64 { if a.log { std.num.max((a.seen().rail.h - 28) / 26, 1).to_u64() } else { 0 } }
+
+/// The first rows that show; the lists may have become shorter since they were scrolled.
+pub fn App.names_from(a: App) -> u64 {
+    let (_, shown, _) = a.rail_rows()
+    std.num.min(a.names_top, a.branches.len() - shown)
+}
+
+pub fn App.past_from(a: App) -> u64 { std.num.min(a.past_top, a.history.len() - std.num.min(a.history.len(), a.past_room())) }
 
 pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     let l = a.layout()
+    let box = a.hint_box()
+    if box.has(x, y) {
+        let i = a.hint_top() + (std.num.max(y - box.y - 4, 0) / 26).to_u64()
+        return if i < a.hints.len() { .Hint(i) } else { .None }
+    }
     let box = a.list_box()
     if box.has(x, y) {
         let .Some(list) = a.list else { return .None }
-        if y < box.y + 4 { return .None }
-        let i = list.top + ((y - box.y - 4) / 30).to_u64()
+        for accept in [false, true] { if a.box_button(accept).has(x, y) { return if accept { .Accept } else { .Cancel } } }
+        if y < a.list_top() { return .None }
+        let i = list.top + ((y - a.list_top()) / 30).to_u64()
         return if i < list.rows.len() && i < list.top + a.list_rows() { .Choice(i) } else { .None }
     }
+    if a.vars_open() { return a.vars_zone(x, y) }
     if l.send.has(x, y) { return .Send }
     if l.env.has(x, y) { return .Env }
     if l.method.has(x, y) { return .Method }
     if l.field.has(x, y) { return .Line }
     if l.rail_button.has(x, y) { return .RailButton }
+    if y >= l.card.y && y < l.footer.y {
+        if l.docked && x >= l.card.x - 8 && x < l.card.x { return .RailEdge }
+        if !l.card.is_empty() && l.status.y == l.card.y && x >= l.card.x + l.card.w && x < l.card.x + l.card.w + 8 { return .CardEdge }
+    }
     if l.commands.has(x, y) { return .Commands }
+    if a.answer_button().has(x, y) { return .AnswerButton }
+    if a.tab_strip().has(x, y) && !l.rail.has(x, y) { return a.tab_zone(x, y) }
     if l.rail.has(x, y) {
         let (first, shown, past) = a.rail_rows()
-        if y < first { return if x > l.rail.w - 40 { .New } else { .None } }
+        if y < first {
+            if x < 70 { return .RailNames }
+            if x < 122 { return .RailLog }
+            if a.log { return if x > l.rail.w - 56 && !a.history.is_empty() { .Forget } else { .None } }
+            return if x > l.rail.w - 36 { .New } else if x > l.rail.w - 64 { .AddFolder } else { .None }
+        }
         let i = ((y - first) / 26).to_u64()
-        if i < shown { return .Saved(i) }
+        if i < shown {
+            let i = i + a.names_from()
+            return if a.branches[i].folder { .Folder(i) } else { .Saved(a.branches[i].at) }
+        }
         if y >= past {
             let i = ((y - past) / 26).to_u64()
-            if i < a.history.len() && past + (i.to_i64() + 1) * 26 <= l.rail.y + l.rail.h { return .Past(i) }
+            if i < a.past_room() && i + a.past_from() < a.history.len() { return .Past(i + a.past_from()) }
         }
         return .None
     }
-    if l.card.has(x, y) { return if y >= l.sheet.y { .Sheet } else if x > l.card.x + l.card.w - 66 { .SaveButton } else { .None } }
+    for i in 0..TOOLS { if a.tool_rect(i).has(x, y) { return .Tool(i) } }
+    if l.tools.has(x, y) { return .None }
+    if l.card.has(x, y) && y >= l.card.y + l.card.h - NOTE && a.trouble.is_some() { return .Trouble }
+    if a.table_button().has(x, y) { return .GridButton }
+    if a.discard_button().has(x, y) { return .DiscardButton }
+    if l.grid.has(x, y) { return a.grid_zone(x, y) }
+    if l.card.has(x, y) && a.grid && !l.sheet.has(x, y) && y > l.tools.y { return .None }
+    if l.card.has(x, y) { return if y >= l.sheet.y && !l.sheet.is_empty() { .Sheet } else if x > l.card.x + l.card.w - 66 { .SaveButton } else { .None } }
     if l.status.has(x, y) && a.state is .Answered {
-        if rect(a.w - 58, l.status.y + 16, 46, 24).has(x, y) { return .Raw }
-        if rect(a.w - 158, l.status.y + 16, 92, 24).has(x, y) { return .Headers }
+        if rect(a.w - 58, l.status.y + 8, 46, 24).has(x, y) { return .Raw }
+        if rect(a.w - 158, l.status.y + 8, 92, 24).has(x, y) { return .Headers }
     }
     if l.body.has(x, y) { return if a.starts.len() > a.body_room() && x >= l.body.x + l.body.w - 16 { .Thumb } else { .Body } }
-    if l.footer.has(x, y) && l.rail.is_empty() && !a.history.is_empty() { return .Latest }
+    if l.footer.has(x, y) && (!l.docked || !a.log) && !a.history.is_empty() { return .Latest }
     .None
 }
 
@@ -1154,15 +2041,42 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
     match a.drag {
         .Line => return a.point_line(x, true),
         .Sheet => return a.point_sheet(x, y, true),
+        .Cell(_) => return a.point_cell(x, true),
+        .GridCell(_) => return a.point_grid(x, true),
+        .Saved(_) => {
+            let far = (x - a.pressed_spot.x) * (x - a.pressed_spot.x) + (y - a.pressed_spot.y) * (y - a.pressed_spot.y)
+            if a.carry.is_some() || far > 36 {
+                a.carry = .Some((x, y))
+                a.hover = .None
+                return a.touch(a.layout().rail)
+            }
+        }
+        .Tab(_) => return a.drag_tab(x),
         .Body => return a.point_body(x, y, true),
         .Thumb => return a.point_thumb(y),
+        .RailEdge | .CardEdge => {
+            // Past its smallest size a column goes away
+            if a.drag == .RailEdge && x < 84 {
+                a.drag = .None
+                return a.run(.Rail)
+            }
+            if a.drag == .CardEdge && x > a.w - 120 { return a.hide_answer(true) }
+            // The gap's middle follows the pointer
+            if a.drag == .RailEdge { a.rail_w = std.num.max(x + 4, 1) } else { a.card_w = std.num.max(x - 4 - a.layout().card.x, 1) }
+            // What the window allows is what is kept
+            if a.drag == .RailEdge { a.rail_w = a.layout().card.x } else { a.card_w = a.layout().card.w }
+            a.lay_out()
+            return a.touch_all()
+        }
         _ => {}
     }
+    a.look_under(x, y)
     let z = a.zone(x, y)
     if z == a.hover { return }
     let old = a.hover
     a.hover = z
     if z is .Choice(i) { a.pick(i) }
+    if z is .Hint(i) { a.hint_at = .Some(i) }
     for one in [old, z] { a.touch(a.area_of(one)) }
 }
 
@@ -1176,46 +2090,156 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .Env => l.env,
         .Method => l.method,
         .RailButton => l.rail_button,
-        .New | .Saved(_) | .Past(_) => l.rail,
-        .SaveButton => rect(l.card.x, l.card.y, l.card.w, 38),
+        .Trouble => l.card,
+        .Tab(_) | .TabClose(_) | .NewTab => a.tab_strip(),
+        .RailNames | .RailLog | .New | .AddFolder | .Folder(_) | .Forget | .Saved(_) | .Past(_) => l.rail,
+        .GridCell(_) | .GridCheck(_) | .GridDrop(_) => l.grid,
+        .SaveButton | .GridButton | .DiscardButton => rect(l.card.x, l.card.y, l.card.w, 38),
         .Headers | .Raw => l.status,
         .Commands | .Latest => l.footer,
-        .Choice(_) => a.list_box(),
+        .AnswerButton => a.answer_button(),
+        .Tool(_) => l.tools,
+        .RailEdge => rect(l.card.x - 8, l.card.y, 8, l.card.h),
+        .CardEdge => rect(l.card.x + l.card.w, l.card.y, 8, l.card.h),
+        .Choice(_) | .Cancel | .Accept => a.list_box(),
+        .Hint(_) => a.hint_box(),
+        .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Done | .Panel => a.vars_box(),
     }
 }
 
+/// Turns the wheel over the sheet, the open list or the answer.
+pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
+    if a.list is .Some(l) {
+        a.pick(std.num.max(0, l.at.to_i64() + by).to_u64())
+        return a.touch(a.list_box())
+    }
+    if a.vars_open() { return a.vars_wheel(by) }
+    a.touch(a.peek_box())
+    a.peek = .None
+    let rail = a.layout().rail
+    if rail.has(x, y) {
+        if !a.log {
+            a.names_top = std.num.max(0, a.names_from().to_i64() + by).to_u64()
+            a.names_top = a.names_from()
+        } else {
+            a.past_top = std.num.max(0, a.past_from().to_i64() + by).to_u64()
+            a.past_top = a.past_from()
+        }
+        return a.touch(rail)
+    }
+    let grid = a.layout().grid
+    if grid.has(x, y) {
+        let all = a.places().len()
+        a.grid_top = std.num.max(0, std.num.min(a.grid_top.to_i64() + by, (all - std.num.min(all, a.grid_room())).to_i64())).to_u64()
+        return a.touch(grid)
+    }
+    if !a.layout().sheet.has(x, y) { return a.scroll(by) }
+    let last = a.sheet_rows(a.sheet_cols()).len()
+    let last = last - std.num.min(last, a.sheet_room())
+    a.sheet_top = std.num.max(0, std.num.min(a.sheet_top.to_i64() + by, last.to_i64())).to_u64()
+    a.touch(a.layout().card)
+}
+
 pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
-    if button == 4 || button == 5 {
-        let by: i64 = if button == 4 { -3 } else { 3 }
-        if a.list is .Some(l) { a.pick(if by < 0 { l.at - std.num.min(l.at, 3) } else { l.at + 3 }) } else if a.layout().sheet.has(x, y) {
-            let last = a.sheet_rows(a.sheet_cols()).len()
-            let last = last - std.num.min(last, a.sheet_room())
-            a.sheet_top = std.num.max(0, std.num.min(a.sheet_top.to_i64() + by, last.to_i64())).to_u64()
-            a.touch(a.layout().card)
-        } else { a.scroll(by) }
-        return if a.list.is_some() { a.touch(a.list_box()) }
+    if button == 3 { return a.open_menu(x, y) }
+    if button == 2 {
+        match a.zone(x, y) { .Tab(i) | .TabClose(i) => a.close_tab(i), _ => {} }
+        return
     }
     if button != 1 { return }
     let again = a.now < a.pressed_at + 400_000_000 && a.pressed_spot == rect(x, y, 1, 1)
     a.pressed_at = if again { 0 } else { a.now }
     a.pressed_spot = rect(x, y, 1, 1)
     let z = a.zone(x, y)
+    if a.over && !(z is .RailButton) && !a.layout().rail.has(x, y) { a.close_over() }
+    if !(z is .Hint(_)) { a.no_hints() }
+    let was: Option<Ask> = if a.list is .Some(open) { Option.Some(open.ask) } else { Option.None }
     if a.list.is_some() && !(z is .Choice(_)) && !a.list_box().has(x, y) {
         a.list = .None
         a.touch_all()
     }
+    a.touch(a.peek_box())
+    let over: Option<(str, Rect)> = if m.ctrl { a.var_at(x, y) } else { Option.None }
+    a.peek = .None
+    if over is .Some(v) { return a.edit_env(v.0) }
+    if a.vars_open() && !(z is .Choice(_)) && !a.list_box().has(x, y) {
+        // A click beside the box for a name only closes that box
+        if was.is_none() || z != .None { a.vars_pressed(z, x, m) }
+        if again && a.drag != .None { a.vars.edit.take_word() }
+        return
+    }
     match z {
         .Send => if a.state is .Sending { a.cancel() } else { a.submit() },
-        .Env => a.ask(.Env),
-        .Method => a.ask(.Method),
+        // A second click closes the box again
+        .Env => if was != .Some(.Env) { a.ask(.Env) },
+        .Method => if was != .Some(.Method) { a.ask(.Method) },
+        .Tool(i) => match i {
+            0 => a.start_header(),
+            1 => a.start_param(),
+            2 => if was != .Some(.Type) { a.ask(.Type) },
+            3 => a.start_var(),
+            _ => if was != .Some(.Copy) { a.ask(.Copy) },
+        },
+        .Forget => if was != .Some(.Forget) { a.ask(.Forget) },
+        .Trouble => if a.trouble is .Some(bad) {
+            let to = std.num.min(bad.0, a.sheet.text.len())
+            if a.sheet.text[to..].starts_with("{{") && !bad.1.starts_with("Not valid") { return a.edit_env(a.sheet.text[to + 2..a.sheet.text.find_from("}}", to) ?? to + 2].trim()) }
+            if to < a.body_from() { return a.to_trouble(to) }
+            a.focus(.Sheet)
+            a.sheet.go(char_edge(a.sheet.text, to), false)
+            a.keep_caret()
+        },
+        .Hint(i) => a.take_hint(i),
+        .RailEdge | .CardEdge => {
+            a.drag = z
+            // Twice gives our own width back
+            if again {
+                if z == .RailEdge { a.rail_w = 0 } else { a.card_w = 0 }
+                a.drag = .None
+                a.lay_out()
+                a.touch_all()
+                a.effects.push(.Settings)
+            }
+        }
         .RailButton => a.run(.Rail),
-        .New => a.run(.New),
-        .Saved(i) => a.effects.push(.Load(a.names[i].0.clone())),
+        .New | .NewTab => a.run(.New),
+        .Tab(i) => {
+            a.turn_to(i)
+            a.drag = z
+            a.grip = x - a.tab_rect(i).x
+        }
+        .TabClose(i) => a.close_tab(i),
+        .DiscardButton => a.run(.Discard),
+        .RailNames | .RailLog => {
+            a.log = z == .RailLog
+            a.touch(a.layout().rail)
+            a.touch(a.layout().footer)
+        }
+        .Saved(i) => {
+            a.effects.push(.Load(a.names[i].0.clone()))
+            a.drag = z
+        }
+        .GridCell(_) | .GridCheck(_) | .GridDrop(_) => a.grid_pressed(z, x, m),
+        .GridButton => a.run(.Grid),
+        .Cancel => {
+            a.list = .None
+            a.touch_all()
+        }
+        .Accept => a.choose(false),
+        .AddFolder => a.run(.NewFolder),
+        .Folder(i) => {
+            let name = a.branches[i].name.clone()
+            if a.shut.find_index({ f => f == name }).is_some() { a.shut.retain { f => f != name } } else { a.shut.push(name) }
+            a.grow()
+            a.effects.push(.Settings)
+            a.touch(a.layout().rail)
+        }
         .Past(i) => a.again(i),
-        .SaveButton => if a.edited() || !a.env_open.is_empty() { a.run(.Save) },
+        .SaveButton => if a.edited() { a.run(.Save) },
         .Headers => a.run(.Headers),
         .Raw => a.run(.Raw),
         .Commands => a.ask(.Commands),
+        .AnswerButton => a.run(.Answer),
         .Latest => a.ask(.History),
         .Thumb => {
             a.focus(.Body)
@@ -1224,7 +2248,9 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         }
         .Choice(i) => {
             a.pick(i)
-            a.choose(m.ctrl)
+            // The word Edit at the end of a row
+            let edit = was == .Some(.Env) && x > a.list_box().x + a.list_box().w - 56
+            a.choose(m.ctrl || edit)
         }
         .Line => {
             a.focus(.Line)
@@ -1243,21 +2269,216 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
                 a.point_body(x, y, m.shift)
             }
         }
-        .None => {}
+        .None | .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Done | .Panel => {}
     }
-    if again { a.take_word() }
+    if again && a.drag != .None && !(a.drag is .Saved(_)) && !(a.drag is .Tab(_)) { a.take_word() }
     a.note_tip()
 }
 
-pub fn App.released(mut a: App) { a.drag = .None }
+pub fn App.released(mut a: App) {
+    if a.drag == .RailEdge || a.drag == .CardEdge { a.effects.push(.Settings) }
+    if a.landing() is .Some(to) && a.drag is .Saved(i) {
+        let from = a.names[i].0.clone()
+        let own = if (try from.rfind("/")) is .Ok(slash) { from[slash + 1..].clone() } else { from.clone() }
+        a.effects.push(.Rename { from, to: if to.is_empty() { own } else { "$to/$own" } })
+    }
+    if a.carry.is_some() { a.touch(a.layout().rail) }
+    if a.tab_x.is_some() { a.touch(a.tab_strip()) }
+    a.tab_x = .None
+    a.carry = .None
+    a.drag = .None
+}
+
+/// Text can be selected, everything else that answers to a click gets a hand.
+pub fn App.cursor(a: App) -> Cursor {
+    match if a.drag is .None { a.hover } else { a.drag } {
+        .None | .Thumb => .Arrow,
+        .RailEdge | .CardEdge => .Sides,
+        .Line | .Sheet | .Cell(_) | .GridCell(_) => .Text,
+        .Panel => .Arrow,
+        .Body => if a.shown.is_empty() { .Arrow } else { .Text },
+        .SaveButton => if a.edited() { .Hand } else { .Arrow },
+        _ => .Hand,
+    }
+}
+
+// ---------------------------------------------------------------- the right-click menu
+
+/// The right button gives a part the focus, like the left one, but keeps what was selected.
+priv fn App.open_menu(mut a: App, x: i64, y: i64) {
+    let z = a.zone(x, y)
+    if a.vars_open() { return }
+    let over = a.var_at(x, y)
+    a.peek = .None
+    a.list = .None
+    a.touch_all()
+    let rows: Vec<(str, Pick)> = []
+    if over is .Some(v) {
+        rows.push(("Edit ${v.0}…", .Variable(v.0.clone())))
+        rows.push(("", .Line))
+    }
+    match z {
+        .Tab(i) | .TabClose(i) => {
+            rows.push(("Close", .CloseTab(i)))
+            if a.tab_count() > 1 { rows.push(("Close Others", .CloseOthers(i))) }
+            if a.tab_label(i).2 { rows.push(("Discard Changes", .DiscardTab(i))) }
+            rows.push(("Bring Back the Closed Tab", .Run(.Reopen)))
+            rows.push(("", .Line))
+            rows.push(("New Request", .Run(.New)))
+        }
+        .Saved(i) => {
+            let name = a.names[i].0.clone()
+            rows.push(("Open", .Open(name.clone())))
+            rows.push(("Send", .OpenAndSend(name.clone())))
+            rows.push(("Copy as cURL", .OpenAnd(name.clone(), .Curl)))
+            rows.push(("", .Line))
+            rows.push(("Duplicate", .OpenAnd(name.clone(), .Duplicate)))
+            rows.push(("Rename or Move…", .OpenAnd(name.clone(), .Rename)))
+            rows.push(("Delete…", .OpenAnd(name.clone(), .Delete)))
+        }
+        .Folder(i) => {
+            let name = a.branches[i].name.clone()
+            rows.push(("New Request Here", .NewIn(name.clone())))
+            rows.push(("New Folder Here…", .About(name.clone(), .NewFolder)))
+            rows.push(("", .Line))
+            rows.push(("Rename or Move…", .About(name.clone(), .RenameFolder)))
+            rows.push(("Export…", .ExportFolder(name.clone())))
+            rows.push(("Delete…", .About(name.clone(), .DeleteFolder)))
+        }
+        .Past(i) => {
+            rows.push(("Open", .Again(i)))
+            rows.push(("Send Again", .AgainAndSend(i)))
+            rows.push(("Copy Address", .Copy(a.history[i].url.clone())))
+            rows.push(("", .Line))
+            rows.push(("Clear History…", .Run(.Forget)))
+        }
+        .Line | .Sheet | .GridCell(_) => {
+            let chosen = a.cell.selected()
+            if z is .GridCell(_) {
+                // A click on what is selected keeps it
+                a.grid_pressed(z, x, Mods {})
+                a.drag = .None
+                if !chosen.is_empty() && a.cell.text.contains(chosen) { a.cell.all() }
+            } else { a.focus(if z == .Line { .Line } else { .Sheet }) }
+            let chosen = if z == .Line { a.line.selected() } else if z == .Sheet { a.sheet.selected() } else { a.cell.selected() }
+            if chosen.is_empty() { if z == .Line { a.point_line(x, false) } else if z == .Sheet { a.point_sheet(x, y, false) } } else {
+                rows.push(("Cut", .Press("x")))
+                rows.push(("Copy", .Press("c")))
+            }
+            rows.push(("Paste", .Run(.Paste)))
+            rows.push(("Select All", .Press("a")))
+            rows.push(("", .Line))
+            rows.push(("Copy Request as cURL", .Run(.Curl)))
+            rows.push(("Save", .Run(.Save)))
+        }
+        .Body | .Thumb => {
+            if a.shown.is_empty() { return }
+            a.focus(.Body)
+            if a.mark == a.mark_end {
+                a.point_body(x, y, false)
+                a.drag = .Body
+                a.take_word()
+            }
+            if a.mark != a.mark_end { rows.push(("Copy", .Press("c"))) }
+            rows.push(("Select All", .Press("a")))
+            rows.push(("Copy the Whole Answer", .Run(.CopyAnswer)))
+            rows.push(("Save the Answer…", .Run(.KeepAnswer)))
+            rows.push(("", .Line))
+            rows.push(("Find…", .Run(.Find)))
+            rows.push((if a.wrap { "Don't Wrap Long Lines" } else { "Wrap Long Lines" }, .Run(.Wrap)))
+            rows.push((if a.headers { "Hide Headers" } else { "Show Headers" }, .Run(.Headers)))
+            rows.push((if a.raw { "Show Formatted" } else { "Show as Received" }, .Run(.Raw)))
+        }
+        .Env => {
+            rows.push(("Choose Environment…", .Run(.Env)))
+            rows.push(("Edit Variables…", .Run(.EditEnv)))
+            rows.push(("New Environment…", .Run(.NewEnv)))
+        }
+        _ => {
+            rows.push(("New Request", .Run(.New)))
+            rows.push(("New Folder…", .Run(.NewFolder)))
+            rows.push(("Import…", .Run(.Import)))
+            rows.push(("Export All…", .Run(.Export)))
+            rows.push(("", .Line))
+            rows.push(("Open…", .Run(.Open)))
+            rows.push(("History…", .Run(.History)))
+            rows.push(("All Commands and Keys…", .Run(.All)))
+            rows.push(("", .Line))
+            rows.push((if a.dark { "Light Theme" } else { "Dark Theme" }, .Run(.Theme)))
+        }
+    }
+    a.menu = move rows
+    a.effects.push(.Menu)
+}
+
+/// The menu's rows, each with its key when it has one.
+pub fn App.menu_rows(a: App) -> str {
+    let all = commands()
+    let rows: Vec<str> = []
+    for row in a.menu {
+        let keys = match row.1 {
+            .Press(letter) => "Ctrl ${curlew.request.upper(letter)}",
+            .Run(c) => if all.find_index({ one => one.2 == c }) is .Some(i) { all[i].1.clone() } else { "" },
+            _ => "",
+        }
+        rows.push(if keys.is_empty() { row.0.clone() } else { "${row.0}\t${key_names(keys)}" })
+    }
+    std.text.join(rows, "\n")
+}
+
+/// A row of the menu was chosen.
+pub fn App.picked(mut a: App, i: u64) {
+    let rows = std.mem.take(mut a.menu)
+    if i >= rows.len() { return }
+    match rows[i].1 {
+        .Line => {}
+        .Press(letter) => a.key(.Text(letter.clone()), Mods { ctrl: true }),
+        .Run(c) => a.run(c),
+        .Open(name) => a.effects.push(.Load(name.clone())),
+        .OpenAndSend(name) => {
+            a.effects.push(.Load(name.clone()))
+            a.leaving = true
+        }
+        .OpenAnd(name, c) => {
+            a.effects.push(.Load(name.clone()))
+            a.effects.push(.Run(c))
+        }
+        .Again(n) => a.again(n),
+        .AgainAndSend(n) => {
+            a.again(n)
+            a.submit()
+        }
+        .Copy(text) => a.effects.push(.Clip(text.clone())),
+        .Variable(name) => a.edit_env(name),
+        .NewIn(folder) => {
+            a.run(.New)
+            a.place = folder.clone()
+        }
+        .About(folder, what) => {
+            a.folder = folder.clone()
+            a.ask(what)
+        }
+        .CloseTab(n) => a.close_tab(n),
+        .CloseOthers(n) => a.close_others(n),
+        .DiscardTab(n) => {
+            a.turn_to(n)
+            a.discard()
+        }
+        .ExportFolder(folder) => {
+            a.folder = folder.clone()
+            a.export()
+        }
+    }
+    a.note_tip()
+}
 
 /// Size and place of the scroll thumb, as height and top.
 pub fn App.thumb(a: App) -> (i64, i64) {
-    let track = a.layout().body.h - 12
+    let track = a.seen().body.h - 12
     let rows = a.starts.len()
     let room = std.num.min(a.body_room(), rows - 1)
     let size = std.num.max(track * room.to_i64() / rows.to_i64(), 24)
-    (size, a.layout().body.y + 6 + (track - size) * a.top.to_i64() / (rows - room).to_i64())
+    (size, a.seen().body.y + 6 + (track - size) * a.top.to_i64() / (rows - room).to_i64())
 }
 
 priv fn App.point_thumb(mut a: App, y: i64) {
@@ -1275,6 +2496,7 @@ priv fn App.take_word(mut a: App) {
     match a.drag {
         .Line => a.line.take_word(),
         .Sheet => a.sheet.take_word(),
+        .GridCell(_) => a.cell.take_word(),
         .Body => {
             let (from, to) = word_around(a.shown, a.mark_end)
             a.mark = from
@@ -1333,4 +2555,208 @@ pub fn reason(status: u64) -> str {
         500 => "Server error", 502 => "Bad gateway", 503 => "Unavailable", 504 => "Gateway timeout",
         _ => if status < 300 { "Success" } else if status < 400 { "Redirect" } else if status < 500 { "Refused" } else { "Server error" },
     }
+}
+
+test "the right button offers what fits, and the pointer shows what it's over" {
+    let a = App { w: 1200, h: 760 }
+    a.names = [("users/add", "POST", "{{host}}/users")]
+    a.shut = ["users"]
+    a.grow()
+    assert a.branches.len() == 1
+    a.unfold("users/add")
+    assert a.branches.len() == 2
+    let (first, _, _) = a.rail_rows()
+    a.moved(40, first + 31)
+    assert a.cursor() == .Hand
+    a.pressed(40, first + 31, 3, Mods {})
+    assert a.menu[0].1 == .Open("users/add")
+    a.effects.clear()
+    a.picked(5)
+    assert a.effects.len() == 2
+    assert a.menu.is_empty()
+
+    let f = a.layout().field
+    a.line.replace("x.dev")
+    a.moved(f.x + 100, f.y + 10)
+    assert a.cursor() == .Text
+    a.pressed(f.x + 100, f.y + 10, 3, Mods {})
+    assert a.menu[0].0 == "Paste"
+    a.line.all()
+    a.pressed(f.x + 100, f.y + 10, 3, Mods {})
+    assert a.menu[0].0 == "Cut"
+    a.picked(0)
+    assert a.line.text.is_empty()
+    // Nothing chosen changes nothing
+    a.picked(99)
+}
+
+test "the card has the whole request, and the line at the top follows it" {
+    let a = App { w: 1200, h: 760 }
+    a.line.replace("x.dev?a=1")
+    a.note_tip()
+    assert a.sheet.text == "GET x.dev?a=1\n"
+    a.focus(.Sheet)
+    a.sheet.go(a.sheet.text.len(), false)
+    a.pasted("X-A: 1\n\n{}")
+    // A body makes it a POST by itself
+    assert a.sheet.text == "POST x.dev?a=1\nX-A: 1\n\n{}" && a.method.is_empty()
+    a.pasted("x")
+    a.sheet.all()
+    a.pasted("PUT y.dev/b\nX-B: 2")
+    assert a.address() == "y.dev/b" && a.word() == "PUT" && a.request_text() == "X-B: 2"
+    // Half a method changes nothing yet, and leaving the card puts it right
+    a.sheet.all()
+    a.pasted("PU y.dev/c")
+    assert a.address() == "y.dev/b"
+    a.focus(.Line)
+    a.note_tip()
+    assert a.sheet.text.starts_with("PUT y.dev/b\n")
+    // Header, its name and its value, all from the suggestions
+    a.start_header()
+    for t in ["A", "c", "c"] { a.key(.Text(t.clone()), Mods {}) }
+    assert a.hints.len() == 3
+    a.key(.Enter, Mods {})
+    for t in ["h", "t", "m"] { a.key(.Text(t.clone()), Mods {}) }
+    a.key(.Enter, Mods {})
+    assert a.request_text() == "Accept: text/html"
+    a.start_param()
+    assert a.sheet.selected() == "name"
+    a.key(.Text("q"), Mods {})
+    a.key(.Tab, Mods {})
+    assert a.sheet.selected() == "value"
+    a.key(.Text("1"), Mods {})
+    assert a.address() == "y.dev/b?q=1" && a.sheet.text.starts_with("PUT y.dev/b?q=1\n")
+}
+
+test "a variable is found, finished and made while typing" {
+    let a = App { w: 1200, h: 760, env: "dev" }
+    a.values = [("token", "t", true), ("token", "old", false), ("host", "http://x", false)]
+    for t in ["{", "{"] { a.key(.Text(t.clone()), Mods {}) }
+    assert a.hints.len() == 2 && a.hints[0].note == "secret"
+    a.key(.Text("h"), Mods {})
+    assert a.hints.len() == 2 && a.hints[1].fill == .Define
+    a.key(.Tab, Mods {})
+    assert a.line.text == "{{host}}" && a.hints.is_empty()
+    a.key(.Text("/"), Mods {})
+    for t in ["{", "{", "i", "d"] { a.key(.Text(t.clone()), Mods {}) }
+    a.effects.clear()
+    a.key(.Enter, Mods {})
+    assert a.address() == "{{host}}/{{id}}" && a.wanted == "id"
+    a.open_env("dev", "host = http://x", "")
+    a.key(.Text("7"), Mods {})
+    assert a.vars.rows.len() == 2
+    // Old addresses are offered, but Enter sends what was typed
+    a.close_env()
+    a.history = [curlew.store.Entry { at: "1", method: "GET", url: "x.dev/users", status: 200, ms: 1, bytes: 2 }]
+    a.line.replace("")
+    for t in ["x", "."] { a.key(.Text(t.clone()), Mods {}) }
+    assert a.hints.len() == 1 && a.hint_at.is_none()
+    a.key(.Down, Mods {})
+    a.key(.Enter, Mods {})
+    assert a.address() == "x.dev/users" && a.state is .Nothing
+    // Nested braces in a body aren't variables
+    a.line.replace("x.dev")
+    a.note_tip()
+    a.start_header()
+    a.pasted("\n")
+    for t in ["{", "{", "\""] { a.key(.Text(t.clone()), Mods {}) }
+    assert a.hints.is_empty()
+}
+
+test "columns glide to their place" {
+    let a = App { w: 1200, h: 760 }
+    let old = a.layout()
+    a.run(.Rail)
+    assert a.seen().left == old.left && a.wait().is_some()
+    a.tick(80_000_000)
+    assert a.seen().left < old.left && a.seen().left > a.layout().left
+    a.run(.Answer)
+    a.tick(100_000_000)
+    assert a.seen().edge < 1200 && !a.seen().body.is_empty()
+    a.tick(1_000_000_000)
+    assert a.wait().is_none() && a.seen().body.is_empty()
+    // Under each other the answer goes down, and sending brings it back
+    let a = App { w: 700, h: 760, now: 1 }
+    let old = a.layout()
+    a.run(.Answer)
+    a.tick(80_000_000)
+    assert a.seen().status.y > old.status.y && a.seen().card.h > old.card.h && a.seen().card.h < a.layout().card.h
+    a.line.replace("x.dev")
+    a.submit()
+    assert !a.answer_off && a.glide.is_some()
+}
+
+test "columns follow the pointer within limits" {
+    let a = App { w: 1200, h: 760 }
+    let l = a.layout()
+    let x = l.card.x + l.card.w + 3
+    a.moved(x, 300)
+    assert a.cursor() == .Sides
+    a.pressed(x, 300, 1, Mods {})
+    a.moved(x + 60, 300)
+    assert a.layout().card.w > l.card.w + 50
+    a.moved(l.card.x + 250, 300)
+    assert a.layout().card.w == LEAST_CARD
+    a.moved(1000, 300)
+    assert a.layout().body.w > 300
+    a.moved(l.card.x + 20, 300)
+    assert a.layout().card.w == LEAST_CARD
+    a.run(.Answer)
+    assert a.layout().body.is_empty() && a.layout().card.w > 900
+    a.run(.Answer)
+    assert !a.layout().body.is_empty()
+    a.released()
+    a.pressed(l.card.x - 4, 300, 1, Mods {})
+    a.moved(100, 300)
+    assert a.layout().rail.w >= 160
+    a.moved(2, 300)
+    assert !a.rail
+}
+
+test "the history shows what came back, and the list opens in a narrow window" {
+    let a = App { w: 700, h: 600 }
+    assert a.layout().rail.is_empty()
+    a.run(.Rail)
+    assert !a.layout().rail.is_empty() && !a.layout().docked
+    a.pressed(690, 300, 1, Mods {})
+    assert a.layout().rail.is_empty()
+
+    a.history = [curlew.store.Entry { at: at.0.clone(), method: "GET", url: "x.dev/${at.0}", status: 201, ms: 1, bytes: 2, by: at.1.clone() } for at in [("2", "window"), ("1", "mcp")]]
+    a.keep(curlew.request.Request { url: "x.dev/2?q=1", headers: [("X-A", "1")] }, curlew.send.Answer { status: 201, url: "", body: b"hi".to_vec() })
+    a.run(.Older)
+    assert a.bare && a.shown.is_empty() && a.answer.status == 201
+    a.run(.Newer)
+    assert !a.bare && a.shown == "hi" && a.address() == "x.dev/2?q=1" && a.request_text() == "X-A: 1"
+}
+
+test "folders open, close, and take a request" {
+    let a = App { w: 1200, h: 760, names: [("login", "POST", ""), ("orders/add", "POST", ""), ("orders/old/x", "GET", ""), ("users/list", "GET", "")] }
+    a.grow()
+    // Folders first: orders, its folder old with x, its add, then users with list, and login
+    assert [b.name.clone() for b in a.branches] == ["orders", "orders/old", "orders/old/x", "orders/add", "users", "users/list", "login"]
+    let (first, _, _) = a.rail_rows()
+    a.pressed(60, first + 5, 1, Mods {})
+    a.released()
+    assert a.branches.len() == 4 && a.shut == ["orders"]
+    // From users to orders, which is closed
+    a.effects.clear()
+    a.pressed(60, first + 2 * 26 + 5, 1, Mods {})
+    a.moved(62, first + 2 * 26 + 5)
+    assert a.carry.is_none()
+    a.moved(64, first + 5)
+    a.released()
+    assert a.effects.len() == 2 && a.carry.is_none()
+    let .Rename { from, to } = a.effects[1] else { assert false; return }
+    assert from == "users/list" && to == "orders/list"
+    // To the top, and nowhere
+    a.effects.clear()
+    a.pressed(60, first + 2 * 26 + 5, 1, Mods {})
+    a.moved(64, first + 3 * 26 + 5)
+    assert a.landing() == Option.Some("")
+    a.moved(800, 300)
+    a.released()
+    assert a.effects.len() == 1
+    a.name = "orders/old/x"
+    a.renamed("orders", "shop/orders")
+    assert a.name == "shop/orders/old/x" && a.shut == ["shop/orders"]
 }

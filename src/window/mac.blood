@@ -1,0 +1,153 @@
+/// The display on a Mac: the same `Display`, talking to src/mac/window.m instead of an X11 server.
+///
+/// A message is two u32, kind and length, then that many bytes. All numbers are little-endian, all places are real pixels.
+namespace curlew.window
+
+@target(os: "macos")
+shareable extern service Mac {
+    fn start() -> i32 = "curlew_mac_start"
+    fn run() = "curlew_mac_run"
+    fn from_finder() -> i32 = "curlew_mac_from_finder"
+}
+
+/// Started from Finder or the Dock, where nobody can type `window`.
+pub fn from_finder() -> bool needs { Mac } { std.os.target() is .MacOs && Mac.from_finder() != 0 }
+
+/// A window of `w` by `h` points. It appears once the Mac has said hello.
+pub fn Display.native(title: str, w: i64, h: i64, scale: i64) -> Display {
+    Display { inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), title: title.clone(), scale, w, h, native: true }
+}
+
+fn Display.tell(mut d: Display, kind: u32, data: [u8]) {
+    d.put([kind, data.len().to_u32()])
+    d.outbox.push_bytes(data)
+}
+
+/// The next whole message.
+priv fn Display.heard(mut d: Display) -> Option<(u32, std.bytes.Bytes)> {
+    if d.inbox.len() < 8 { return .None }
+    let kind = u32_at(d.inbox, 0)
+    let size = 8 + u32_at(d.inbox, 4).to_u64()
+    if d.inbox.len() < size { return .None }
+    let m = std.bytes.Bytes.new()
+    m.push_bytes(d.inbox.view_range(8, size))
+    d.inbox.consume(size)
+    .Some((kind, m))
+}
+
+fn Display.mac_greeting(mut d: Display) -> Option<bool> {
+    let .Some((_, m)) = d.heard() else { return .None }
+    d.backing = number(m, 0)
+    if d.scale == 0 { d.scale = d.backing }
+    let out = std.bytes.Bytes.new()
+    for v in [d.w, d.h, 560 * d.scale / d.backing, 420 * d.scale / d.backing] { out.push_u32_le(v.to_u32()) }
+    d.tell(0, out)
+    let title = d.title.clone()
+    d.tell(2, std.bytes.of_str(title))
+    d.ready = true
+    .Some(true)
+}
+
+fn Display.mac_draw(mut d: Display, c: Canvas, r: Rect) {
+    d.put([1, (24 + r.w * r.h * 4).to_u32()])
+    for v in [r.x, r.y, r.w, r.h, c.w * c.scale, c.h * c.scale] { d.outbox.push_u32_le(v.to_u32()) }
+    for i in 0i64..r.h { d.outbox.push_bytes(c.row(r.x, r.y + i, r.w)) }
+}
+
+fn Display.mac_point(mut d: Display, look: Cursor) { d.put([5, 4, match look { .Arrow => 0, .Text => 1, .Hand => 2, .Sides => 3 }]) }
+
+/// Where the tabs are in the title bar. Beside them it moves the window.
+fn Display.mac_tabs(mut d: Display, r: Rect) { d.put([8, 8, (r.x * d.scale).to_u32(), ((r.x + r.w) * d.scale).to_u32()]) }
+
+priv fn number(m: std.bytes.Bytes, i: u64) -> i64 { if m.len() < i * 4 + 4 { 0 } else { u32_at(m, i * 4).to_i32().to_i64() } }
+
+priv fn mac_mods(n: i64) -> Mods { Mods { shift: n & 1 != 0, ctrl: n & 2 != 0, alt: n & 4 != 0 } }
+
+priv fn mac_key(code: i64, text: str) -> Key {
+    match code {
+        0 => if text.is_empty() { .Other } else { .Text(text.clone()) },
+        1 => .Enter, 2 => .Tab, 3 => .Escape, 4 => .Back, 5 => .Delete, 6 => .Left, 7 => .Right, 8 => .Up, 9 => .Down,
+        10 => .Home, 11 => .End, 12 => .PageUp, 13 => .PageDown,
+        _ => if code > 100 { .Function((code - 100).to_u64()) } else { .Other },
+    }
+}
+
+fn Display.mac_next(mut d: Display) -> Option<Event> {
+    while d.heard() is .Some((kind, m)) {
+        let x = number(m, 0) / d.scale
+        let y = number(m, 1) / d.scale - TITLE
+        match kind {
+            1 => {
+                d.w = number(m, 0)
+                d.h = number(m, 1)
+                // A window that follows the screen keeps doing so when it moves to another one
+                let now = number(m, 2)
+                if d.scale == d.backing { d.scale = now }
+                d.backing = now
+                return .Some(d.sized())
+            }
+            2 => return .Some(.Key { key: mac_key(number(m, 1), std.text.from_utf8_lossy(m.view_range(std.num.min(8, m.len()), m.len()))), mods: mac_mods(number(m, 0)) }),
+            3 => return .Some(.Press { x, y, button: number(m, 2).to_u64(), mods: mac_mods(number(m, 3)) }),
+            4 => return .Some(.Release { x, y }),
+            5 => return .Some(.Move { x, y }),
+            6 => return .Some(.Leave),
+            7 => return .Some(.Focus),
+            8 => return .Some(.Paste(std.text.from_utf8_lossy(m))),
+            9 => return .Some(.Close),
+            10 => return .Some(.Wheel { x, y, by: number(m, 2) }),
+            11 => return .Some(.Picked(number(m, 0).to_u64())),
+            12 => return .Some(.File { save: number(m, 0) == 1, path: std.text.from_utf8_lossy(m.view_range(std.num.min(4, m.len()), m.len())) }),
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// Keys as this computer's keyboard has them. Everything else in Curlew calls them Ctrl and Alt.
+pub fn key_names(text: str) -> str {
+    if !(std.os.target() is .MacOs) { return text.clone() }
+    match text {
+        "Alt M" | "Alt V" | "Alt A" | "Alt P" | "Alt T" | "Alt C" | "Alt R" | "Alt G" | "Alt U" => text.replace("Alt", "Alt Cmd"),
+        "Alt Z" => "Alt Cmd Z",
+        "Alt Up" => "Alt Cmd Up",
+        "Alt Down" => "Alt Cmd Down",
+        "Ctrl Tab" => "Shift Cmd ]",
+        "Ctrl Shift Tab" => "Shift Cmd [",
+        "F3" => "Cmd G",
+        "Shift F3" => "Shift Cmd G",
+        // The Mac hides the app with Cmd H
+        "Ctrl H" => "Shift Cmd H",
+        _ => std.text.replace(std.text.replace(text, "Ctrl Shift", "Shift Cmd"), "Ctrl", "Cmd"),
+    }
+}
+
+priv fn message(kind: u32, numbers: Vec<u32>, text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(kind)
+    b.push_u32_le((numbers.len() * 4 + text.len()).to_u32())
+    for n in numbers { b.push_u32_le(n) }
+    b.push_str(text)
+    b
+}
+
+test "a Mac's messages become events, also in pieces" {
+    let d = Display.native("t", 1200, 760, 0)
+    d.inbox.push_bytes(message(0, [2], ""))
+    assert d.greeting() == .Some(true)
+    assert d.scale == 2
+    let typed = message(2, [2, 0], "ş")
+    d.inbox.push_bytes(typed.view_range(0, 9))
+    assert d.next().is_none()
+    d.inbox.push_bytes(typed.view_range(9, typed.len()))
+    let .Some(.Key { key, mods }) = d.next() else { assert false }
+    assert key == .Text("ş")
+    assert mods.ctrl && !mods.shift
+    // To the left of the window while dragging
+    d.inbox.push_bytes(message(5, [0xffff_fff0, 40], ""))
+    let .Some(.Move { x, y }) = d.next() else { assert false }
+    assert x == -8 && y == 20 - TITLE
+    // On to a screen with large pixels
+    d.inbox.push_bytes(message(1, [800, 600, 1], ""))
+    let .Some(.Resize { w, h }) = d.next() else { assert false }
+    assert w == 800 && h == 600 && d.scale == 1
+}

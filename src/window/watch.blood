@@ -20,7 +20,7 @@ priv fn watch(fd: std.os.Fd, folder: str) needs { Inotify } {
 }
 
 /// Watches the store: history, environments, and every folder of requests.
-pub fn watch_store(fd: std.os.Fd, s: curlew.store.Store, names: Vec<(str, str)>) needs { Inotify } {
+pub fn watch_store(fd: std.os.Fd, s: curlew.store.Store, names: Vec<(str, str, str)>) needs { Inotify } {
     let requests = std.path.join(s.root, "requests")
     for folder in [s.root.clone(), s.state.clone(), std.path.join(s.root, "env"), requests.clone()] { watch(fd, folder) }
     let seen: Vec<str> = []

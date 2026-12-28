@@ -10,6 +10,8 @@ pub const HELP: str = """
       curlew list                       saved requests and environments
       curlew show NAME                  print a saved request
       curlew import NAME 'curl ...'     save a cURL command
+      curlew import FILE                bring in a Postman collection or environment
+      curlew export [FOLDER]            print saved requests as a Postman collection
       curlew history                    recent requests
       curlew mcp [--write]              serve AI agents over MCP
       curlew window [NAME]              open the desktop window

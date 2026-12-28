@@ -4,7 +4,10 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.25"
     entry: "curlew.main"
-    ffi: Ffi { symbols: ["inotify_init1", "inotify_add_watch"] }
+    ffi: Ffi {
+        symbols: ["inotify_init1", "inotify_add_watch", "curlew_mac_*"]
+        macos: Link { c_sources: ["src/mac/window.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "CoreServices", "IOSurface", "QuartzCore"] }
+    }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]

@@ -1,0 +1,463 @@
+/// The request as a table: its query, headers and form fields, one per row. The text stays the only truth: rows are
+/// read from it, and every change is written back. A row that is switched off is a comment there, like `# Accept: */*`.
+namespace curlew.window
+
+pub const QUERY: u64 = 0
+pub const HEADS: u64 = 1
+pub const FORM: u64 = 2
+/// Comments, which only the text shows.
+priv const OTHER: u64 = 3
+/// The empty row at the end of each part.
+pub const NEW: u64 = 4_294_967_295
+pub const GRID_ROW: i64 = 28
+
+pub struct Pair {
+    part: u64
+    name: str
+    value: str
+    on: bool = true
+    /// How the text has it, as long as nothing was changed here.
+    raw: str = ""
+}
+
+/// A row on screen: the title of a part, one of its pairs, or its empty row.
+@derive(Copy)
+pub struct Place { title: bool, part: u64, at: u64 }
+
+// ---------------------------------------------------------------- between text and rows
+
+/// Percent signs are read, so a value can be typed as it is.
+priv fn shown(raw: str) -> str {
+    let out = ""
+    std.url.decode_component(raw.replace("+", " "), mut out) catch { std.Malformed { .. } => return raw.clone() }
+    if out.contains("\n") { raw.clone() } else { out }
+}
+
+/// Only what would end the value or can't be sent is written with percent signs; `{{variables}}` stay.
+priv fn written(text: str, name: bool) -> str {
+    let vars = vars_in(text)
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let inside = vars.find_index({ v => i >= v.0 && i < v.1 }).is_some()
+        if !inside && (c <= ' ' || c >= 127 || c == '%' || c == '&' || c == '#' || c == '+' || c == '"' || c == '<' || c == '>' || (name && c == '=')) {
+            out.push_byte('%')
+            for n in [c / 16, c % 16] { out.push_byte(if n < 10 { '0' + n } else { 'A' + n - 10 }) }
+        } else { out.push_byte(c) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn read_fields(text: str, part: u64, mut out: Vec<Pair>) {
+    for one in text.split("&") {
+        if one.trim().is_empty() { continue }
+        let eq = one.find("=") ?? one.len()
+        out.push(Pair { part, name: shown(one[..eq].clone()), value: shown(one[std.num.min(eq + 1, one.len())..].clone()), raw: one.clone() })
+    }
+}
+
+/// Where the query is in an address.
+priv fn query_in(address: str) -> (u64, u64) {
+    let end = address.find("#") ?? address.len()
+    let mark = address[..end].find("?") ?? end
+    (mark, end)
+}
+
+fn read_pairs(address: str, sheet: str) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    let (mark, end) = query_in(address)
+    if mark < end { read_fields(address[mark + 1..end].clone(), QUERY, mut out) }
+    let (heads, body) = parts_of(sheet)
+    if is_form(heads) { read_fields(body.trim(), FORM, mut out) }
+    for line in heads.lines() {
+        let l = line.trim()
+        if l.is_empty() { continue }
+        let off = l.starts_with("#")
+        let l = if off { l[1..].trim() } else { l }
+        let colon = l.find(":") ?? l.len()
+        let name = l[..colon].trim()
+        let value = l[std.num.min(colon + 1, l.len())..].trim()
+        if off && (name.is_empty() || name.contains(" ") || colon == l.len()) {
+            out.push(Pair { part: OTHER, name: "", value: "", raw: line.clone() })
+        } else if off && (name.starts_with("?") || name.starts_with("&")) {
+            out.push(Pair { part: if name.starts_with("?") { QUERY } else { FORM }, name: shown(name[1..].clone()), value: value.clone(), on: false })
+        } else { out.push(Pair { part: HEADS, name: name.clone(), value: value.clone(), on: !off, raw: if colon == l.len() { line.clone() } else { "" } }) }
+    }
+    out
+}
+
+priv fn fields_text(pairs: Vec<Pair>, part: u64) -> str {
+    let out: Vec<str> = []
+    for p in pairs {
+        if p.part != part || !p.on || (p.name.is_empty() && p.value.is_empty()) { continue }
+        out.push(if !p.raw.is_empty() { p.raw.clone() } else { "${written(p.name, true)}=${written(p.value, false)}" })
+    }
+    std.text.join(out, "&")
+}
+
+/// The address and the sheet that say what the rows say.
+fn write_pairs(pairs: Vec<Pair>, address: str, sheet: str) -> (str, str) {
+    let (mark, end) = query_in(address)
+    let query = fields_text(pairs, QUERY)
+    let url = "${address[..mark]}${if query.is_empty() { "" } else { "?" }}$query${address[end..]}"
+    let lines: Vec<str> = []
+    for p in pairs {
+        if p.part == OTHER || (p.part == HEADS && !p.raw.is_empty()) { lines.push(p.raw.clone()) } else if p.part == HEADS && !p.name.is_empty() {
+            lines.push("${if p.on { "" } else { "# " }}${p.name}: ${p.value}")
+        }
+    }
+    for p in pairs { if !p.on && p.part != HEADS && !p.name.is_empty() { lines.push("# ${if p.part == QUERY { "?" } else { "&" }}${written(p.name, true)}: ${p.value}") } }
+    let (heads, body) = parts_of(sheet)
+    (url, joined(std.text.join(lines, "\n"), if is_form(heads) { fields_text(pairs, FORM) } else { body }))
+}
+
+// ---------------------------------------------------------------- what it does
+
+priv fn App.form(a: App) -> bool { is_form(parts_of(a.request_text()).0) }
+
+/// Shows the request as a table, or as text again.
+pub fn App.turn_grid(mut a: App) {
+    a.grid = !a.grid
+    a.sheet_top = 0
+    a.grid_top = 0
+    a.effects.push(.Settings)
+    a.fresh()
+    if a.part == .Grid || a.part == .Sheet { a.focus_card() }
+    a.touch_all()
+}
+
+/// Reads the rows again when the text was changed somewhere else.
+pub fn App.fresh(mut a: App) {
+    if !a.grid || a.pairs_of == a.sheet.text { return }
+    a.pairs_of = a.sheet.text.clone()
+    a.pairs = read_pairs(a.address(), a.request_text())
+    a.sheet_top = std.num.min(a.sheet_top, a.sheet_rows(a.sheet_cols()).len() - 1)
+    if a.part == .Grid {
+        a.grid_go(a.cell_part, if a.cell_at < a.pairs.len() && a.pairs[a.cell_at].part == a.cell_part { a.cell_at } else { NEW }, a.cell_value)
+    }
+    a.touch(a.layout().card)
+}
+
+/// To the card, in whichever way it shows the request.
+pub fn App.focus_card(mut a: App) {
+    if !a.grid { return a.focus(.Sheet) }
+    a.fresh()
+    let all = a.places()
+    a.grid_go(all[1].part, all[1].at, false)
+}
+
+pub fn App.places(a: App) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let parts: u64 = if a.form() { 3 } else { 2 }
+    for part in 0..parts {
+        out.push(Place { title: true, part, at: NEW })
+        for i in 0..a.pairs.len() { if a.pairs[i].part == part { out.push(Place { title: false, part, at: i }) } }
+        out.push(Place { title: false, part, at: NEW })
+    }
+    out
+}
+
+priv fn App.row_here(a: App) -> u64 { a.places().find_index({ p => !p.title && p.part == a.cell_part && p.at == a.cell_at }) ?? 1 }
+
+pub fn App.grid_room(a: App) -> u64 { std.num.max(a.layout().grid.h / GRID_ROW, 1).to_u64() }
+
+/// Goes to a cell, with its text selected. A row that was left empty goes away.
+pub fn App.grid_go(mut a: App, part: u64, to: u64, in_value: bool) {
+    let at = to
+    let old = a.cell_at
+    if a.part == .Grid && old < a.pairs.len() && old != at && a.pairs[old].name.is_empty() && a.pairs[old].value.is_empty() {
+        let _ = a.pairs.remove(old) catch { std.NotFound { .. } => return }
+        if at != NEW && at > old { at -= 1 }
+    }
+    if a.part != .Grid { a.focus(.Grid) }
+    a.no_hints()
+    a.cell_part = part
+    a.cell_at = at
+    a.cell_value = in_value && at != NEW
+    a.cell = Edit.of(if at >= a.pairs.len() { "" } else if a.cell_value { a.pairs[at].value } else { a.pairs[at].name })
+    a.cell.all()
+    let here = a.row_here()
+    let room = a.grid_room()
+    // The title above the first row comes along
+    if here <= a.grid_top { a.grid_top = here - std.num.min(here, 1) }
+    if here >= a.grid_top + room { a.grid_top = here + 1 - room }
+    a.touch_all()
+}
+
+/// Writes the rows into the text.
+priv fn App.write_grid(mut a: App) {
+    let (url, sheet) = write_pairs(a.pairs, a.address(), a.request_text())
+    if url != a.address() { a.line.replace("$url${a.line.text[a.address().len()..]}") }
+    a.put(sheet)
+    a.pairs_of = a.sheet.text.clone()
+    a.touch_all()
+}
+
+/// The text of the cell changed.
+pub fn App.cell_changed(mut a: App) {
+    let text = a.cell.text.clone()
+    if a.cell_at == NEW {
+        if text.is_empty() { return a.touch_all() }
+        a.pairs.push(Pair { part: a.cell_part, name: "", value: "" })
+        a.cell_at = a.pairs.len() - 1
+    }
+    let p = Pair { ..a.pairs[a.cell_at].clone() }
+    a.pairs[a.cell_at] = if a.cell_value { Pair { part: p.part, name: p.name, value: text, on: p.on } } else { Pair { part: p.part, name: text, value: p.value, on: p.on } }
+    a.write_grid()
+}
+
+/// The next cell, or the one before. After the last one comes the body.
+priv fn App.grid_step(mut a: App, back: bool) {
+    let all = a.places()
+    let here = a.row_here()
+    if back {
+        if a.cell_value { return a.grid_go(a.cell_part, a.cell_at, false) }
+        let i = here
+        while i > 0 {
+            i -= 1
+            if !all[i].title { return a.grid_go(all[i].part, all[i].at, true) }
+        }
+        return a.focus(.Line)
+    }
+    if a.cell_at != NEW && !a.cell_value {
+        a.grid_go(a.cell_part, a.cell_at, true)
+        if a.cell.text.is_empty() { a.suggest(true) }
+        return
+    }
+    a.grid_down()
+}
+
+priv fn App.grid_down(mut a: App) {
+    let all = a.places()
+    let i = a.row_here() + 1
+    while i < all.len() && all[i].title { i += 1 }
+    if i < all.len() { a.grid_go(all[i].part, all[i].at, a.cell_value) } else if !a.form() { a.focus(.Sheet) }
+}
+
+pub fn App.grid_key(mut a: App, k: Key, m: Mods) {
+    match k {
+        .Tab => return a.grid_step(m.shift),
+        .Enter => return a.grid_step(false),
+        .Down => return a.grid_down(),
+        .Up => {
+            let all = a.places()
+            let i = a.row_here()
+            while i > 0 {
+                i -= 1
+                if !all[i].title { return a.grid_go(all[i].part, all[i].at, a.cell_value) }
+            }
+            return a.focus(.Line)
+        }
+        .Text(t) => {
+            let letter = curlew.request.lower(t)
+            if m.ctrl && (letter == "c" || letter == "x") {
+                let text = a.cell.selected()
+                if text.is_empty() { return }
+                a.effects.push(.Clip(text))
+                if letter == "x" {
+                    a.cell.back(false)
+                    a.cell_changed()
+                }
+                return a.touch_all()
+            }
+            // Nothing to undo in the cell: the last change of the request
+            if m.ctrl && letter == "z" && !m.shift && !a.cell.can_undo() {
+                a.sheet.undo()
+                return a.touch_all()
+            }
+            // The sign between a name and its value goes on to the value
+            if !m.ctrl && !a.cell_value && t == (if a.cell_part == HEADS { ":" } else { "=" }) {
+                if a.cell_at != NEW { a.grid_step(false) }
+                return
+            }
+        }
+        _ => {}
+    }
+    let was = a.cell.text.clone()
+    if !edit_key(mut a.cell, k, m) { return }
+    if a.cell.text != was { a.cell_changed() } else { a.touch_all() }
+}
+
+/// Text from the clipboard; in an empty row, several pairs become as many rows.
+pub fn App.grid_pasted(mut a: App, text: str) {
+    let sign = if a.cell_part == HEADS { ":" } else { "=" }
+    if a.cell_at == NEW && text.contains(sign) {
+        let some = false
+        for one in text.trim().split(if a.cell_part == HEADS { "\n" } else { "&" }) {
+            let at = one.find(sign) catch { std.NotFound {} => { continue } }
+            let (name, value) = (one[..at].trim().clone(), one[at + 1..].trim().replace("\n", " "))
+            if name.is_empty() { continue }
+            a.pairs.push(if a.cell_part == HEADS { Pair { part: HEADS, name, value } } else { Pair { part: a.cell_part, name: shown(name), value: shown(value) } })
+            some = true
+        }
+        if some {
+            a.write_grid()
+            return a.grid_go(a.cell_part, NEW, false)
+        }
+    }
+    a.cell.insert(text.trim().replace("\n", " "))
+    a.cell_changed()
+}
+
+pub fn App.grid_pressed(mut a: App, z: Zone, x: i64, m: Mods) {
+    let all = a.places()
+    match z {
+        .GridCell(n) => {
+            let p = all[n / 2]
+            if a.part != .Grid || p.part != a.cell_part || p.at != a.cell_at || (n % 2 == 1 && p.at != NEW) != a.cell_value { a.grid_go(p.part, p.at, n % 2 == 1) }
+            a.drag = z
+            a.point_grid(x, m.shift)
+        }
+        .GridCheck(i) => {
+            let at = all[i].at
+            let p = Pair { ..a.pairs[at].clone() }
+            a.pairs[at] = Pair { on: !p.on, raw: "", ..p }
+            a.write_grid()
+        }
+        .GridDrop(i) => {
+            let at = all[i].at
+            let _ = a.pairs.remove(at) catch { std.NotFound { .. } => return }
+            a.write_grid()
+            a.grid_go(all[i].part, NEW, false)
+        }
+        _ => {}
+    }
+}
+
+pub fn App.point_grid(mut a: App, x: i64, select: bool) {
+    let r = a.grid_cell(a.row_here(), a.cell_value)
+    let col = std.num.max((x - r.x - 10 + 4) / CELL, 0).to_u64() + a.grid_left(r)
+    let to = at_column(a.cell.text, 0, a.cell.text.len(), col)
+    a.cell.go(to, select)
+    a.touch(a.layout().card)
+}
+
+// ---------------------------------------------------------------- where things are
+
+/// How high the table is when it can choose.
+pub fn App.grid_height(a: App) -> i64 { a.places().len().to_i64() * GRID_ROW + 4 }
+
+pub fn App.grid_cell(a: App, row: u64, in_value: bool) -> Rect {
+    let g = a.seen().grid
+    let x = g.x + 36
+    let w = g.w - 36 - 34
+    let name = w * 38 / 100
+    let y = g.y + 2 + (row.to_i64() - a.grid_top.to_i64()) * GRID_ROW
+    if in_value { rect(x + name, y, w - name, GRID_ROW) } else { rect(x, y, name, GRID_ROW) }
+}
+
+pub fn App.grid_left(a: App, r: Rect) -> u64 {
+    let room = std.num.max((r.w - 20) / CELL, 1).to_u64()
+    let col = std.text.char_count(a.cell.text[..a.cell.caret])
+    if col > room { col - room } else { 0 }
+}
+
+pub fn App.grid_zone(a: App, x: i64, y: i64) -> Zone {
+    let g = a.layout().grid
+    if !g.has(x, y) { return .None }
+    let i = a.grid_top + (std.num.max(y - g.y - 2, 0) / GRID_ROW).to_u64()
+    let all = a.places()
+    if i >= all.len() || all[i].title { return .None }
+    let v = a.grid_cell(i, true)
+    if x < v.x { if x >= g.x + 36 || all[i].at == NEW { return .GridCell(i * 2) } else { return .GridCheck(i) } }
+    if x < v.x + v.w || all[i].at == NEW { .GridCell(i * 2 + 1) } else { .GridDrop(i) }
+}
+
+pub fn App.table_button(a: App) -> Rect {
+    let r = a.seen().card
+    rect(r.x + r.w - 122, r.y + 7, 54, 24)
+}
+
+/// Only while there is something to go back to.
+pub fn App.discard_button(a: App) -> Rect {
+    let r = a.table_button()
+    if a.name.is_empty() || !a.edited() { Rect {} } else { rect(r.x - 74, r.y, 68, 24) }
+}
+
+/// Where the body starts in the text, when the table shows the rest.
+pub fn App.body_from(a: App) -> u64 {
+    let text = a.sheet.text
+    if !a.grid { return 0 }
+    let line = text.find("\n") catch { std.NotFound {} => return text.len() }
+    if text[line + 1..].starts_with("\n") { return line + 2 }
+    if (try text.find_from("\n\n", line + 1)) is .Ok(gap) { gap + 2 } else { text.len() }
+}
+
+/// Makes the empty line that a body needs, and keeps the caret and the selection in the body.
+pub fn App.hold_body(mut a: App) {
+    if !a.grid { return }
+    let from = a.body_from()
+    let before = a.sheet.text[..from].clone()
+    if !before.ends_with("\n\n") {
+        let heads = parts_of(a.request_text()).0
+        a.sheet.replace("${a.first}\n${if heads.is_empty() { "" } else { "$heads\n" }}\n")
+        a.pairs_of = a.sheet.text.clone()
+        from = a.sheet.text.len()
+    }
+    if a.sheet.caret >= from && a.sheet.anchor >= from { return }
+    let (caret, anchor) = (std.num.max(a.sheet.caret, from), std.num.max(a.sheet.anchor, from))
+    a.sheet.go(anchor, false)
+    a.sheet.go(caret, true)
+}
+
+/// Shows where the trouble is.
+pub fn App.to_trouble(mut a: App, at: u64) {
+    if at == 0 { return a.focus(.Line) }
+    let line = a.sheet.text[at..a.sheet.text.find_from("\n", at) ?? a.sheet.text.len()].clone()
+    let name = line[..line.find(":") ?? line.len()].trim().clone()
+    if a.pairs.find_index({ p => p.part == HEADS && p.name == name }) is .Some(i) { a.grid_go(HEADS, i, line.contains(":")) }
+}
+
+// ---------------------------------------------------------------- tests
+
+test "rows say what the text says, and leave the rest alone" {
+    let sheet = "Accept: a,b\n# Off: 1\n# a comment of mine\n# ?page: 2 3\n\nbody\n\nmore"
+    let pairs = read_pairs("x.dev/a?q=a%20b&z&t={{t}}&c=1,2#top", sheet)
+    assert [p.name.clone() for p in pairs if p.part == QUERY] == ["q", "z", "t", "c", "page"]
+    assert pairs[0].value == "a b" && !pairs[pairs.len() - 1].on
+    let (url, back) = write_pairs(pairs, "x.dev/a?q=a%20b&z&t={{t}}&c=1,2#top", sheet)
+    assert url == "x.dev/a?q=a%20b&z&t={{t}}&c=1,2#top" && back == sheet
+    let form = "Content-Type: application/x-www-form-urlencoded\n\na=1&b=x+y"
+    assert [p.value.clone() for p in read_pairs("", form) if p.part == FORM] == ["1", "x y"]
+    assert written("a&b={{x y}}ş", true) == "a%26b%3D{{x y}}%C5%9F"
+}
+
+priv fn typing(mut a: App, text: str) { for t in text.split(" ") { a.key(if t == "TAB" { .Tab } else if t == "ENTER" { .Enter } else { .Text(t.clone()) }, Mods {}) } }
+
+test "a request is made in the table" {
+    let a = App { w: 1200, h: 760 }
+    a.show("", curlew.request.Request { method: "POST", url: "x.dev/a" })
+    a.run(.Grid)
+    a.note_tip()
+    a.focus_card()
+    typing(mut a, "p a = 2 & ENTER")
+    assert a.address() == "x.dev/a?pa=2%26" && a.cell_at == NEW && a.cell_part == QUERY
+    a.start_header()
+    typing(mut a, "A c c ENTER h t m ENTER ENTER")
+    assert a.request_text() == "Accept: text/html"
+    a.focus(.Sheet)
+    a.note_tip()
+    typing(mut a, "{ }")
+    assert a.request_text() == "Accept: text/html\n\n{}"
+    // The body's start is as far as the caret goes
+    for k in [Key.Home, Key.Back, Key.Left] { a.key(k.clone(), Mods { ctrl: k == .Home }) }
+    a.key(.Text("a"), Mods { ctrl: true })
+    assert a.request_text() == "Accept: text/html\n\n{}" && a.sheet.selected() == "{}"
+    // Off, saved, and on again
+    let all = a.places()
+    let i = all.find_index({ p => p.part == HEADS && !p.title && p.at != NEW }) ?? 0
+    a.grid_pressed(.GridCheck(i), 0, Mods {})
+    assert a.request_text() == "# Accept: text/html\n\n{}"
+    let r = curlew.request.parse(a.file_text())?
+    assert r.to_text() == a.file_text() && r.filled(curlew.request.Vars {})?.headers.is_empty()
+    a.grid_pressed(.GridCheck(i), 0, Mods {})
+    a.grid_pressed(.GridDrop(i), 0, Mods {})
+    assert a.request_text() == "\n{}" && a.part == .Grid
+    a.key(.Text("z"), Mods { ctrl: true })
+    assert a.request_text() == "Accept: text/html\n\n{}" && a.pairs.len() == 2
+    a.grid_go(HEADS, NEW, false)
+    a.pasted("A: 1\nB: 2")
+    assert a.request_text() == "Accept: text/html\nA: 1\nB: 2\n\n{}"
+    a.run(.Grid)
+    assert a.part == .Sheet
+}

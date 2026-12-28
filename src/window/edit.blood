@@ -18,6 +18,8 @@ priv const MOST_UNDO: u64 = 200
 
 pub fn Edit.of(text: str) -> Edit { Edit { text: text.clone(), caret: text.len(), anchor: text.len() } }
 
+pub fn Edit.can_undo(e: Edit) -> bool { !e.past.is_empty() }
+
 /// The selection's ends in order.
 pub fn Edit.span(e: Edit) -> (u64, u64) { (std.num.min(e.caret, e.anchor), std.num.max(e.caret, e.anchor)) }
 
@@ -100,6 +102,32 @@ pub fn Edit.redo(mut e: Edit) {
         e.anchor = p.1
     }
     e.did = .Nothing
+}
+
+priv fn swapped(text: str, old: str, line: str) -> str {
+    if text == old { "$line\n" } else if text.starts_with("$old\n") { "$line${text[old.len()..]}" } else { text.clone() }
+}
+
+priv fn shifted(at: u64, old: str, line: str) -> u64 {
+    if at >= old.len() { return at - old.len() + line.len() }
+    let to = std.num.min(at, line.len())
+    while !line.is_char_boundary(to) { to -= 1 }
+    to
+}
+
+/// Changes the first line behind the user's back: the caret stays in its place, and undo doesn't bring the old one back.
+pub fn Edit.set_first(mut e: Edit, line: str) {
+    if e.text.is_empty() {
+        let made = Edit.of("$line\n")
+        e.text = made.text.clone()
+        return e.go(made.caret, false)
+    }
+    let old = e.text[..e.text.find("\n") ?? e.text.len()].clone()
+    e.past = [(swapped(p.0, old, line), if swapped(p.0, old, line) == p.0 { p.1 } else { shifted(p.1, old, line) }) for p in e.past]
+    e.next = [(swapped(p.0, old, line), if swapped(p.0, old, line) == p.0 { p.1 } else { shifted(p.1, old, line) }) for p in e.next]
+    e.text = swapped(e.text, old, line)
+    e.caret = shifted(e.caret, old, line)
+    e.anchor = shifted(e.anchor, old, line)
 }
 
 pub fn Edit.go(mut e: Edit, to: u64, select: bool) {
@@ -277,4 +305,14 @@ test "long lines wrap and keep their number" {
     assert r[0].to == 8
     assert r[1].from == 8
     assert r[1].to == 13
+}
+
+test "a first line changed from outside keeps the caret whole" {
+    let e = Edit.of("GET a\nx")
+    e.go(5, false)
+    e.set_first("GET ş")
+    assert e.caret == "GET ş".len() && e.text == "GET ş\nx"
+    e.go(4, false)
+    e.set_first("GETş")
+    assert e.caret == 3
 }

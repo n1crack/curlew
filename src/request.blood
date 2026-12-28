@@ -30,7 +30,7 @@ pub fn upper(s: str) -> str {
 pub fn method_of(word: str) -> Option<str> {
     let up = upper(word)
     match up {
-        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" => .Some(up),
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "QUERY" | "TRACE" => .Some(up),
         _ => .None,
     }
 }
@@ -87,7 +87,8 @@ pub fn Request.to_text(r: Request) -> str {
     out
 }
 
-/// Reads what `to_text` writes. Lines that start with `#` before the body are comments.
+/// Reads what `to_text` writes. Lines that start with `#` before the body are comments;
+/// one that has a header in it is a header that is switched off, and stays.
 pub fn parse(text: str) -> Request fails { Problem } {
     let r = Request {}
     let seen = false
@@ -96,7 +97,13 @@ pub fn parse(text: str) -> Request fails { Problem } {
         let end = text.find_from("\n", at) ?? text.len()
         let line = text[at..end].trim().clone()
         at = std.num.min(end + 1, text.len())
-        if line.starts_with("#") { continue }
+        if line.starts_with("#") {
+            let off = line[1..].trim()
+            let colon = off.find(":") ?? 0
+            let name = off[..colon].trim()
+            if seen && !name.is_empty() && !name.contains(" ") { r.headers.push(("# $name", off[colon + 1..].trim().clone())) }
+            continue
+        }
         if !seen {
             if line.is_empty() { continue }
             let gap = line.find(" ") catch { _ => fail Problem { text: "The first line must be a method and an address, like: GET https://example.com" } }
@@ -130,6 +137,19 @@ pub fn Vars.set(mut v: Vars, name: str, value: str) {
 pub fn Vars.get(v: Vars, name: str) -> Option<str> {
     for p in v.items { if p.0 == name { return .Some(p.1.clone()) } }
     .None
+}
+
+/// Writes what `read` reads.
+pub fn Vars.to_text(v: Vars) -> str {
+    let out = ""
+    for p in v.items { out.push("${pair_text(p.0, p.1)}\n") }
+    out
+}
+
+/// One line of an environment file, with quotes when the value would lose something without them.
+pub fn pair_text(name: str, value: str) -> str {
+    let quoted = value != value.trim() || (value.len() > 1 && ((value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'"))))
+    if quoted { "$name = \"$value\"" } else if value.is_empty() { "$name =" } else { "$name = $value" }
 }
 
 /// Reads `NAME=value` lines; `#` starts a comment line and quotes around a value are dropped.
@@ -169,11 +189,25 @@ pub fn expand(s: str, vars: Vars) -> str fails { Problem } {
 
 pub fn Request.filled(r: Request, vars: Vars) -> Request fails { Problem } {
     let out = Request { method: r.method.clone(), url: full_url(expand(r.url, vars)?), body: expand(r.body, vars)? }
-    for h in r.headers { out.headers.push((expand(h.0, vars)?, expand(h.1, vars)?)) }
+    for h in r.headers {
+        if h.0.starts_with("#") { continue }
+        let value = expand(h.1, vars)?
+        // `Basic name:password` as it's written; base64 never has a colon
+        if std.text.eq_ignore_ascii_case(h.0, "authorization") && value.starts_with("Basic ") && value.contains(":") { value = curlew.curl.basic(value[6..].trim()) }
+        out.headers.push((expand(h.0, vars)?, value))
+    }
     out
 }
 
 // ---------------------------------------------------------------- tests
+
+test "a name and a password become base64 on their way out" {
+    let v = Vars {}
+    v.set("pw", "x")
+    let r = Request { url: "x.dev", headers: [("Authorization", "Basic ada:{{pw}}"), ("X-A", "Basic a:b")] }.filled(v)?
+    assert r.header("authorization") == Option.Some("Basic YWRhOng=")
+    assert r.header("x-a") == Option.Some("Basic a:b")
+}
 
 test "a request survives its file format" {
     let r = Request { method: "POST", url: "{{host}}/users", headers: [("Accept", "application/json")], body: "{\"a\": 1}\n\n# not a comment" }

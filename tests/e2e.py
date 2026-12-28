@@ -88,6 +88,15 @@ class Base(unittest.TestCase):
 
 
 class Commands(Base):
+    def test_collections_come_in_and_go_out(self):
+        self.run_it("import", "users/add", "curl https://x.dev/users -d a=1")
+        done = self.run_it("export", "users")
+        with open(self.home + "/c.json", "wb") as f: f.write(done.stdout)
+        self.assertEqual(json.loads(done.stdout)["item"][0]["request"]["method"], "POST")
+        self.assertIn(b"1 request in users 2", self.run_it("import", self.home + "/c.json").stderr)
+        self.assertEqual(self.run_it("show", "users 2/add").stdout, self.run_it("show", "users/add").stdout)
+        self.run_it("import", self.home + "/none.json", code=1)
+
     def test_items_become_json(self):
         got = self.echo(self.at + "/echo", "name=Ada", "age:=36", "q==a b", "X-Team:core")
         self.assertEqual((got["method"], got["path"]), ("POST", "/echo?q=a+b"))
@@ -247,6 +256,7 @@ class Window(Base):
         s = self.window()
         time.sleep(0.2)
         def used():
+            if sys.platform == "darwin": return subprocess.run(["ps", "-o", "cputime=", "-p", str(s.program.pid)], capture_output=True).stdout
             with open(f"/proc/{s.program.pid}/stat") as f: return sum(map(int, f.read().rsplit(")", 1)[1].split()[11:13]))
         before, frames = used(), s.frames
         time.sleep(1)
@@ -292,7 +302,7 @@ class Window(Base):
         s.type(f"127.0.0.1{self.at}/long\n")
         self.wait_for(lambda: b"/long" in self.run_it("history").stdout, "the request")
         s.settle()
-        x, y = 680, 160  # In the second line, which is wrapped over many rows
+        x, y = 680, 196  # In the second line, which is wrapped over many rows
         s.click(x, y + 44)
         s.click(x, y + 44)
         s.press("Ctrl", "c")
@@ -307,6 +317,64 @@ class Window(Base):
         s.press("Alt", "z")
         s.press("Home")
         self.assertIsNone(s.program.poll())
+
+    def test_window_tabs(self):
+        for name in ("a", "b"): self.run_it("import", name, f"curl http://127.0.0.1{self.at}/{name}")
+        log = lambda: self.run_it("history").stdout
+        s = self.window("a")
+        s.press("End")
+        s.type("1")
+        s.click(60, 84 + 26 + 8)  # b opens beside a
+        s.press("End")
+        s.type("2\n")
+        self.wait_for(lambda: b"/b2" in log(), "the request of the second tab")
+        s.click(330, 70)  # Back to a, as it was left
+        s.press("Enter")
+        self.wait_for(lambda: b"/a1" in log(), "the request of the first tab")
+        s.press("Alt", "u")
+        s.press("Ctrl", "Enter")
+        self.wait_for(lambda: b"/a\n" in log() or b"/a " in log(), "the request as it was saved")
+        s.press("Ctrl", "Tab")
+        s.press("Ctrl", "s")
+        self.wait_for(lambda: "/b2" in self.saved("b"), "the second tab in its file")
+        s.press("Ctrl", "k")
+        s.type("a\n")
+        s.press("Alt", "g")
+        s.press("Alt", "p")
+        s.type("q=1 2")
+        s.press("Ctrl", "s")
+        self.wait_for(lambda: "/a?q=1%202" in self.saved("a"), "what the table wrote")
+        s.press("Ctrl", "w")
+        s.press("Ctrl", "w")
+        self.assertIsNone(s.program.poll())
+        s.press("Ctrl", "w")
+        self.assertEqual(s.program.wait(5), 0)
+
+    def test_window_folders_and_exchange(self):
+        for name in ("a", "users/b"): self.run_it("import", name, f"curl http://127.0.0.1{self.at}/{name}")
+        s = self.window("a")
+        s.press("Ctrl", "Shift", "n")
+        s.type("no")
+        s.click(150, 84 + 88)  # Cancel
+        s.press("Ctrl", "Shift", "n")
+        s.type("team")
+        s.click(230, 84 + 88)  # Create
+        self.wait_for(lambda: os.path.isdir(f"{self.home}/requests/team"), "the folder")
+        # Rows: team, users, users/b, a. The last one goes to the first
+        s.point(4, 60, 84 + 3 * 26 + 8, 1)
+        s.move(64, 84 + 2 * 26 + 8)
+        s.move(64, 84 + 8)
+        s.point(5, 64, 84 + 8, 1)
+        self.wait_for(lambda: self.saved("team/a").startswith("GET "), "the request in its folder")
+        self.assertFalse(os.path.exists(f"{self.home}/requests/a.req"))
+        s.press("Ctrl", "Shift", "o")
+        s.press("Ctrl", "a")
+        s.type(f"{self.home}/out.json\n")
+        self.wait_for(lambda: os.path.exists(f"{self.home}/out.json"), "the exported file")
+        s.press("Ctrl", "o")
+        s.press("Ctrl", "a")
+        s.type(f"{self.home}/out.json\n")
+        self.wait_for(lambda: self.saved("curlew/users/b") == self.saved("users/b"), "the imported requests")
 
     def test_window_makes_an_environment_and_uses_it(self):
         s = self.window()
@@ -391,7 +459,7 @@ class Window(Base):
 
     def test_window_without_a_display(self):
         for display, words in (("", b"DISPLAY isn't set"), ("far:0", b"isn't on this machine"), ("/nowhere", b"display /nowhere")):
-            got = subprocess.run([PROGRAM, "window"], env={**os.environ, "DISPLAY": display}, capture_output=True, timeout=10)
+            got = subprocess.run([PROGRAM, "window"], env={**os.environ, "DISPLAY": display, "CURLEW_X11": "1"}, capture_output=True, timeout=10)
             self.assertEqual(got.returncode, 1)
             self.assertIn(words, got.stderr)
 

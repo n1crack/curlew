@@ -1,0 +1,344 @@
+/// Collections and environments from and for other programs, in Postman's format (v2.0 and v2.1), which most of them read.
+namespace curlew.exchange
+
+pub struct Bundle {
+    /// The collection, or the environment when there are no requests.
+    name: str = ""
+    requests: Vec<(str, curlew.request.Request)> = []
+    /// Name, value, and whether it's a secret.
+    vars: Vec<(str, str, bool)> = []
+    /// Requests, bodies and kinds of sign-in that Curlew can't keep.
+    lost: Vec<str> = []
+}
+
+// ---------------------------------------------------------------- reading
+
+priv fn at(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> from { c } {
+    let v = c.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match v {
+        .Some(one) => if (try one.kind()) is .Ok(k) && k is .Null { .None } else { .Some(one) },
+        .None => .None,
+    }
+}
+
+/// A string as it is, a number or a word as it's written, and nothing for anything else.
+priv fn plain(c: std.json.Cursor) -> str {
+    if (try c.as_str()) is .Ok(s) { return s.clone() }
+    match c.kind() catch { std.json.Bad { .. } => return "" } {
+        .Number | .Bool => std.text.from_utf8_lossy(c.raw() catch { std.json.Bad { .. } => return "" }),
+        _ => "",
+    }
+}
+
+priv fn word(c: std.json.Cursor, key: str) -> str { if at(c, key) is .Some(v) { plain(v) } else { "" } }
+
+/// A list of pairs that are switched on. The word for off is `disabled` in a collection.
+priv fn pairs(c: std.json.Cursor, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(list) = at(c, key) else { return out }
+    while true {
+        let one = list.next_elem() catch { std.json.Bad { .. } => { break } }
+        let .Some(p) = one else { break }
+        if word(p, "disabled") != "true" && !word(p, "key").trim().is_empty() { out.push((word(p, "key").trim().clone(), word(p, "value"))) }
+    }
+    out
+}
+
+/// The pairs that are there but aren't sent.
+priv fn switched_off(c: std.json.Cursor, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(list) = at(c, key) else { return out }
+    while true {
+        let one = list.next_elem() catch { std.json.Bad { .. } => { break } }
+        let .Some(p) = one else { break }
+        let name = one_line(word(p, "key"))
+        if word(p, "disabled") == "true" && !name.is_empty() && !name.contains(" ") && !name.contains(":") { out.push((name, one_line(word(p, "value")))) }
+    }
+    out
+}
+
+priv fn one_line(s: str) -> str { s.replace("\r", "").replace("\n", " ").trim().clone() }
+
+/// One part of a name in the store.
+fn part(raw: str) -> str {
+    let line = std.bytes.of_str(one_line(raw))
+    let out = std.bytes.Bytes.with_capacity(line.len())
+    for c in line { out.push_byte(if c < 32 || c == '/' || c == '\\' || c == ':' { '-' } else { c }) }
+    let s = (out.to_str() ?? "").trim().clone()
+    while s.starts_with(".") { s = s[1..].trim().clone() }
+    if s.len() > 60 {
+        let end: u64 = 60
+        while !s.is_char_boundary(end) { end -= 1 }
+        s = s[..end].trim().clone()
+    }
+    if s.is_empty() { "untitled" } else { s }
+}
+
+/// `want`, or the first of `want 2`, `want 3`... that isn't taken.
+pub fn free_name(want: str, taken: Vec<str>) -> str {
+    let n: u64 = 2
+    let name = want.clone()
+    while taken.find_index({ t => std.text.eq_ignore_ascii_case(t, name) }).is_some() {
+        name = "$want $n"
+        n += 1
+    }
+    name
+}
+
+priv fn setting(auth: std.json.Cursor, kind: str, all: Vec<(str, str)>, key: str) -> str {
+    for p in all { if p.0 == key { return p.1.clone() } }
+    if at(auth, kind) is .Some(o) { word(o, key) } else { "" }
+}
+
+/// How requests sign in: a header, or a parameter whose name starts with `?`. `None` leaves it to the folder above.
+priv fn auth_of(c: std.json.Cursor, mut lost: Vec<str>) -> Option<(str, str)> {
+    let .Some(auth) = at(c, "auth") else { return .None }
+    let kind = word(auth, "type")
+    // v2.1 has a list of pairs here, v2.0 an object
+    let all = pairs(auth, kind)
+    .Some(match kind {
+        "" | "noauth" => ("", ""),
+        "bearer" => ("Authorization", "Bearer ${setting(auth, kind, all, "token")}"),
+        "basic" => ("Authorization", "Basic ${setting(auth, kind, all, "username")}:${setting(auth, kind, all, "password")}"),
+        "apikey" => (if setting(auth, kind, all, "in") == "query" { "?${setting(auth, kind, all, "key")}" } else { setting(auth, kind, all, "key") }, setting(auth, kind, all, "value")),
+        _ => {
+            lost.push("$kind sign-in")
+            ("", "")
+        }
+    })
+}
+
+priv fn body_of(c: std.json.Cursor, mut r: curlew.request.Request, mut lost: Vec<str>) {
+    let .Some(b) = at(c, "body") else { return }
+    match word(b, "mode") {
+        "raw" => {
+            r.body = word(b, "raw").replace("\r\n", "\n")
+            let kind = if at(b, "options") is .Some(o) { if at(o, "raw") is .Some(raw) { word(raw, "language") } else { "" } } else { "" }
+            let mime = match kind { "json" => "application/json", "xml" => "application/xml", "html" => "text/html", _ => "" }
+            if !mime.is_empty() && !r.body.trim().is_empty() { r.default_header("Content-Type", mime) }
+        }
+        "urlencoded" => {
+            let all: Vec<str> = []
+            for p in pairs(b, "urlencoded") { all.push("${encoded(p.0)}=${encoded(p.1)}") }
+            r.body = std.text.join(all, "&")
+            r.default_header("Content-Type", "application/x-www-form-urlencoded")
+        }
+        "graphql" => if at(b, "graphql") is .Some(g) {
+            let vars = word(g, "variables").trim().clone()
+            r.body = "{\"query\": ${std.json.encode(word(g, "query"))}, \"variables\": ${if vars.is_empty() { "{}" } else { vars }}}"
+            r.default_header("Content-Type", "application/json")
+        },
+        "" => {}
+        other => lost.push("$other body of ${r.url}"),
+    }
+}
+
+/// Percent-encoded, but `{{variables}}` stay.
+priv fn encoded(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let open = s.find_from("{{", i) ?? s.len()
+        std.url.encode_component(mut out, s[i..open])
+        if open == s.len() { break }
+        let close = if (try s.find_from("}}", open)) is .Ok(to) { to + 2 } else { s.len() }
+        out.push(s[open..close])
+        i = close
+    }
+    out
+}
+
+priv fn request_from(c: std.json.Cursor, above: (str, str), mut lost: Vec<str>) -> Option<curlew.request.Request> {
+    // A request can be just an address
+    if (try c.as_str()) is .Ok(url) { return .Some(curlew.request.Request { url: one_line(url) }) }
+    let method = if word(c, "method").is_empty() { "GET" } else { word(c, "method") }
+    let .Some(address) = at(c, "url") else { return .None }
+    let url = one_line(if (try address.as_str()) is .Ok(s) { s.clone() } else { word(address, "raw") })
+    if url.is_empty() { return .None }
+    let .Some(method) = curlew.request.method_of(method) else {
+        lost.push("$method $url")
+        return .None
+    }
+    // `/users/:id` becomes its value, or a variable
+    for p in pairs(address, "variable") {
+        for end in ["/", "?", ""] {
+            let from = "/:${p.0}$end"
+            let to = "/${if p.1.is_empty() { "{{${p.0}}}" } else { p.1 }}$end"
+            if end.is_empty() { if url.ends_with(from) { url = "${url[..url.len() - from.len()]}$to" } } else { url = url.replace(from, to) }
+        }
+    }
+    let r = curlew.request.Request { method, url }
+    for h in switched_off(c, "header") { r.headers.push(("# ${h.0}", h.1.clone())) }
+    for q in switched_off(address, "query") { r.headers.push(("# ?${encoded(q.0)}", q.1.clone())) }
+    for h in pairs(c, "header") { if !h.0.starts_with("#") && !h.0.contains(":") { r.headers.push((one_line(h.0), one_line(h.1))) } }
+    let (name, value) = auth_of(c, mut lost) ?? above
+    if name.starts_with("?") { r.add_query("${encoded(name[1..])}=${encoded(value)}") } else if !name.is_empty() { r.default_header(one_line(name), one_line(value)) }
+    body_of(c, mut r, mut lost)
+    .Some(r)
+}
+
+priv fn items_from(c: std.json.Cursor, prefix: str, depth: u64, above: (str, str), mut b: Bundle) {
+    let .Some(list) = at(c, "item") else { return }
+    let taken: Vec<str> = []
+    while true {
+        let one = list.next_elem() catch { std.json.Bad { .. } => return }
+        let .Some(it) = one else { return }
+        let name = free_name(part(word(it, "name")), taken)
+        if at(it, "item").is_some() {
+            taken.push(name.clone())
+            // The store looks eight folders deep; what is below that goes into the last one
+                        let lost: Vec<str> = []
+            let auth = auth_of(it, mut lost) ?? above
+            b.lost.append_move(lost)
+            items_from(it, if depth < 6 { "$prefix$name/" } else { prefix }, depth + 1, auth, mut b)
+        } else if at(it, "request") is .Some(q) {
+            let lost: Vec<str> = []
+            if request_from(q, above, mut lost) is .Some(r) {
+                taken.push(name.clone())
+                let full = free_name("$prefix$name", [p.0.clone() for p in b.requests])
+                b.requests.push((full, r))
+            }
+            b.lost.append_move(lost)
+        }
+    }
+}
+
+/// Reads a Postman collection or environment.
+pub fn read(text: str) -> Bundle fails { curlew.request.Problem } {
+    let clean = if text.starts_with("\u{feff}") { text[3..].clone() } else { text.clone() }
+    let _ = std.json.Doc.parse(clean) catch { std.json.Bad { .. } => fail curlew.request.problem("This isn't a Postman collection or environment: it isn't valid JSON") }
+    let bytes = std.bytes.of_str(clean)
+    let whole = std.json.Cursor.new(bytes)
+    let c = if at(whole, "collection") is .Some(inner) { inner } else { whole }
+    let b = Bundle {}
+    if at(c, "item").is_some() {
+        b.name = part(if at(c, "info") is .Some(info) { word(info, "name") } else { "" })
+        let lost: Vec<str> = []
+        let auth = auth_of(c, mut lost) ?? ("", "")
+        b.lost.append_move(lost)
+        items_from(c, "", 0, auth, mut b)
+        for p in pairs(c, "variable") { b.vars.push((p.0.clone(), one_line(p.1), false)) }
+        return b
+    }
+    let .Some(list) = at(c, "values") else { fail curlew.request.problem("This isn't a Postman collection or environment. In Postman, export it as Collection v2.1") }
+    b.name = part(word(c, "name"))
+    while true {
+        let one = list.next_elem() catch { std.json.Bad { .. } => { break } }
+        let .Some(v) = one else { break }
+        if word(v, "enabled") != "false" && !word(v, "key").trim().is_empty() { b.vars.push((word(v, "key").trim().clone(), one_line(word(v, "value")), word(v, "type") == "secret")) }
+    }
+    b
+}
+
+priv fn count(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
+
+/// Puts a file's requests and variables in the store, next to what is there. Says what it did.
+pub fn bring(s: curlew.store.Store, text: str) -> str needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let b = read(text)?
+    let did: Vec<str> = []
+    if !b.requests.is_empty() {
+        let folder = free_name(b.name, s.folders())
+        for r in b.requests { s.save("$folder/${r.0}", r.1)? }
+        did.push("${count(b.requests.len(), "request")} in $folder")
+    }
+    if !b.vars.is_empty() {
+        let env = free_name(b.name, s.envs())
+        let open = curlew.request.Vars {}
+        let hidden = curlew.request.Vars {}
+        for v in b.vars { if v.2 { hidden.set(v.0, v.1) } else { open.set(v.0, v.1) } }
+        s.save_vars(env, open.to_text(), hidden.to_text())?
+        did.push("${count(b.vars.len(), "variable")} in the environment $env")
+    }
+    if did.is_empty() { fail curlew.request.problem("There is nothing in this file that Curlew can use") }
+    "Imported ${std.text.join(did, " and ")}${if b.lost.is_empty() { "" } else { ". Left out: ${std.text.join(b.lost, ", ")}" }}"
+}
+
+// ---------------------------------------------------------------- writing
+
+priv fn items_text(all: Vec<(str, curlew.request.Request)>, prefix: str) -> str {
+    let out: Vec<str> = []
+    let folder = ""
+    for one in all {
+        if !one.0.starts_with(prefix) { continue }
+        let rest = one.0[prefix.len()..].clone()
+        if (try rest.find("/")) is .Ok(slash) {
+            // Names are sorted, so a folder's requests are together
+            if folder == rest[..slash + 1] { continue }
+            folder = rest[..slash + 1].clone()
+            out.push("{\"name\": ${std.json.encode(rest[..slash].clone())}, \"item\": [${items_text(all, "$prefix$folder")}]}")
+            continue
+        }
+        let r = one.1
+        let heads: Vec<str> = []
+        let auth = ""
+        for h in r.headers {
+            let colon = h.1.find(":") ?? 0
+            if h.0.starts_with("# ") {
+                if !h.0.starts_with("# ?") && !h.0.starts_with("# &") { heads.push("{\"key\": ${std.json.encode(h.0[2..].clone())}, \"value\": ${std.json.encode(h.1)}, \"disabled\": true}") }
+                continue
+            }
+            if curlew.request.lower(h.0) == "authorization" && h.1.starts_with("Basic ") && colon > 6 {
+                // Written as `name:password` here; Postman wants to encode it itself
+                auth = ", \"auth\": {\"type\": \"basic\", \"basic\": [{\"key\": \"username\", \"value\": ${std.json.encode(h.1[6..colon].clone())}, \"type\": \"string\"}, {\"key\": \"password\", \"value\": ${std.json.encode(h.1[colon + 1..].clone())}, \"type\": \"string\"}]}"
+            } else { heads.push("{\"key\": ${std.json.encode(h.0)}, \"value\": ${std.json.encode(h.1)}}") }
+        }
+        let json = if curlew.request.looks_like_json(r.body) { ", \"options\": {\"raw\": {\"language\": \"json\"}}" } else { "" }
+        let body = if r.body.is_empty() { "" } else { ", \"body\": {\"mode\": \"raw\", \"raw\": ${std.json.encode(r.body)}$json}" }
+        out.push("{\"name\": ${std.json.encode(rest)}, \"request\": {\"method\": ${std.json.encode(r.method)}, \"header\": [${std.text.join(heads, ", ")}], \"url\": ${std.json.encode(r.url)}$body$auth}}")
+    }
+    std.text.join(out, ", ")
+}
+
+/// The requests of a folder, or all of them, as a Postman collection. Variables stay `{{names}}`; their values aren't in it.
+pub fn write(s: curlew.store.Store, folder: str, title: str) -> str needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let prefix = if folder.is_empty() { "" } else { "$folder/" }
+    let all: Vec<(str, curlew.request.Request)> = []
+    for n in s.names() { if n.starts_with(prefix) { all.push((n.clone(), s.load(n)?)) } }
+    if all.is_empty() { fail curlew.request.problem(if folder.is_empty() { "Nothing is saved yet" } else { "There are no requests in \"$folder\"" }) }
+    let text = "{\"info\": {\"name\": ${std.json.encode(title)}, \"schema\": \"https://schema.getpostman.com/json/collection/v2.1.0/collection.json\"}, \"item\": [${items_text(all, prefix)}]}"
+    let nice = std.bytes.Bytes.new()
+    std.json.format_pretty_into(std.bytes.of_str(text), std.json.PrettyOptions {}, mut nice) catch { std.json.Bad { .. } => return text }
+    "${nice.to_str() ?? text}\n"
+}
+
+test "a Postman collection comes in with its folders, sign-in and bodies" {
+    let text = """
+        {"info": {"name": "My: shop"}, "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}"}]},
+         "variable": [{"key": "host", "value": "https://x.dev"}],
+         "item": [
+          {"name": "Orders", "item": [
+            {"name": "one/get", "request": {"method": "GET", "header": [{"key": "A", "value": "1"}, {"key": "B", "value": "2", "disabled": true}], "url": {"raw": "{{host}}/o/:id?x=1", "variable": [{"key": "id", "value": ""}]}}},
+            {"name": "add", "request": {"method": "POST", "auth": {"type": "noauth"}, "url": "{{host}}/o", "body": {"mode": "raw", "raw": "{\\"a\\": 1}", "options": {"raw": {"language": "json"}}}}},
+            {"name": "add", "request": {"method": "POST", "auth": {"type": "basic", "basic": {"username": "u", "password": "p"}}, "url": "{{host}}/f", "body": {"mode": "urlencoded", "urlencoded": [{"key": "a b", "value": "{{v}}&"}]}}}
+          ]},
+          {"name": "file", "request": {"method": "POST", "url": "{{host}}/up", "body": {"mode": "formdata", "formdata": []}}},
+          {"name": "odd", "request": {"method": "PURGE", "url": "{{host}}"}}
+        ]}
+        """
+    let b = read(text)?
+    assert b.name == "My- shop" && b.requests.len() == 4 && b.lost.len() == 2
+    assert b.requests[0].0 == "Orders/one-get"
+    assert b.requests[0].1.to_text() == "GET {{host}}/o/{{id}}?x=1\n# B: 2\nA: 1\nAuthorization: Bearer {{token}}\n"
+    assert b.requests[1].1.to_text() == "POST {{host}}/o\nContent-Type: application/json\n\n{\"a\": 1}\n"
+    assert b.requests[2].0 == "Orders/add 2" && b.requests[2].1.body == "a%20b={{v}}%26"
+    assert b.requests[2].1.header("authorization") == Option.Some("Basic u:p")
+    assert b.vars.len() == 1
+    assert (try read("{\"a\": 1}")).is_err() && (try read("hello")).is_err() && (try read("[]")).is_err()
+}
+
+test "what goes out comes back the same, beside what was there" {
+    provide { std.sys.MemFs } {
+        let s = curlew.store.Store { root: "/p", state: "/s" }
+        s.save("users/admin/add", curlew.request.Request { method: "POST", url: "{{host}}/u", headers: [("Authorization", "Basic a:b:c"), ("X", "\"1\"")], body: "{\"n\": \"ş\"}" })?
+        s.save("users/list", curlew.request.Request { url: "{{host}}/u" })?
+        s.save("ping", curlew.request.Request { url: ":80" })?
+        let text = write(s, "users", "users")?
+        assert bring(s, text)? == "Imported 2 requests in users 2"
+        assert s.load("users 2/list")?.to_text() == s.load("users/list")?.to_text()
+        let r = s.load("users 2/admin/add")?
+        assert r.body == "{\"n\": \"ş\"}" && r.header("authorization") == Option.Some("Basic a:b:c") && r.header("x") == Option.Some("\"1\"")
+        assert (try write(s, "none", "none")).is_err()
+        assert bring(s, "{\"name\": \"live\", \"values\": [{\"key\": \"a\", \"value\": \"1\", \"enabled\": true}, {\"key\": \"k\", \"value\": \"s\", \"type\": \"secret\"}]}")? == "Imported 2 variables in the environment live"
+        assert s.env_text("live")? == "a = 1\n" && s.env_text("live.secret")? == "k = s\n"
+    }
+}

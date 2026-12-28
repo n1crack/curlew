@@ -61,6 +61,13 @@ priv fn history(s: curlew.store.Store) -> str needs { std.sys.Fs } {
 
 priv fn import(s: curlew.store.Store, l: curlew.cli.Line) needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
     let name = name_of(l)?
+    if l.words.len() == 2 {
+        let text = std.sys.Fs.read_text(name) catch {
+            std.sys.IoError { path, kind } => fail curlew.request.problem("$path: ${kind.message()}"),
+            std.Malformed { .. } => fail curlew.request.problem("$name isn't a text file"),
+        }
+        return std.sys.Stdio.eprintln(curlew.exchange.bring(s, text)?)
+    }
     if l.words.len() != 3 { fail curlew.request.problem("Put the whole cURL command in quotes: curlew import NAME 'curl ...'") }
     s.save(name, curlew.curl.read(l.words[2])?)?
     std.sys.Stdio.eprintln("Saved $name")
@@ -116,6 +123,10 @@ fn act(l: curlew.cli.Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, s
         "history" => std.sys.Stdio.write_out(history(s))?,
         "show" => std.sys.Stdio.write_out(s.load(name_of(l)?)?.to_text())?,
         "import" => import(s, l)?,
+        "export" => {
+            let folder = if l.words.len() > 1 { l.words[1].clone() } else { "" }
+            std.sys.Stdio.write_out(curlew.exchange.write(s, folder, if folder.is_empty() { "Curlew" } else { folder })?)?
+        }
         "mcp" => {
             let vars = vars_of(s, l)?
             curlew.mcp.serve(curlew.mcp.Setup { store: move s, vars: move vars, options: options_of(l), write: l.write })?
@@ -131,7 +142,11 @@ fn act(l: curlew.cli.Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, s
 }
 
 /// The window needs a display and tasks, which no other command does.
-fn start(l: curlew.cli.Line) -> u8 needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, curlew.window.Inotify } fails { curlew.request.Problem, std.sys.IoError } {
+fn start(l: curlew.cli.Line) -> u8 needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, curlew.window.Inotify, curlew.window.Mac } fails { curlew.request.Problem, std.sys.IoError } {
+    if l.words.is_empty() && curlew.window.from_finder() {
+        curlew.window.open(curlew.store.open(), "", "", options_of(l))?
+        return 0
+    }
     if l.help || l.version || l.words.is_empty() || l.words[0] != "window" { return act(l)? }
     curlew.window.open(curlew.store.open(), l.env, if l.words.len() > 1 { l.words[1].clone() } else { "" }, options_of(l))?
     0
@@ -142,6 +157,7 @@ pub fn main() -> u8 {
         std.sys.Host,
         std.os.Libc,
         curlew.window.Inotify,
+        curlew.window.Mac,
         std.tasks.PoolTasks,
         http.DnsLookup,
         http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 262_144 }),

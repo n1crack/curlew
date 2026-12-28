@@ -35,6 +35,8 @@ priv fn method(name: str) -> http.Method {
         "PATCH" => .Patch,
         "DELETE" => .Delete,
         "OPTIONS" => .Options,
+        "QUERY" => .Query,
+        "TRACE" => .Trace,
         _ => .Get,
     }
 }

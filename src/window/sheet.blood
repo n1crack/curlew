@@ -17,6 +17,73 @@ pub fn sheet_of(r: curlew.request.Request) -> str {
     joined(heads, r.body)
 }
 
+/// Method and address from the first line of a request; nothing while it's half typed.
+pub fn first_of(line: str) -> Option<(str, str)> {
+    let l = line.trim()
+    let gap = l.find(" ") ?? l.len()
+    let .Some(word) = curlew.request.method_of(l[..gap]) else { return .None }
+    .Some((word, l[gap..].trim().replace(" ", "%20")))
+}
+
+/// The first thing that would keep a request from working: where it is in the text, and what it is.
+/// `known` are the names that have a value.
+pub fn trouble_in(text: str, known: Vec<str>, env: str) -> Option<(u64, str)> {
+    let end = text.find("\n") ?? text.len()
+    let .Some(first) = first_of(text[..end]) else { return .Some((0, "The first line is a method and an address")) }
+    let at = std.num.min(end + 1, text.len())
+    let rest = text[at..].clone()
+    let (heads, body) = parts_of(rest)
+    for line in heads.lines() {
+        let l = line.trim()
+        if !l.is_empty() && !l.starts_with("#") {
+            let colon = l.find(":") catch { std.NotFound {} => return .Some((at, "A header is Name: value")) }
+            let name = l[..colon].trim()
+            if name.is_empty() || name.contains(" ") { return .Some((at, "A header's name is one word")) }
+            if l[colon + 1..].trim().is_empty() { return .Some((at, "$name has no value")) }
+        }
+        at += line.len() + 1
+    }
+    if !body.trim().is_empty() && body.len() <= 262_144 && type_name(heads, body) == "JSON" {
+        // A variable stands for a value of the same length
+        let plain = [b for b in std.bytes.of_str(body)]
+        for v in vars_in(body) { for i in v.0..v.1 { plain[i] = '1' } }
+        let _ = std.json.Doc.parse(std.text.from_utf8_lossy(plain)) catch {
+            std.json.Bad { at: spot, expected, .. } => return .Some((text.len() - body.len() + std.num.min(spot, std.text.trim_end(body).len() - 1), "Not valid JSON. Expected $expected"))
+        }
+    }
+    if first.1.is_empty() && !rest.trim().is_empty() { return .Some((0, "The address is missing")) }
+    for v in vars_in(text) {
+        // What is switched off needs no value
+        if v.0 < text.len() - body.len() && text[(text[..v.0].rfind("\n") ?? 0)..].trim().starts_with("#") { continue }
+        let name = text[v.0 + 2..v.1 - 2].trim().clone()
+        if known.find_index({ k => k == name }).is_none() { return .Some((v.0, if env.is_empty() { "$name needs an environment" } else { "$name has no value in $env" })) }
+    }
+    .None
+}
+
+/// Where each `{{name}}` starts and ends.
+pub fn vars_in(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while (try text.find_from("{{", at)) is .Ok(from) {
+        let to = text.find_from("}}", from) catch { std.NotFound {} => { break } }
+        at = to + 2
+        // Braces of JSON can touch too
+        if !text[from..to].contains("\"") && !text[from..to].contains("\n") { out.push((from, at)) } else { at = from + 2 }
+    }
+    out
+}
+
+/// What the body is, from its header or, without one, from its look.
+pub fn type_name(heads: str, body: str) -> str {
+    for line in heads.lines() {
+        let l = curlew.request.lower(line)
+        if !l.starts_with("content-type:") { continue }
+        return if l.contains("json") { "JSON" } else if l.contains("form-urlencoded") { "Form" } else if l.contains("xml") { "XML" } else if l.contains("text/") { "Text" } else { "Other" }
+    }
+    if curlew.request.looks_like_json(body) { "JSON" } else { "Type" }
+}
+
 /// The request from the line and the sheet, read exactly as a saved file is.
 pub fn request_of(method: str, address: str, sheet: str) -> curlew.request.Request fails { curlew.request.Problem } {
     let (_, body) = parts_of(sheet)
@@ -48,7 +115,7 @@ pub fn place(item: curlew.items.Item, address: str, sheet: str) -> (str, str) fa
     }
 }
 
-priv fn is_form(heads: str) -> bool {
+pub fn is_form(heads: str) -> bool {
     for line in heads.lines() {
         let l = curlew.request.lower(line)
         if l.starts_with("content-type:") && l.contains("form-urlencoded") { return true }
@@ -56,7 +123,7 @@ priv fn is_form(heads: str) -> bool {
     false
 }
 
-priv fn with_header(heads: str, name: str, value: str, replace: bool) -> str {
+pub fn with_header(heads: str, name: str, value: str, replace: bool) -> str {
     let lines: Vec<str> = []
     let found = false
     for line in heads.lines() {
@@ -120,6 +187,26 @@ test "items land where they belong" {
     let (url, _) = place(curlew.items.read("q==a b")?, "x.dev/s?p=1", "")?
     assert url == "x.dev/s?p=1&q=a+b"
     assert placed("b=2 3", "Content-Type: application/x-www-form-urlencoded\n\na=1")?.ends_with("a=1&b=2+3")
+}
+
+test "what is wrong is found, and where" {
+    let known: Vec<str> = ["n"]
+    assert trouble_in("GET x.dev/{{n}}\nA: 1\n\n{\"a\": {{n}}, \"b\": \"{{n}}\"}", known, "dev").is_none()
+    assert trouble_in("GET ", known, "").is_none()
+    assert trouble_in("hello", known, "") is .Some((0, _))
+    assert trouble_in("GET x\nA: 1\nAccept", known, "") is .Some((11, _))
+    assert trouble_in("GET x\nAccept:\n\nhi", known, "") is .Some((6, _))
+    let .Some(bad) = trouble_in("POST x\n\n{\"a\": }", known, "") else { assert false; return }
+    assert bad.0 == 14
+    assert trouble_in("POST x\n\n{\"a\": 1", known, "").is_some()
+    let .Some(bad) = trouble_in("GET x/{{m}}", known, "dev") else { assert false; return }
+    assert bad.0 == 6 && bad.1 == "m has no value in dev"
+}
+
+test "a first line is read as it is typed" {
+    assert first_of("post x.dev/a b") == Option.Some(("POST", "x.dev/a%20b"))
+    assert first_of("GET") == Option.Some(("GET", ""))
+    assert first_of("POS x.dev").is_none()
 }
 
 test "a body that isn't an object is left alone" {

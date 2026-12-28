@@ -1,0 +1,509 @@
+/// The panel where environments and their variables are set. It writes `env/NAME.env` and `env/NAME.secret.env`
+/// after every change and leaves comments and the lines it doesn't touch as they are.
+namespace curlew.window
+
+pub struct Var { name: str, value: str, secret: bool }
+
+pub struct Panel {
+    /// The environment on show; the panel is closed while this is empty.
+    name: str = ""
+    plain: str = ""
+    hidden: str = ""
+    rows: Vec<Var> = []
+    /// The cell that is edited. The row after the last one is for a new variable.
+    at: u64 = 0
+    in_value: bool = false
+    edit: Edit = Edit {}
+    top: u64 = 0
+    /// The files don't have this text yet.
+    unsaved: bool = false
+    /// The last one that was removed, to bring it back.
+    gone: Vec<Var> = []
+}
+
+priv const ROW_H: i64 = 32
+priv const TITLE_H: i64 = 46
+
+// ---------------------------------------------------------------- the files' text
+
+priv fn name_of(line: str) -> str {
+    let l = line.trim()
+    if l.starts_with("#") { return "" }
+    let eq = l.find("=") catch { std.NotFound {} => return "" }
+    l[..eq].trim().clone()
+}
+
+priv fn read_rows(text: str, secret: bool) -> Vec<Var> {
+    let v = curlew.request.Vars {}
+    v.read(text)
+    [Var { name: p.0.clone(), value: p.1.clone(), secret } for p in v.items]
+}
+
+/// Takes a variable's lines out.
+priv fn without(text: str, name: str) -> str {
+    let kept = [line.clone() for line in text.lines() if name_of(line) != name]
+    if kept.is_empty() { "" } else { "${std.text.join(kept, "\n")}\n" }
+}
+
+/// Writes a variable where `old` was, or at the end.
+priv fn with(text: str, old: str, v: Var) -> str {
+    let line = curlew.request.pair_text(v.name, v.value)
+    let out: Vec<str> = []
+    let done = false
+    for l in text.lines() {
+        if name_of(l) != old { out.push(l.clone()) } else if !done {
+            out.push(line.clone())
+            done = true
+        }
+    }
+    if !done { out.push(line) }
+    "${std.text.join(out, "\n")}\n"
+}
+
+// ---------------------------------------------------------------- what it does
+
+pub fn App.vars_open(a: App) -> bool { !a.vars.name.is_empty() }
+
+/// Opens the panel with the text of an environment's two files.
+pub fn App.open_env(mut a: App, name: str, plain: str, hidden: str) {
+    a.no_hints()
+    a.peek = .None
+    a.list = .None
+    a.vars = Panel { name: name.clone(), plain: plain.clone(), hidden: hidden.clone(), rows: read_rows(plain, false) }
+    a.vars.rows.append_move(read_rows(hidden, true))
+    if a.wanted.is_empty() { a.cell(0, !a.vars.rows.is_empty()) } else {
+        let want = std.mem.take(mut a.wanted)
+        // A secret one wins over one with the same name
+        let i = a.vars.rows.find_index({ v => v.name == want && v.secret }) ?? a.vars.rows.find_index({ v => v.name == want }) ?? a.vars.rows.len()
+        if i == a.vars.rows.len() { a.add(Var { name: want, value: "", secret: false }) }
+        a.cell(i, true)
+    }
+}
+
+/// Opens the panel on the environment in use, at `name` if it's given.
+pub fn App.edit_env(mut a: App, name: str) {
+    a.wanted = name.clone()
+    if a.env.is_empty() && !a.envs.is_empty() && name.is_empty() { return a.effects.push(.OpenEnv(a.envs[0].clone())) }
+    a.make_env(if !a.env.is_empty() { a.env.clone() } else if !a.envs.is_empty() { a.envs[0].clone() } else { "dev" })
+}
+
+/// Chooses an environment and opens it; a new one gets its file at once.
+pub fn App.make_env(mut a: App, name: str) {
+    a.env = name.clone()
+    if a.envs.find_index({ e => e == name }).is_none() { a.effects.push(.SaveEnv { name: name.clone(), plain: "", hidden: "" }) } else { a.effects.push(.Values) }
+    a.effects.push(.OpenEnv(name.clone()))
+    a.touch_all()
+}
+
+priv fn App.add(mut a: App, move v: Var) {
+    if v.secret { a.vars.hidden = with(a.vars.hidden, v.name, v) } else { a.vars.plain = with(a.vars.plain, v.name, v) }
+    a.vars.unsaved = true
+    a.vars.rows.push(move v)
+}
+
+priv fn App.write_vars(mut a: App) {
+    a.vars.unsaved = false
+    a.effects.push(.SaveEnv { name: a.vars.name.clone(), plain: a.vars.plain.clone(), hidden: a.vars.hidden.clone() })
+}
+
+/// Goes to a cell, with its text selected.
+priv fn App.cell(mut a: App, at: u64, in_value: bool) {
+    let last = a.vars.rows.len()
+    a.vars.at = std.num.min(at, last)
+    a.vars.in_value = in_value && a.vars.at < last
+    a.vars.edit = Edit.of(if a.vars.at == last { "" } else if a.vars.in_value { a.vars.rows[a.vars.at].value } else { a.vars.rows[a.vars.at].name })
+    a.vars.edit.all()
+    let room = a.vars_room()
+    if a.vars.at < a.vars.top { a.vars.top = a.vars.at }
+    if a.vars.at >= a.vars.top + room { a.vars.top = a.vars.at + 1 - room }
+    a.touch_all()
+}
+
+/// Takes over what was typed in the cell. False when it can't be used.
+priv fn App.commit(mut a: App) -> bool {
+    let at = a.vars.at
+    let text = a.vars.edit.text.trim().clone()
+    let fresh = at == a.vars.rows.len()
+    if fresh && text.is_empty() { return true }
+    if a.vars.in_value {
+        let v = Var { name: a.vars.rows[at].name.clone(), value: text.clone(), secret: a.vars.rows[at].secret }
+        if v.value != a.vars.rows[at].value && a.vars.edit.text != a.vars.rows[at].value {
+            if v.secret { a.vars.hidden = with(a.vars.hidden, v.name, v) } else { a.vars.plain = with(a.vars.plain, v.name, v) }
+            a.vars.rows[at] = move v
+            a.vars.unsaved = true
+        }
+    } else if fresh || text != a.vars.rows[at].name {
+        if text.is_empty() || text.starts_with("#") || !is_name(text) {
+            a.say(if text.is_empty() { "A variable needs a name" } else { "A name can't have spaces or signs like : = / in it" })
+            return false
+        }
+        if a.vars.rows.find_index({ v => v.name == text }).is_some() {
+            a.say("$text is already here")
+            return false
+        }
+        if fresh { a.add(Var { name: text, value: "", secret: false }) } else {
+            let old = a.vars.rows[at].name.clone()
+            let v = Var { name: text, value: a.vars.rows[at].value.clone(), secret: a.vars.rows[at].secret }
+            if v.secret { a.vars.hidden = with(a.vars.hidden, old, v) } else { a.vars.plain = with(a.vars.plain, old, v) }
+            a.vars.rows[at] = move v
+            a.vars.unsaved = true
+        }
+    }
+    if a.vars.unsaved { a.write_vars() }
+    true
+}
+
+/// Saves and closes. What can't be used as a name is dropped.
+pub fn App.close_env(mut a: App) {
+    if !a.vars_open() { return }
+    let _ = a.commit()
+    a.vars = Panel {}
+    a.touch_all()
+}
+
+/// Moves a variable to the other file.
+priv fn App.turn(mut a: App, i: u64) {
+    if !a.commit() || i >= a.vars.rows.len() { return }
+    let v = Var { name: a.vars.rows[i].name.clone(), value: a.vars.rows[i].value.clone(), secret: !a.vars.rows[i].secret }
+    // The same name can be in both files; the one that moves takes that place
+    if a.vars.rows.find_index({ o => o.name == v.name && o.secret == v.secret }) is .Some(other) { a.vars.rows[other].value = v.value.clone() }
+    if v.secret {
+        a.vars.hidden = with(a.vars.hidden, v.name, v)
+        a.vars.plain = without(a.vars.plain, v.name)
+    } else {
+        a.vars.plain = with(a.vars.plain, v.name, v)
+        a.vars.hidden = without(a.vars.hidden, v.name)
+    }
+    a.vars.rows[i] = move v
+    a.write_vars()
+    a.cell(i, true)
+}
+
+priv fn App.drop_var(mut a: App, i: u64) {
+    if i >= a.vars.rows.len() { return }
+    if i != a.vars.at { let _ = a.commit() }
+    let v = a.vars.rows.remove(i) catch { std.NotFound { .. } => return }
+    if v.secret { a.vars.hidden = without(a.vars.hidden, v.name) } else { a.vars.plain = without(a.vars.plain, v.name) }
+    a.write_vars()
+    a.say("Removed ${v.name}. ${key_names("Ctrl Z")} brings it back")
+    a.vars.gone = [move v]
+    a.cell(i, false)
+}
+
+pub fn App.vars_key(mut a: App, k: Key, m: Mods) {
+    let at = a.vars.at
+    let on_new = at == a.vars.rows.len()
+    match k {
+        .Escape => return a.close_env(),
+        .Enter | .Tab => {
+            let back = k == .Tab && m.shift
+            if !a.commit() { return }
+            if back { return if a.vars.in_value { a.cell(at, false) } else if at > 0 { a.cell(at - 1, true) } }
+            // Nothing in the last row: there is nowhere to go on to
+            if on_new && a.vars.rows.len() == at { return }
+            return if a.vars.in_value { a.cell(at + 1, false) } else { a.cell(at, true) }
+        }
+        .Up | .Down => {
+            if !a.commit() { return }
+            let in_value = a.vars.in_value
+            return if k == .Down { a.cell(at + 1, in_value) } else if at > 0 { a.cell(at - 1, in_value) }
+        }
+        .Text(t) => {
+            let letter = curlew.request.lower(t)
+            if m.ctrl && (letter == "c" || letter == "x") {
+                let text = a.vars.edit.selected()
+                if !text.is_empty() {
+                    a.effects.push(.Clip(text))
+                    if letter == "x" { a.vars.edit.back(false) }
+                }
+                return a.touch_all()
+            }
+            if m.ctrl && letter == "z" && !m.shift && !a.vars.gone.is_empty() {
+                let v = a.vars.gone.remove(0) catch { std.NotFound { .. } => return }
+                if !a.commit() || a.vars.rows.find_index({ o => o.name == v.name && o.secret == v.secret }).is_some() { return }
+                a.add(move v)
+                a.write_vars()
+                return a.cell(a.vars.rows.len() - 1, true)
+            }
+            // `name = value` can be typed as it is in the file
+            if t == "=" && !m.ctrl && !a.vars.in_value {
+                if a.commit() && a.vars.rows.len() > at { a.cell(at, true) }
+                return
+            }
+        }
+        _ => {}
+    }
+    if edit_key(mut a.vars.edit, k, m) { a.touch_all() }
+}
+
+/// Text from the clipboard; several `name = value` lines become as many variables.
+pub fn App.vars_pasted(mut a: App, text: str) {
+    let all = read_rows(text, false)
+    if text.trim().contains("\n") && !all.is_empty() {
+        if !a.commit() { return }
+        let count: u64 = 0
+        for v in all {
+            if !is_name(v.name) || v.name.is_empty() { continue }
+            count += 1
+            if a.vars.rows.find_index({ o => o.name == v.name }) is .Some(i) {
+                let secret = a.vars.rows[i].secret
+                if secret { a.vars.hidden = with(a.vars.hidden, v.name, v) } else { a.vars.plain = with(a.vars.plain, v.name, v) }
+                a.vars.rows[i].value = v.value.clone()
+            } else { a.add(Var { name: v.name.clone(), value: v.value.clone(), secret: false }) }
+        }
+        a.write_vars()
+        a.cell(a.vars.rows.len(), false)
+        return a.say("Read $count variables")
+    }
+    a.vars.edit.insert(text.trim().replace("\n", " "))
+    a.touch_all()
+}
+
+pub fn App.vars_wheel(mut a: App, by: i64) {
+    let most = a.vars.rows.len() + 1
+    let last = most - std.num.min(most, a.vars_room())
+    a.vars.top = std.num.max(0, std.num.min(a.vars.top.to_i64() + by, last.to_i64())).to_u64()
+    a.touch(a.vars_box())
+}
+
+pub fn App.vars_pressed(mut a: App, z: Zone, x: i64, m: Mods) {
+    match z {
+        .Cell(n) => {
+            let (at, in_value) = (n / 2, n % 2 == 1)
+            if at != a.vars.at || in_value != a.vars.in_value {
+                if !a.commit() { return }
+                a.cell(at, in_value)
+            }
+            a.drag = .Cell(n)
+            a.point_cell(x, m.shift)
+        }
+        .Lock(i) => a.turn(i),
+        .Drop(i) => a.drop_var(i),
+        .Side(i) => {
+            if !a.commit() { return }
+            let all = a.sides()
+            if i < all.len() { if all[i] != a.vars.name { a.effects.push(.OpenEnv(all[i].clone())) } } else { a.ask(.NewEnv) }
+        }
+        .Use => {
+            if !a.commit() { return }
+            a.env = a.vars.name.clone()
+            a.effects.push(.Values)
+            a.touch_all()
+        }
+        .Panel => {}
+        _ => a.close_env(),
+    }
+}
+
+pub fn App.point_cell(mut a: App, x: i64, select: bool) {
+    let r = a.cell_rect(a.vars.at, a.vars.in_value)
+    let col = std.num.max((x - r.x - 10 + 4) / CELL, 0).to_u64() + a.cell_left(r)
+    let to = at_column(a.vars.edit.text, 0, a.vars.edit.text.len(), col)
+    a.vars.edit.go(to, select)
+    a.touch(a.vars_box())
+}
+
+// ---------------------------------------------------------------- where things are
+
+pub fn App.vars_box(a: App) -> Rect {
+    if !a.vars_open() { return Rect {} }
+    let w = std.num.min(760, a.w - 24)
+    let h = std.num.min(440, a.h - 96)
+    rect((a.w - w) / 2, std.num.max(64, (a.h - h) / 3), w, h)
+}
+
+/// The environments, down the left side of the panel.
+pub fn App.sides(a: App) -> Vec<str> {
+    let all = [e.clone() for e in a.envs]
+    if all.find_index({ e => e == a.vars.name }).is_none() { all.push(a.vars.name.clone()) }
+    all
+}
+
+priv fn App.side_w(a: App) -> i64 { if a.vars_box().w < 560 { 0 } else { 168 } }
+
+pub fn App.side_rect(a: App, i: u64) -> Rect {
+    let b = a.vars_box()
+    rect(b.x + 1, b.y + TITLE_H + 6 + i.to_i64() * 30, std.num.max(a.side_w() - 1, 0), 30)
+}
+
+pub fn App.vars_room(a: App) -> u64 { std.num.max((a.vars_box().h - TITLE_H - 38) / ROW_H, 1).to_u64() }
+
+pub fn App.cell_rect(a: App, i: u64, in_value: bool) -> Rect {
+    let b = a.vars_box()
+    let x = b.x + a.side_w() + 6
+    let w = b.x + b.w - x - 96
+    let name = w * 36 / 100
+    let y = b.y + TITLE_H + 30 + (i.to_i64() - a.vars.top.to_i64()) * ROW_H
+    if in_value { rect(x + name, y, w - name, ROW_H) } else { rect(x, y, name, ROW_H) }
+}
+
+pub fn App.cell_left(a: App, r: Rect) -> u64 {
+    let room = std.num.max((r.w - 20) / CELL, 1).to_u64()
+    let col = std.text.char_count(a.vars.edit.text[..a.vars.edit.caret])
+    if col > room { col - room } else { 0 }
+}
+
+pub fn App.use_rect(a: App) -> Rect {
+    let b = a.vars_box()
+    rect(b.x + b.w - 206, b.y + 11, 132, 24)
+}
+
+pub fn App.done_rect(a: App) -> Rect {
+    let b = a.vars_box()
+    rect(b.x + b.w - 66, b.y + 11, 54, 24)
+}
+
+pub fn App.vars_zone(a: App, x: i64, y: i64) -> Zone {
+    let b = a.vars_box()
+    if !b.has(x, y) { return .None }
+    if a.done_rect().has(x, y) { return .Done }
+    if a.vars.name != a.env && a.use_rect().has(x, y) { return .Use }
+    for i in 0..a.sides().len() + 1 { if a.side_rect(i).has(x, y) { return .Side(i) } }
+    for i in a.vars.top..std.num.min(a.vars.rows.len() + 1, a.vars.top + a.vars_room()) {
+        let r = a.cell_rect(i, true)
+        if y < r.y || y >= r.y + r.h { continue }
+        if a.cell_rect(i, false).has(x, y) || i == a.vars.rows.len() { return if x < b.x + a.side_w() { .Panel } else { .Cell(i * 2) } }
+        if r.has(x, y) { return .Cell(i * 2 + 1) }
+        return if x < r.x { .Panel } else if x < r.x + r.w + 56 { .Lock(i) } else { .Drop(i) }
+    }
+    .Panel
+}
+
+// ---------------------------------------------------------------- the variable under the pointer
+
+/// The variable at a place in the address or the sheet, and where it is drawn.
+pub fn App.var_at(a: App, x: i64, y: i64) -> Option<(str, Rect)> {
+    let l = a.layout()
+    let z = a.zone(x, y)
+    if z != .Line && z != .Sheet && !(z is .GridCell(_)) { return .None }
+    let (text, x0, y0, left) = if z is .GridCell(n) {
+        let p = a.places()[n / 2]
+        let r = a.grid_cell(n / 2, n % 2 == 1)
+        // The cell that is typed in can be scrolled
+        if p.at == NEW || (a.part == .Grid && p.at == a.cell_at) { return .None }
+        (if n % 2 == 1 { a.pairs[p.at].value.clone() } else { a.pairs[p.at].name.clone() }, r.x + 10, r.y + 4, 0u64)
+    } else if z == .Line { (a.line.text.clone(), l.field.x + 78, l.field.y, a.line_left()) } else {
+        let rows = a.sheet_rows(a.sheet_cols())
+        let i = a.sheet_top + std.num.max((y - l.sheet.y - 8) / ROW, 0).to_u64()
+        if i >= rows.len() { return .None }
+        (a.sheet.text[rows[i].from..rows[i].to].clone(), l.sheet.x + 44, l.sheet.y + 8 + (i - a.sheet_top).to_i64() * ROW, 0u64)
+    }
+    for v in vars_in(text) {
+        let from = x0 + (std.text.char_count(text[..v.0]).to_i64() - left.to_i64()) * CELL
+        let wide = std.text.char_count(text[v.0..v.1]).to_i64() * CELL
+        if x >= from && x < from + wide { return .Some((text[v.0 + 2..v.1 - 2].trim().clone(), rect(from, y0, wide, if z == .Line { l.field.h } else { ROW }))) }
+    }
+    .None
+}
+
+/// What a variable stands for, and whether that is known.
+pub fn App.meaning(a: App, name: str) -> (str, bool) {
+    for v in a.values { if v.0 == name { return (if v.2 { "Secret value" } else if v.1.is_empty() { "Empty" } else { v.1.clone() }, true) } }
+    (if a.env.is_empty() { "No environment is chosen" } else { "No value in ${a.env}" }, false)
+}
+
+/// Where the text under the pointer goes; what is drawn can be narrower.
+pub fn App.peek_box(a: App) -> Rect { if a.peek is .Some(p) { p.2 } else { Rect {} } }
+
+/// The whole address of a saved request, with the values of its variables. Secrets stay `{{names}}`.
+priv fn App.whole_address(a: App, i: u64) -> str {
+    let url = if a.names[i].0 == a.name { a.address() } else { a.names[i].2.clone() }
+    let out = ""
+    let from: u64 = 0
+    for v in vars_in(url) {
+        let name = url[v.0 + 2..v.1 - 2].trim().clone()
+        let value = url[v.0..v.1].clone()
+        if a.values.find_index({ one => one.0 == name }) is .Some(n) && !a.values[n].2 { value = a.values[n].1.clone() }
+        out.push("${url[from..v.0]}$value")
+        from = v.1
+    }
+    out.push(url[from..])
+    if out.is_empty() { "" } else { curlew.request.full_url(out) }
+}
+
+priv fn App.find_peek(a: App, x: i64, y: i64) -> Option<(str, bool, Rect)> {
+    if a.list.is_some() || a.vars_open() || !a.hints.is_empty() { return .None }
+    if a.zone(x, y) is .Saved(i) {
+        let text = a.whole_address(i)
+        if text.is_empty() { return .None }
+        // In the corner at the bottom, where browsers show where a link goes
+        let w = std.num.min(std.text.char_count(text).to_i64() * CELL + 20, a.w - 16)
+        return .Some((text, true, rect(4, a.h - 26, w, 22)))
+    }
+    let .Some(v) = a.var_at(x, y) else { return .None }
+    let (text, known) = a.meaning(v.0)
+    let w = std.num.min(std.text.char_count(text).to_i64() * CELL + 20, std.num.min(360, a.w - 16))
+    let below = v.1.y + v.1.h + 2
+    .Some((text, known, rect(std.num.max(std.num.min(v.1.x, a.w - w - 8), 8), if below + 22 > a.h { v.1.y - 24 } else { below }, w, 22)))
+}
+
+pub fn App.look_under(mut a: App, x: i64, y: i64) {
+    let now = a.find_peek(x, y)
+    let same = match now { .Some(n) => if a.peek is .Some(o) { o.0 == n.0 && o.2 == n.2 } else { false }, .None => a.peek.is_none() }
+    if same { return }
+    a.touch(a.peek_box())
+    a.peek = now
+    // Only a pointer that rests asks for it
+    a.peek_at = if a.peek.is_some() { a.now + 300_000_000 } else { 0 }
+}
+
+test "the files keep their comments and other lines" {
+    let text = "# mine\nhost=a\n\ntoken = b\n"
+    assert with(text, "host", Var { name: "base", value: " x ", secret: false }) == "# mine\nbase = \" x \"\n\ntoken = b\n"
+    assert with(text, "id", Var { name: "id", value: "", secret: false }) == "# mine\nhost=a\n\ntoken = b\nid =\n"
+    assert without(text, "token") == "# mine\nhost=a\n\n"
+    assert read_rows(with("", "q", Var { name: "q", value: "\"x\"", secret: false }), false)[0].value == "\"x\""
+}
+
+test "variables are set, renamed, hidden, removed and brought back" {
+    let a = App { w: 1200, h: 760, env: "dev", envs: ["dev"] }
+    a.open_env("dev", "# c\nhost = h\n", "key = k\n")
+    assert a.vars.rows.len() == 2 && a.vars.in_value && a.vars.edit.selected() == "h"
+    // Nothing changed, nothing is written
+    a.key(.Tab, Mods {})
+    a.effects.clear()
+    a.key(.Escape, Mods {})
+    assert a.effects.is_empty() && !a.vars_open()
+    a.open_env("dev", "# c\nhost = h\n", "key = k\n")
+    a.key(.Text("x"), Mods {})
+    a.key(.Enter, Mods {})
+    assert a.vars.plain == "# c\nhost = x\n" && a.vars.at == 1 && !a.vars.in_value
+    a.turn(0)
+    assert a.vars.plain == "# c\n" && a.vars.hidden == "key = k\nhost = x\n"
+    a.drop_var(0)
+    assert a.vars.hidden == "key = k\n" && a.vars.rows.len() == 1
+    a.key(.Text("z"), Mods { ctrl: true })
+    assert a.vars.hidden == "key = k\nhost = x\n"
+    // A name that is there already stays in its cell
+    a.cell(2, false)
+    for t in ["k", "e", "y"] { a.key(.Text(t.clone()), Mods {}) }
+    a.key(.Enter, Mods {})
+    assert a.vars.rows.len() == 2 && a.vars.edit.text == "key"
+    a.pasted("id = 1\nkey = 2\n")
+    assert a.vars.rows.len() == 2
+    a.vars.edit = Edit {}
+    a.pasted("id = 1\nkey = 2\n")
+    assert a.vars.plain == "# c\nid = 1\n" && a.vars.hidden == "key = 2\nhost = x\n"
+}
+
+test "the pointer finds a variable" {
+    let a = App { w: 1200, h: 760, env: "dev" }
+    a.values = [("host", "http://x", false)]
+    a.line = Edit.of("{{host}}/a")
+    let f = a.layout().field
+    a.moved(f.x + 90, f.y + 20)
+    assert a.peek is .Some(("http://x", true, _))
+    a.moved(f.x + 78 + 9 * CELL, f.y + 20)
+    assert a.peek.is_none()
+    a.pressed(f.x + 90, f.y + 20, 1, Mods { ctrl: true })
+    assert a.wanted == "host"
+    // A saved request says where it goes
+    let a = App { w: 1200, h: 760, names: [("a", "GET", "{{host}}/a?k={{key}}&n={{none}}"), ("b", "GET", "x.dev")] }
+    a.values = [("host", "http://x", false), ("key", "s3cret", true)]
+    a.grow()
+    let (first, _, _) = a.rail_rows()
+    a.moved(60, first + 5)
+    assert a.peek is .Some(("http://x/a?k={{key}}&n={{none}}", _, _))
+    a.moved(60, first + 31)
+    assert a.peek is .Some(("https://x.dev", _, _))
+}

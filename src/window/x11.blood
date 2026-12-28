@@ -15,12 +15,18 @@ pub enum Event {
     Key { key: Key, mods: Mods },
     Press { x: i64, y: i64, button: u64, mods: Mods },
     Release { x: i64, y: i64 },
+    /// Lines to go down; less than zero is up.
+    Wheel { x: i64, y: i64, by: i64 },
     Move { x: i64, y: i64 },
     Leave,
     Resize { w: i64, h: i64 },
     Expose { area: Rect },
     Focus,
     Paste(str),
+    /// A row of the menu.
+    Picked(u64),
+    /// A file that was chosen, or dropped on the window.
+    File { save: bool, path: str },
     Close,
 }
 
@@ -52,6 +58,10 @@ pub struct Display {
     /// The window's size in real pixels.
     pub w: i64
     pub h: i64
+    /// A Mac's own window; see mac.blood.
+    priv native: bool = false
+    /// The Mac screen's own scale.
+    priv backing: i64 = 1
     priv title: str
     priv screen: Rect = Rect {}
     priv root: u32 = 0
@@ -70,7 +80,7 @@ pub struct Display {
 }
 
 priv fn u16_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }
-priv fn u32_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+fn u32_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
 priv fn i16_at(b: [u8], at: u64) -> i64 { u16_at(b, at).to_i16().to_i64() }
 priv fn padded(n: u64) -> u64 { (n + 3) / 4 * 4 }
 
@@ -125,10 +135,11 @@ priv fn Display.ask(mut d: Display, op: u8, small: u8, words: u64) {
     d.outbox.push_u16_le(words.to_u16())
 }
 
-priv fn Display.put(mut d: Display, values: Vec<u32>) { for v in values { d.outbox.push_u32_le(v) } }
+fn Display.put(mut d: Display, values: Vec<u32>) { for v in values { d.outbox.push_u32_le(v) } }
 
 /// Whether the display let us in. `None` until its whole answer is here.
 pub fn Display.greeting(mut d: Display) -> Option<bool> {
+    if d.native { return d.mac_greeting() }
     if d.inbox.len() < 8 { return .None }
     let size = 8 + u16_at(d.inbox, 6) * 4
     if d.inbox.len() < size { return .None }
@@ -220,6 +231,7 @@ priv fn Display.property(mut d: Display, window: u32, name: u32, kind: u32, form
 
 pub fn Display.set_title(mut d: Display, title: str) {
     d.title = title.clone()
+    if d.native { return d.tell(2, std.bytes.of_str(title)) }
     if d.atoms.len() < ATOMS.len() { return }
     let name = d.atoms[NAME]
     let utf8 = d.atoms[UTF8]
@@ -266,8 +278,9 @@ priv fn icon_pixels() -> std.bytes.Bytes {
 
 /// Sends part of the picture. Large parts go in several strips, because one request has a size limit.
 pub fn Display.draw(mut d: Display, c: Canvas, area: Rect) {
-    let r = c.real(area.meet(rect(0, 0, c.w, c.h)))
+    let r = c.real(area.meet(c.all()))
     if r.is_empty() || !d.ready { return }
+    if d.native { return d.mac_draw(c, r) }
     let most = std.num.max((d.most - 24) / (r.w.to_u64() * 4), 1).to_i64()
     let y = r.y
     while y < r.y + r.h {
@@ -285,6 +298,10 @@ pub fn Display.draw(mut d: Display, c: Canvas, area: Rect) {
 
 /// Offers `text` to other programs. False when it's more than one request can carry.
 pub fn Display.offer(mut d: Display, text: str) -> bool {
+    if d.native {
+        d.tell(3, std.bytes.of_str(text))
+        return true
+    }
     if !d.ready || text.len() + 64 > d.most { return false }
     d.copied = text.clone()
     d.ask(22, 0, 4)
@@ -295,9 +312,43 @@ pub fn Display.offer(mut d: Display, text: str) -> bool {
 /// Asks for the clipboard; it comes back as `Event.Paste`.
 pub fn Display.paste(mut d: Display) {
     if !d.ready { return }
+    if d.native { return d.tell(4, []) }
     d.ask(24, 0, 6)
     d.put([d.window, d.atoms[CLIPBOARD], d.atoms[UTF8], d.atoms[LANDING], d.time])
 }
+
+/// Changes the pointer. X11 keeps its usual pictures in a font: 152 is for text, 60 a hand.
+pub fn Display.point(mut d: Display, look: Cursor) {
+    if d.native { return d.mac_point(look) }
+    if !d.ready { return }
+    let font = d.window + 2
+    let cursor = d.window + 3
+    let glyph: u16 = match look { .Arrow => 0, .Text => 152, .Hand => 60, .Sides => 108 }
+    if glyph > 0 {
+        d.ask(45, 0, 5)
+        d.put([font, 6])
+        d.outbox.push_str("cursor\0\0")
+        d.ask(94, 0, 8)
+        d.put([cursor, font, font])
+        // Black with a white edge
+        for v in [glyph, glyph + 1, 0, 0, 0, 0xffff, 0xffff, 0xffff] { d.outbox.push_u16_le(v) }
+    }
+    d.ask(2, 0, 4)
+    d.put([d.window, 0x4000, if glyph > 0 { cursor } else { 0 }])
+    if glyph > 0 {
+        d.ask(95, 0, 2)
+        d.put([cursor])
+        d.ask(46, 0, 2)
+        d.put([font])
+    }
+}
+
+/// Shows a menu at the pointer, one row per line.
+// ponytail: only on the Mac, which draws it for us; X11 needs one of our own
+pub fn Display.menu(mut d: Display, rows: str) { if d.native { d.tell(6, std.bytes.of_str(rows)) } }
+
+/// The system's window for choosing a file; X11 has none, there the path is typed.
+pub fn Display.pick_file(mut d: Display, save: bool, name: str) { if d.native { d.tell(7, std.bytes.of_str("${if save { "s" } else { "o" }}$name")) } }
 
 /// Another program wants what we copied.
 priv fn Display.hand_over(mut d: Display, asker: u32, selection: u32, target: u32, property: u32, time: u32) {
@@ -319,6 +370,7 @@ priv fn Display.hand_over(mut d: Display, asker: u32, selection: u32, target: u3
 
 /// The next event, or `None` when there's no whole message left.
 pub fn Display.next(mut d: Display) -> Option<Event> {
+    if d.native { return d.mac_next() }
     while d.inbox.len() >= 32 {
         let kind = d.inbox.byte(0) & 127
         let size: u64 = if kind == 1 || kind == 35 { 32 + u32_at(d.inbox, 4).to_u64() * 4 } else { 32 }
@@ -377,7 +429,13 @@ priv fn Display.happened(mut d: Display, kind: u8, m: std.bytes.Bytes) -> Option
         }
         4 => {
             d.time = u32_at(m, 4)
-            .Some(.Press { x: d.ours(m, 24), y: d.ours(m, 26), button: m.byte(1).to_u64(), mods: mods_of(u16_at(m, 28)) })
+            let x = d.ours(m, 24)
+            let y = d.ours(m, 26)
+            match m.byte(1) {
+                4 => .Some(.Wheel { x, y, by: -3 }),
+                5 => .Some(.Wheel { x, y, by: 3 }),
+                n => .Some(.Press { x, y, button: n.to_u64(), mods: mods_of(u16_at(m, 28)) }),
+            }
         }
         5 => .Some(.Release { x: d.ours(m, 24), y: d.ours(m, 26) }),
         6 => .Some(.Move { x: d.ours(m, 24), y: d.ours(m, 26) }),

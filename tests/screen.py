@@ -24,7 +24,7 @@ class Screen:
         # Every character gets its own key; column 1 is Shift, column 4 is AltGr
         self.keys = [[c, 0, c, 0, 0] for c in NAMED.values()] + [[TURKISH.get(c, ord(c)), 0, 0, 0, 0] for c in map(chr, [*range(32, 127), *map(ord, "ığşİçöü")])]
         self.column = {}
-        self.program = subprocess.Popen([program, "window", *args], env={**os.environ, **(env or {}), "DISPLAY": self.path, "XAUTHORITY": "/nonexistent"}, stderr=subprocess.PIPE)
+        self.program = subprocess.Popen([program, "window", *args], env={**os.environ, **(env or {}), "DISPLAY": self.path, "CURLEW_X11": "1", "XAUTHORITY": "/nonexistent"}, stderr=subprocess.PIPE)
         self.listener.settimeout(10)
         self.peer, _ = self.listener.accept()
         threading.Thread(target=self.serve, daemon=True).start()

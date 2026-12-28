@@ -70,6 +70,8 @@ pub struct Canvas {
     h: i64
     clip: Rect
     scale: i64
+    /// Rows above 0, for what goes into the title bar. They count in `h`.
+    up: i64 = 0
     priv px: std.bytes.Bytes
     priv faces: Vec<Face>
 }
@@ -89,13 +91,16 @@ pub fn Canvas.blank(w: i64, h: i64, scale: i64) -> Canvas {
     Canvas { w, h, scale, clip: rect(0, 0, w, h), px: std.bytes.Bytes.zeroed((w * h * scale * scale * 4).to_u64()), faces }
 }
 
+/// The whole picture.
+pub fn Canvas.all(c: Canvas) -> Rect { rect(0, -c.up, c.w, c.h) }
+
 /// In real pixels.
-pub fn Canvas.real(c: Canvas, r: Rect) -> Rect { rect(r.x * c.scale, r.y * c.scale, r.w * c.scale, r.h * c.scale) }
+pub fn Canvas.real(c: Canvas, r: Rect) -> Rect { rect(r.x * c.scale, (r.y + c.up) * c.scale, r.w * c.scale, r.h * c.scale) }
 
 pub fn Canvas.resize(mut c: Canvas, w: i64, h: i64) {
     c.w = w
     c.h = h
-    c.clip = rect(0, 0, w, h)
+    c.clip = c.all()
     c.px = std.bytes.Bytes.zeroed((w * h * c.scale * c.scale * 4).to_u64())
 }
 
@@ -193,13 +198,15 @@ priv fn Canvas.shape(mut c: Canvas, r: Rect, radius: i64, thick: i64, color: u32
 /// A 1.5 pixel line, for icons.
 pub fn Canvas.stroke(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, color: u32) {
     let s = c.scale
+    let top = std.num.min(y0, y1) + c.up
+    let end = std.num.max(y0, y1) + c.up
     let wide = s.to_f64()
     let ax = (x0.to_f64() + 0.5) * wide - 0.5
-    let ay = (y0.to_f64() + 0.5) * wide - 0.5
+    let ay = ((y0 + c.up).to_f64() + 0.5) * wide - 0.5
     let dx = ((x1 - x0) * s).to_f64()
     let dy = ((y1 - y0) * s).to_f64()
     let len2 = dx * dx + dy * dy
-    for y in (std.num.min(y0, y1) - 1) * s..(std.num.max(y0, y1) + 2) * s {
+    for y in (top - 1) * s..(end + 2) * s {
         for x in (std.num.min(x0, x1) - 1) * s..(std.num.max(x0, x1) + 2) * s {
             let px = x.to_f64() - ax
             let py = y.to_f64() - ay
@@ -218,7 +225,7 @@ pub fn Canvas.stroke(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, color: u
 pub fn Canvas.text(mut c: Canvas, f: Font, left: i64, above: i64, s: str, color: u32) -> i64 {
     let at: u64 = 0
     let pen = left * c.scale
-    let y = above * c.scale
+    let y = (above + c.up) * c.scale
     let line = c.face_of(f).line
     let clip = c.real(c.clip)
     let seen = y < clip.y + clip.h && y + line > clip.y
