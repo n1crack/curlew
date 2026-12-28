@@ -1,0 +1,76 @@
+/// Sends a request and measures the answer.
+namespace curlew.send
+
+@derive(Copy)
+pub struct Options {
+    follow: bool = false
+    timeout_ms: u64 = 30_000
+    max_bytes: u64 = 67_108_864
+}
+
+pub struct Answer {
+    status: u64
+    url: str
+    headers: Vec<(str, str)> = []
+    body: Vec<u8> = []
+    ms: u64 = 0
+}
+
+pub fn Answer.header(a: Answer, name: str) -> str {
+    for h in a.headers { if std.text.eq_ignore_ascii_case(h.0, name) { return h.1.clone() } }
+    ""
+}
+
+pub fn Answer.is_json(a: Answer) -> bool { curlew.request.lower(a.header("content-type")).contains("json") }
+
+priv fn method(name: str) -> http.Method {
+    match name {
+        "HEAD" => .Head,
+        "POST" => .Post,
+        "PUT" => .Put,
+        "PATCH" => .Patch,
+        "DELETE" => .Delete,
+        "OPTIONS" => .Options,
+        _ => .Get,
+    }
+}
+
+/// `r` must already have its variables filled in.
+pub fn send(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
+    let started = std.sys.Clock.now()
+    let resp = try {
+        let q = http.ClientRequest.new(method(r.method), r.url)
+            .with_timeout(http.ClientTimeout { connect_ms: std.num.min(o.timeout_ms, 10_000), headers_ms: o.timeout_ms, total_ms: o.timeout_ms, idle_ms: o.timeout_ms })
+            .with_max_response_bytes(o.max_bytes)
+        if !r.body.is_empty() { q = q.with_bytes_body(std.bytes.of_str(r.body)) }
+        if r.header("user-agent").is_none() { q = q.with_header("User-Agent", "curlew/0.1")? }
+        if r.header("accept").is_none() { q = q.with_header("Accept", "*/*")? }
+        for h in r.headers { q = q.with_added_header(h.0, h.1)? }
+        if o.follow { http.execute_with_redirects(q, http.RedirectConfig {})? } else { http.Client.execute(q)? }
+    } catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => fail curlew.request.Problem { text: "A header has a character that isn't allowed" },
+        e => fail curlew.request.Problem { text: e.describe() },
+    }
+    let a = Answer { status: resp.status.to_u64(), url: if resp.url.is_empty() { r.url.clone() } else { resp.url.clone() }, ms: (std.sys.Clock.now() - started) / 1_000_000 }
+    for h in resp.headers.entries() { a.headers.push((h.name.clone(), std.text.from_utf8_lossy(h.value))) }
+    a.body = resp.bytes().to_vec()
+    a
+}
+
+test "the answer carries status, headers and body" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/users", 201, "{\"id\":1}")
+        let a = send(curlew.request.Request { method: "POST", url: "https://x.dev/users", headers: [("X-A", "1")], body: "{}" }, Options {})?
+        assert a.status == 201
+        assert a.body == std.bytes.of_str("{\"id\":1}")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-a") == Option.Some("1")
+        assert seen[0].headers.get("user-agent") == Option.Some("curlew/0.1")
+    }
+}
+
+test "a bad header is a problem, not a crash" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        assert (try send(curlew.request.Request { url: "https://x.dev", headers: [("X-A", "a\nb")] }, Options {})).is_err()
+    }
+}

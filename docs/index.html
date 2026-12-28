@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curlew: a small, fast API client</title>
+<meta name="description" content="An API client for your terminal and your AI agents. One 2.4 MB file, no account.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" type="image/svg+xml" href="assets/icon-small.svg">
+<style>
+:root{--bg:#fbf8f1;--sunk:#f1e7d3;--line:#e2d8c3;--text:#13201d;--mute:#5c6b66;--link:#955c05;--bill:#c9820f;--head:#13201d}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1917;--sunk:#17231f;--line:#2c3d38;--text:#ede6d6;--mute:#9ba8a1;--link:#e9a932;--bill:#e9a932;--head:#f1e7d3}}
+*{box-sizing:border-box;margin:0}
+html{-webkit-text-size-adjust:100%}
+body{background:var(--bg);color:var(--text);font:1.0625rem/1.6 ui-sans-serif,system-ui,"Segoe UI",sans-serif;overflow-x:hidden}
+a{color:var(--link);text-underline-offset:.2em}
+a:focus-visible{outline:3px solid var(--bill);outline-offset:3px;border-radius:2px}
+code,pre{font-family:ui-monospace,"Cascadia Mono","SF Mono",Menlo,monospace}
+.wrap{max-width:68rem;margin:0 auto;padding:0 clamp(1.25rem,5vw,3rem)}
+nav{display:flex;align-items:center;justify-content:space-between;padding-block:1.25rem}
+nav b{font-size:1.2rem;letter-spacing:-.02em}
+.hero{position:relative;padding-block:clamp(2.5rem,7vw,5.5rem) clamp(3rem,8vw,6rem)}
+.bird{position:absolute;right:clamp(0rem,3vw,2rem);top:clamp(1rem,4vw,3.5rem);width:42%}
+.bird .h{fill:var(--head)}.bird .b{fill:var(--bill)}
+h1{font-size:clamp(2.6rem,7.5vw,5rem);line-height:1.02;letter-spacing:-.045em;font-weight:750;max-width:min(6.4em,54%);text-wrap:balance}
+.hero p{max-width:min(29rem,54%);margin-top:1.4rem;font-size:1.2rem;color:var(--mute)}
+.go{display:inline-block;margin-top:2rem;padding:.75rem 1.3rem;border-radius:.5rem;background:#e9a932;color:#13201d;font-weight:650;text-decoration:none}
+.go:hover{background:#f3ba4e}
+.term{background:#13201d;color:#ede6d6;border:1px solid #2c3d38;border-radius:.75rem;padding:clamp(1rem,3vw,1.75rem);overflow-x:auto;font-size:.95rem;line-height:1.65}
+.term .p{color:#e9a932}.term .d{color:#9ba8a1}.term .g{color:#8fcf9f}.term .k{color:#8cc7d6}.term .n{color:#e9c46a}
+section,section.wrap{padding-block:clamp(3rem,7vw,5rem)}
+code{white-space:nowrap}
+h2{font-size:clamp(1.7rem,4vw,2.5rem);line-height:1.12;letter-spacing:-.03em;text-wrap:balance}
+section p{max-width:36rem;margin-top:1rem}
+.two{display:grid;grid-template-columns:1fr 1.15fr;gap:clamp(1.5rem,5vw,4rem);align-items:center}
+.two>*{min-width:0}
+table{width:100%;border-collapse:collapse;margin-top:2rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:.8rem 1rem .8rem 0;border-bottom:1px solid var(--line)}
+thead th,td{white-space:nowrap}
+tbody th{font-weight:400}
+td:nth-child(2){font-weight:700}
+.note{color:var(--mute);font-size:.95rem}
+.sunk{background:var(--sunk)}
+ul{padding-left:1.1rem;margin-top:1rem;max-width:36rem}li{margin-top:.4rem}
+footer{padding-block:2.5rem;color:var(--mute);border-top:1px solid var(--line)}
+@media (max-width:48rem){.two{grid-template-columns:1fr}.bird{position:static;display:block;width:15rem;margin:0 0 1.75rem -1.2rem}h1,.hero p{max-width:none}.hero{padding-top:.5rem}.term{font-size:.85rem}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav><b>curlew</b><a href="https://github.com/n1crack/curlew">GitHub</a></nav>
+  <header class="hero">
+    <svg class="bird" viewBox="0 60 512 370" aria-hidden="true"><path class="h" fill-rule="evenodd" d="M253.5 156 L207.1 225.8 A54 54 0 1 0 196.5 282.8 L253.5 336 A132 132 0 1 1 253.5 156Z M182.9 153.9 a13 13 0 1 0 -26 0 a13 13 0 1 0 26 0Z"/><path class="b" d="M184.4 116.9 C370.3 156.4 441.4 250.1 475 386 A12 12 0 0 1 451.7 391.8 C426.9 286.3 341.6 211.4 253.5 156 A132 132 0 0 0 184.4 116.9Z"/></svg>
+    <h1>API requests, without the weight</h1>
+    <p>Curlew is an API client for your terminal and your AI agents. It's one 2.4 MB file, and you don't need an account.</p>
+    <a class="go" href="https://github.com/n1crack/curlew#install">Build it from source</a>
+  </header>
+<pre class="term" tabindex="0" aria-label="Example: sending a request"><span class="p">$</span> curlew :3000/users name=Ada age:=36
+
+<span class="g">HTTP 201</span><span class="d">  4 ms  30 B
+Content-Type: application/json</span>
+
+{
+  <span class="k">"id"</span>: <span class="n">7</span>,
+  <span class="k">"name"</span>: <span class="g">"Ada"</span>,
+  <span class="k">"age"</span>: <span class="n">36</span>
+}</pre>
+  <section>
+    <h2>It costs almost nothing to run</h2>
+    <table>
+      <thead><tr><th scope="col">One local GET</th><th scope="col">Curlew</th><th scope="col">curl 8.18</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Whole command</th><td>1.9 ms</td><td>6.4 ms</td></tr>
+        <tr><th scope="row">Peak memory</th><td>3.4 MB</td><td>12.5 MB</td></tr>
+      </tbody>
+    </table>
+    <p class="note">Medians on Linux x86-64 under WSL2. curl does far more and loads more libraries to do it.</p>
+  </section>
+</div>
+<div class="sunk"><section class="wrap two">
+  <div>
+    <h2>Saved requests are text files</h2>
+    <p>Keep them next to your code, review them in a pull request, edit them in any editor. Keys stay in a separate file that you leave out of Git.</p>
+  </div>
+<pre class="term" tabindex="0" aria-label="Example: a saved request file"><span class="d"># .curlew/requests/users/add.req</span>
+<span class="p">POST</span> {{host}}/users
+<span class="k">Authorization</span>: Bearer {{token}}
+<span class="k">Content-Type</span>: application/json
+
+{"name": "Ada"}</pre>
+</section></div>
+<div class="wrap">
+  <section class="two">
+<pre class="term" tabindex="0" aria-label="Example: adding Curlew to Claude Code"><span class="p">$</span> claude mcp add curlew -- \
+    /path/to/curlew mcp --env dev</pre>
+    <div>
+      <h2>Let an agent call your API</h2>
+      <p>The built-in MCP server runs your saved requests for an AI agent. Curlew gives it the names of your variables, never their values.</p>
+      <p>The agent can't change saved requests through Curlew unless you start it with <code>--write</code>.</p>
+    </div>
+  </section>
+  <section>
+    <h2>Early, and honest about it</h2>
+    <ul>
+      <li>Linux x86-64 only for now, including WSL2.</li>
+      <li>HTTPS works with TLS 1.3 servers. TLS 1.2 is planned.</li>
+      <li>The TLS code hasn't had an independent security audit, so keep production keys out of it.</li>
+      <li>A lightweight desktop window is next.</li>
+    </ul>
+    <p><a href="https://github.com/n1crack/curlew/blob/main/docs/ROADMAP.md">See the roadmap</a></p>
+  </section>
+  <footer>Curlew is written in <a href="https://github.com/anomalyco/blood">Blood</a>. A curlew is a wading bird with a long, curved bill.</footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,192 @@
+/// Saved requests, environments and history: plain files that fit in a Git repository.
+///
+///     .curlew/requests/users/list.req
+///     .curlew/env/dev.env
+namespace curlew.store
+
+/// `root` holds requests and environments; `state` holds this machine's history.
+pub struct Store { root: str, state: str }
+
+/// The nearest `.curlew` folder above the current one, or the user's own.
+pub fn open() -> Store needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? ".")
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let s = Store { root: std.path.join(config, "curlew"), state: std.path.join(state, "curlew") }
+    if std.sys.Env.var_non_empty("CURLEW_HOME") is .Some(own) {
+        s.root = own.clone()
+        s.state = own.clone()
+        return s
+    }
+    let dir = std.sys.Fs.resolve(".") ?? "."
+    while true {
+        let here = std.path.join(dir, ".curlew")
+        if std.sys.Fs.exists(here) ?? false {
+            s.root = here
+            break
+        }
+        let up = std.path.parent(dir) ?? ""
+        if up.is_empty() || up == dir { break }
+        dir = up
+    }
+    s
+}
+
+/// Names become paths, so they can't climb out of the store.
+pub fn check_name(name: str) fails { curlew.request.Problem } {
+    let ok = !name.is_empty() && name.len() <= 200
+    for part in name.split("/") { if part.is_empty() || part.starts_with(".") { ok = false } }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c == '\\' || c == ':' { ok = false }
+    }
+    if !ok { fail curlew.request.Problem { text: "\"$name\" can't be used as a name" } }
+}
+
+priv fn broken(e: std.sys.IoError) -> curlew.request.Problem { curlew.request.Problem { text: "${e.path}: ${e.kind.message()}" } }
+
+priv fn path_of(s: Store, name: str) -> str { std.path.join(std.path.join(s.root, "requests"), "$name.req") }
+
+pub fn Store.save(s: Store, name: str, r: curlew.request.Request) needs { std.sys.Fs } fails { curlew.request.Problem } {
+    check_name(name)?
+    let path = path_of(s, name)
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? s.root)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(r.to_text()))?
+    } catch { e => fail broken(e) }
+}
+
+pub fn Store.load(s: Store, name: str) -> curlew.request.Request needs { std.sys.Fs } fails { curlew.request.Problem } {
+    check_name(name)?
+    let text = std.sys.Fs.read_text(path_of(s, name)) catch {
+        std.sys.IoError { kind, .. } if kind == std.sys.IoKind.NotFound => fail curlew.request.Problem { text: "No saved request named \"$name\". `curlew list` shows them all" },
+        std.sys.IoError { path, kind } => fail curlew.request.Problem { text: "$path: ${kind.message()}" },
+        std.Malformed { .. } => fail curlew.request.Problem { text: "\"$name\" isn't a text file" },
+    }
+    curlew.request.parse(text)?
+}
+
+pub fn Store.names(s: Store) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    walk(std.path.join(s.root, "requests"), "", ".req", 0, mut out)
+    out.sort()
+    out
+}
+
+pub fn Store.envs(s: Store) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    walk(std.path.join(s.root, "env"), "", ".env", 0, mut out)
+    out.retain { n => !n.ends_with(".secret") }
+    out.sort()
+    out
+}
+
+priv fn walk(move dir: str, move prefix: str, ending: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 8 { return }
+    let list = std.sys.Fs.list(dir) catch { _ => return }
+    for e in list {
+        if e.name.starts_with(".") { continue }
+        let name = "$prefix${e.name}"
+        if e.kind is .Dir { walk(std.path.join(dir, e.name), "$name/", ending, depth + 1, mut out) } else if name.ends_with(ending) { out.push(name[..name.len() - ending.len()].clone()) }
+    }
+}
+
+/// The environment's values; `NAME.secret.env`, kept out of Git, wins over `NAME.env`.
+pub fn Store.vars(s: Store, env: str) -> curlew.request.Vars needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let v = curlew.request.Vars {}
+    if env.is_empty() { return v }
+    check_name(env)?
+    let found = false
+    for ending in [".env", ".secret.env"] {
+        let text = std.sys.Fs.read_text(std.path.join(std.path.join(s.root, "env"), "$env$ending")) catch { _ => { continue } }
+        v.read(text)
+        found = true
+    }
+    if !found { fail curlew.request.Problem { text: "No environment named \"$env\" in ${s.root}/env" } }
+    v
+}
+
+// ---------------------------------------------------------------- history
+
+/// One line per request. The address is kept without its query, which may hold keys.
+@derive(std.Json)
+pub struct Entry { at: str, method: str, url: str, status: u64, ms: u64, bytes: u64 }
+
+pub fn bare(url: str) -> str {
+    let end = std.num.min(url.find("?") ?? url.len(), url.find("#") ?? url.len())
+    let s = url[..end].clone()
+    let host = (s.find("://") catch { _ => return s.clone() }) + 3
+    let slash = s.find_from("/", host) ?? s.len()
+    let mark = s[host..slash].rfind("@") catch { _ => return s.clone() }
+    "${s[..host]}${s[host + mark + 1..]}"
+}
+
+/// History is a convenience: when it can't be written, the request still counts.
+pub fn Store.record(s: Store, e: Entry) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(s.state) catch { _ => return }
+    let path = std.path.join(s.state, "history.jsonl")
+    let fd = std.sys.Fs.open(path, .Append) catch { _ => return }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(e)}\n")) catch { _ => return }
+}
+
+/// The newest entries first.
+pub fn Store.history(s: Store, most: u64) -> Vec<Entry> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(s.state, "history.jsonl")) ?? ""
+    let out: Vec<Entry> = []
+    let lines = text.lines()
+    let i = lines.len()
+    while i > 0 && out.len() < most {
+        i -= 1
+        if (try std.json.decode<Entry>(lines[i])) is .Ok(e) { out.push(e.clone()) }
+    }
+    out
+}
+
+test "requests are saved, listed and loaded" {
+    provide { std.sys.MemFs } {
+        let s = Store { root: "/p/.curlew", state: "/s" }
+        s.save("users/list", curlew.request.Request { url: "{{host}}/users" })?
+        s.save("ping", curlew.request.Request { url: ":80" })?
+        assert s.names() == ["ping", "users/list"]
+        assert s.load("users/list")?.url == "{{host}}/users"
+        assert (try s.load("nope")).is_err()
+    }
+}
+
+test "names can't leave the store" {
+    assert (try check_name("../x")).is_err()
+    assert (try check_name("a/../b")).is_err()
+    assert (try check_name("/etc/x")).is_err()
+    assert (try check_name("c:\\x")).is_err()
+    assert (try check_name("users/list all")).is_ok()
+}
+
+test "a secret file wins over the shared one" {
+    provide { std.sys.MemFs } {
+        let s = Store { root: "/p", state: "/s" }
+        std.sys.Fs.make_dir_all("/p/env")?
+        std.sys.write_text("/p/env/dev.env", "host=a\ntoken=none")?
+        std.sys.write_text("/p/env/dev.secret.env", "token=t1")?
+        let v = s.vars("dev")?
+        assert v.get("host") == Option.Some("a")
+        assert v.get("token") == Option.Some("t1")
+        assert (try s.vars("prod")).is_err()
+        assert s.envs() == ["dev"]
+    }
+}
+
+test "history keeps no secrets from the address" {
+    assert bare("https://ada:pw@x.dev/a?key=1") == "https://x.dev/a"
+    assert bare("https://x.dev/a@b#k") == "https://x.dev/a@b"
+}
+
+test "history is newest first" {
+    provide { std.sys.MemFs } {
+        let s = Store { root: "/p", state: "/s" }
+        for n in 1u64..=3 { s.record(Entry { at: "t", method: "GET", url: "u", status: 200, ms: n, bytes: 0 }) }
+        let h = s.history(2)
+        assert h.len() == 2
+        assert h[0].ms == 3
+    }
+}

@@ -1,0 +1,199 @@
+/// A request, its plain-text file format, and `{{variables}}`.
+namespace curlew.request
+
+/// One HTTP request as the user wrote it; variables are still in place.
+pub struct Request {
+    method: str = "GET"
+    url: str = ""
+    headers: Vec<(str, str)> = []
+    body: str = ""
+}
+
+/// What is wrong with the input, in words meant for the user.
+pub struct Problem { text: str }
+
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(std.text.ascii_lower(s.byte(i))) }
+    out.to_str() ?? ""
+}
+
+pub fn upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(std.text.ascii_upper(s.byte(i))) }
+    out.to_str() ?? ""
+}
+
+/// The method's canonical spelling, or `None` for a word that isn't one.
+pub fn method_of(word: str) -> Option<str> {
+    let up = upper(word)
+    match up {
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" => .Some(up),
+        _ => .None,
+    }
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    for h in r.headers {
+        if std.text.eq_ignore_ascii_case(h.0, name) { return .Some(h.1.clone()) }
+    }
+    .None
+}
+
+/// Replaces the header of that name, or adds it.
+pub fn Request.set_header(mut r: Request, name: str, value: str) {
+    r.headers.retain { h => !std.text.eq_ignore_ascii_case(h.0, name) }
+    r.headers.push((name.clone(), value.clone()))
+}
+
+/// Adds the header only when the user didn't write one.
+pub fn Request.default_header(mut r: Request, name: str, value: str) {
+    if r.header(name).is_none() { r.headers.push((name.clone(), value.clone())) }
+}
+
+/// `:3000/x` and `localhost` mean http on this machine; other bare hosts mean https.
+pub fn full_url(raw: str) -> str {
+    let s = raw.trim().clone()
+    if s.contains("://") || s.starts_with("{{") { return s }
+    if s.starts_with(":") { return "http://localhost$s" }
+    if s.starts_with("/") { return "http://localhost$s" }
+    if s.starts_with("localhost") || s.starts_with("127.") { return "http://$s" }
+    "https://$s"
+}
+
+// ---------------------------------------------------------------- file format
+
+/// The request as text: `METHOD URL`, headers, a blank line, the body.
+pub fn Request.to_text(r: Request) -> str {
+    let out = "${r.method} ${r.url}\n"
+    for h in r.headers { out.push("${h.0}: ${h.1}\n") }
+    if !r.body.is_empty() { out.push("\n${r.body}\n") }
+    out
+}
+
+/// Reads what `to_text` writes. Lines that start with `#` before the body are comments.
+pub fn parse(text: str) -> Request fails { Problem } {
+    let r = Request {}
+    let seen = false
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        let line = text[at..end].trim().clone()
+        at = std.num.min(end + 1, text.len())
+        if line.starts_with("#") { continue }
+        if !seen {
+            if line.is_empty() { continue }
+            let gap = line.find(" ") catch { _ => fail Problem { text: "The first line must be a method and an address, like: GET https://example.com" } }
+            let word = line[..gap].clone()
+            let .Some(m) = method_of(word) else { fail Problem { text: "Unknown method: $word" } }
+            r.method = m
+            r.url = line[gap + 1..].trim().clone()
+            seen = true
+            continue
+        }
+        if line.is_empty() {
+            r.body = std.text.trim_end(text[at..]).clone()
+            break
+        }
+        let c = line.find(":") catch { _ => fail Problem { text: "This header has no colon: $line" } }
+        r.headers.push((line[..c].trim().clone(), line[c + 1..].trim().clone()))
+    }
+    if !seen { fail Problem { text: "The request is empty" } }
+    r
+}
+
+// ---------------------------------------------------------------- variables
+
+pub struct Vars { items: Vec<(str, str)> = [] }
+
+pub fn Vars.set(mut v: Vars, name: str, value: str) {
+    v.items.retain { p => p.0 != name }
+    v.items.push((name.clone(), value.clone()))
+}
+
+pub fn Vars.get(v: Vars, name: str) -> Option<str> {
+    for p in v.items { if p.0 == name { return .Some(p.1.clone()) } }
+    .None
+}
+
+/// Reads `NAME=value` lines; `#` starts a comment line and quotes around a value are dropped.
+pub fn Vars.read(mut v: Vars, text: str) {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let eq = line.find("=") catch { _ => { continue } }
+        let value = line[eq + 1..].trim().clone()
+        if value.len() >= 2 && ((value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'"))) {
+            value = value[1..value.len() - 1].clone()
+        }
+        v.set(line[..eq].trim(), value)
+    }
+}
+
+/// Fills in every `{{name}}`. A name nobody defined is an error, never an empty string.
+pub fn expand(s: str, vars: Vars) -> str fails { Problem } {
+    if !s.contains("{{") { return s.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < s.len() {
+        let open = s.find_from("{{", at) ?? s.len()
+        out.push(s[at..open])
+        if open == s.len() { break }
+        let close = s.find_from("}}", open) catch { _ => {
+            out.push(s[open..])
+            break
+        } }
+        let name = s[open + 2..close].trim().clone()
+        let .Some(value) = vars.get(name) else { fail Problem { text: "No value for {{$name}}. Set it in an environment, or pass --var $name=VALUE" } }
+        out.push(value)
+        at = close + 2
+    }
+    out
+}
+
+pub fn Request.filled(r: Request, vars: Vars) -> Request fails { Problem } {
+    let out = Request { method: r.method.clone(), url: full_url(expand(r.url, vars)?), body: expand(r.body, vars)? }
+    for h in r.headers { out.headers.push((expand(h.0, vars)?, expand(h.1, vars)?)) }
+    out
+}
+
+// ---------------------------------------------------------------- tests
+
+test "a request survives its file format" {
+    let r = Request { method: "POST", url: "{{host}}/users", headers: [("Accept", "application/json")], body: "{\"a\": 1}\n\n# not a comment" }
+    let back = parse(r.to_text())?
+    assert back.method == "POST"
+    assert back.url == "{{host}}/users"
+    assert back.headers.len() == 1
+    assert back.header("accept") == Option.Some("application/json")
+    assert back.body == r.body
+}
+
+test "comments and blank lines before the request are skipped" {
+    let r = parse("# Users\n\nget https://x.dev/a?b=1\n# note\nX-A: b:c\n")?
+    assert r.method == "GET"
+    assert r.url == "https://x.dev/a?b=1"
+    assert r.header("x-a") == Option.Some("b:c")
+    assert r.body.is_empty()
+}
+
+test "broken files are refused" {
+    assert (try parse("")).is_err()
+    assert (try parse("FETCH https://x.dev")).is_err()
+    assert (try parse("GET https://x.dev\nno colon here")).is_err()
+}
+
+test "variables are filled in and missing ones are an error" {
+    let v = Vars {}
+    v.read("# dev\nhost = https://api.dev\nname=\"Ada L\"\n")
+    assert expand("{{host}}/u?n={{ name }}", v)? == "https://api.dev/u?n=Ada L"
+    assert (try expand("{{nope}}", v)).is_err()
+    assert expand("open {{ only", v)? == "open {{ only"
+}
+
+test "short addresses" {
+    assert full_url(":3000/x") == "http://localhost:3000/x"
+    assert full_url("localhost:80") == "http://localhost:80"
+    assert full_url("api.dev/x") == "https://api.dev/x"
+    assert full_url("http://a.b") == "http://a.b"
+}

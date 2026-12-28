@@ -1,0 +1,5 @@
+.blood/
+/curlew
+/curlew.exe
+/dist/
+.curlew/env/*.secret.env

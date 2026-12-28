@@ -1,0 +1,288 @@
+/// The command line.
+namespace curlew
+
+const VERSION: str = "0.1.0"
+
+const HELP: str = """
+    curlew: a small, fast API client
+
+    Usage
+      curlew [METHOD] URL [ITEM...]     send a request
+      curlew run NAME [ITEM...]         send a saved request
+      curlew list                       saved requests and environments
+      curlew show NAME                  print a saved request
+      curlew import NAME 'curl ...'     save a cURL command
+      curlew history                    recent requests
+      curlew mcp [--write]              serve AI agents over MCP
+
+    Items
+      Name:value     header             key=text      JSON text, or a form field with -f
+      key==value     query parameter    key:=json     JSON number, list, object...
+
+    Options
+      -d, --data TEXT      body; @file reads a file, @- reads stdin
+      -f, --form           send key=value items as a form
+      -e, --env NAME       environment for {{variables}}
+          --var NAME=TEXT  one variable
+          --bearer TOKEN   Authorization: Bearer
+          --basic USER:PW  Authorization: Basic
+          --save NAME      save the request instead of sending it
+          --curl           print the request as a cURL command instead of sending it
+      -L, --follow         follow redirects
+      -t, --timeout SEC    give up after this long (30)
+      -b, --body           print only the body (the default when piped)
+      -i, --include        print the status and headers too (the default in a terminal)
+          --fail           exit with 4 or 5 for a 4xx or 5xx answer
+      -h, --help           this text
+      -V, --version        version
+    """
+
+struct Line {
+    words: Vec<str> = []
+    data: Option<str> = Option.None
+    form: bool = false
+    env: str = ""
+    vars: Vec<str> = []
+    auth: str = ""
+    save: str = ""
+    curl: bool = false
+    follow: bool = false
+    timeout_s: u64 = 30
+    body: bool = false
+    include: bool = false
+    fail_status: bool = false
+    write: bool = false
+    help: bool = false
+    version: bool = false
+}
+
+priv fn problem(text: str) -> curlew.request.Problem { curlew.request.Problem { text: text.clone() } }
+
+fn read_line(args: Vec<str>) -> Line fails { curlew.request.Problem } {
+    let l = Line {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if !a.starts_with("-") || a == "-" {
+            l.words.push(a)
+            continue
+        }
+        match a {
+            "-f" | "--form" => l.form = true,
+            "--curl" => l.curl = true,
+            "-L" | "--follow" => l.follow = true,
+            "-b" | "--body" => l.body = true,
+            "-i" | "--include" => l.include = true,
+            "--fail" => l.fail_status = true,
+            "--write" => l.write = true,
+            "-h" | "--help" => l.help = true,
+            "-V" | "--version" => l.version = true,
+            "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "-t" | "--timeout" => {
+                if i >= args.len() { fail problem("$a needs a value") }
+                let v = args[i].clone()
+                i += 1
+                match a {
+                    "-d" | "--data" => l.data = .Some(v),
+                    "-e" | "--env" => l.env = v,
+                    "--var" => {
+                        if !v.contains("=") { fail problem("--var needs NAME=TEXT") }
+                        l.vars.push(v)
+                    }
+                    "--bearer" => l.auth = "Bearer $v",
+                    "--basic" => l.auth = curlew.curl.basic(v),
+                    "--save" => l.save = v,
+                    _ => {
+                        l.timeout_s = std.num.parse_u64(v) ?? 0
+                        if l.timeout_s == 0 || l.timeout_s > 86_400 { fail problem("--timeout needs a number of seconds, up to 86400") }
+                    }
+                }
+            }
+            _ => fail problem("Unknown option: $a. See curlew --help"),
+        }
+    }
+    l
+}
+
+priv fn read_data(d: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
+    if !d.starts_with("@") { return d.clone() }
+    if d == "@-" {
+        let b = std.bytes.Bytes.new()
+        while (std.sys.Stdio.read_in(mut b) catch { _ => fail problem("Can't read stdin") }) > 0 {}
+        return b.to_str() catch { _ => fail problem("stdin isn't UTF-8 text") }
+    }
+    let path = d[1..].clone()
+    std.sys.Fs.read_text(path) catch { _ => fail problem("Can't read $path as text") }
+}
+
+/// Everything the command line says about the request, on top of `r`.
+priv fn complete(mut r: curlew.request.Request, l: Line, first: u64) needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
+    if l.data is .Some(d) {
+        r.body = read_data(d)?
+        let start = std.text.trim_start(r.body)
+        r.default_header("Content-Type", if start.starts_with("{") || start.starts_with("[") { "application/json" } else { "text/plain" })
+    }
+    let items: Vec<curlew.items.Item> = []
+    for i in first..l.words.len() { items.push(curlew.items.read(l.words[i])?) }
+    curlew.items.apply(mut r, items, l.form)?
+    if !l.auth.is_empty() { r.set_header("Authorization", l.auth) }
+}
+
+priv fn show(a: curlew.send.Answer, l: Line) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let tty = std.sys.Stdio.is_tty(1)
+    let out = std.bytes.Bytes.new()
+    if l.include || (tty && !l.body) {
+        if tty { out.push_str("${curlew.paint.status_color(a.status)}${curlew.paint.BOLD}") }
+        out.push_str("HTTP ${a.status}")
+        if tty { out.push_str("${curlew.paint.RESET}${curlew.paint.DIM}") }
+        out.push_str("  ${curlew.paint.time(a.ms)}  ${curlew.paint.size(a.body.len())}\n")
+        for h in a.headers {
+            out.push_bytes(curlew.paint.safe(std.bytes.of_str("${h.0}: ${h.1}")))
+            out.push_str("\n")
+        }
+        if tty { out.push_str(curlew.paint.RESET) }
+        out.push_str("\n")
+    }
+    if !tty {
+        // Piped: the bytes exactly as the server sent them
+        out.push_bytes(a.body)
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(out)?
+        return
+    }
+    if curlew.paint.is_binary(a.body) {
+        out.push_str("(binary, ${curlew.paint.size(a.body.len())}; send the output to a file to keep it)\n")
+    } else {
+        let pretty = std.bytes.Bytes.new()
+        let nice = a.is_json()
+        if nice { std.json.format_pretty_into(a.body, std.json.PrettyOptions {}, mut pretty) catch { _ => nice = false } }
+        if nice { out.push_bytes(curlew.paint.json(curlew.paint.safe(pretty))) } else { out.push_bytes(curlew.paint.safe(a.body)) }
+        if !a.body.is_empty() { out.push_str("\n") }
+    }
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(out)?
+}
+
+fn act(l: Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { curlew.request.Problem, std.sys.IoError } {
+    if l.version {
+        std.sys.Stdio.write_out("curlew $VERSION\n")?
+        return 0
+    }
+    if l.help || l.words.is_empty() || l.words[0] == "help" {
+        std.sys.Stdio.write_out("$HELP\n")?
+        return 0
+    }
+    let store = curlew.store.open()
+    let vars = store.vars(l.env)?
+    for v in l.vars {
+        let eq = v.find("=") ?? 0
+        let name = v[..eq].clone()
+        let value = v[eq + 1..].clone()
+        vars.set(name, value)
+    }
+    let options = curlew.send.Options { follow: l.follow, timeout_ms: l.timeout_s * 1000 }
+    let r = curlew.request.Request {}
+    let first: u64 = 2
+    match l.words[0] {
+        "list" => {
+            let out = ""
+            for n in store.names() { out.push("$n\n") }
+            for e in store.envs() { out.push("env: $e\n") }
+            if out.is_empty() { out.push("Nothing saved yet. Try: curlew GET example.com --save hello\n") }
+            std.sys.Stdio.write_out(out)?
+            return 0
+        }
+        "history" => {
+            let out = ""
+            for e in store.history(50) { out.push("${e.at}  ${e.status}  ${curlew.paint.time(e.ms)}  ${e.method} ${e.url}\n") }
+            std.sys.Stdio.write_out(out)?
+            return 0
+        }
+        "mcp" => {
+            curlew.mcp.serve(curlew.mcp.Setup { store: move store, vars: move vars, options: move options, write: l.write })?
+            return 0
+        }
+        "show" | "import" | "run" => {
+            if l.words.len() < 2 { fail problem("curlew ${l.words[0]} needs a name") }
+            let name = l.words[1].clone()
+            if l.words[0] == "import" {
+                if l.words.len() != 3 { fail problem("Put the whole cURL command in quotes: curlew import NAME 'curl ...'") }
+                store.save(name, curlew.curl.read(l.words[2])?)?
+                std.sys.Stdio.eprintln("Saved $name")
+                return 0
+            }
+            r = store.load(name)?
+            if l.words[0] == "show" {
+                std.sys.Stdio.write_out(r.to_text())?
+                return 0
+            }
+        }
+        _ => {
+            if curlew.request.method_of(l.words[0]) is .Some(m) {
+                if l.words.len() < 2 { fail problem("$m needs an address") }
+                r.method = m.clone()
+                r.url = l.words[1].clone()
+            } else {
+                r.method = ""
+                r.url = l.words[0].clone()
+                first = 1
+            }
+        }
+    }
+    complete(mut r, l, first)?
+    if r.method.is_empty() { r.method = if r.body.is_empty() { "GET" } else { "POST" } }
+    if !l.save.is_empty() {
+        store.save(l.save, r)?
+        std.sys.Stdio.eprintln("Saved ${l.save}")
+        return 0
+    }
+    let ready = r.filled(vars)?
+    if l.curl {
+        std.sys.Stdio.write_out("${curlew.curl.write(ready)}\n")?
+        return 0
+    }
+    let a = curlew.send.send(ready, options)?
+    show(a, l)?
+    store.record(curlew.store.Entry { at: std.time.format_rfc3339(std.sys.Clock.wall()), method: r.method.clone(), url: curlew.store.bare(r.url), status: a.status, ms: a.ms, bytes: a.body.len() })
+    if l.fail_status && a.status >= 500 { return 5 }
+    if l.fail_status && a.status >= 400 { return 4 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        http.Client.Decompress(67_108_864),
+    } {
+        try { act(read_line(std.os.args())?)? } catch {
+            curlew.request.Problem { text } => {
+                std.sys.Stdio.eprintln("curlew: $text")
+                1
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("curlew: $path ${kind.message()}")
+                1
+            }
+        }
+    }
+}
+
+priv fn ran(args: Vec<str>) -> str needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { curlew.request.Problem, std.sys.IoError, std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    let _ = act(read_line(args)?)?
+    std.sys.Stdio.Capture.stdout_text()?
+}
+
+test "save, list, run and history work together" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
+        std.sys.Env.Test.set("CURLEW_HOME", "/c")
+        http.ClientStubCtrl.on_post("/users", 201, "{\"ok\":true}")
+        let _ = ran(["{{host}}/users", "name=Ada", "--save", "users/add"])?
+        assert ran(["list"])? == "users/add\n"
+        assert ran(["run", "users/add", "--var", "host=https://x.dev"])? == "{\"ok\":true}"
+        assert ran(["history"])?.contains("201")
+        assert ran(["show", "users/add"])?.starts_with("POST {{host}}/users\n")
+        assert ran(["POST", "x.dev/users", "a=1", "--curl"])?.starts_with("curl 'https://x.dev/users'")
+        assert (try read_line(["--nope"])).is_err()
+    }
+}

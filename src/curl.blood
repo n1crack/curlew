@@ -1,0 +1,181 @@
+/// To and from cURL commands.
+namespace curlew.curl
+
+/// Splits a shell command into words: quotes, backslashes and line continuations.
+pub fn words(line: str) -> Vec<str> fails { curlew.request.Problem } {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let open = false
+    let quote: u8 = 0
+    let ansi = false
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        let next: u8 = if i + 1 < line.len() { line.byte(i + 1) } else { 0 }
+        if quote == '\'' && !ansi {
+            if c == '\'' { quote = 0 } else { cur.push_byte(c) }
+        } else if quote != 0 {
+            if c == quote {
+                quote = 0
+                ansi = false
+            } else if c == '\\' && ansi && next != 0 {
+                cur.push_byte(match next { 'n' => '\n', 't' => '\t', 'r' => '\r', _ => next })
+                i += 1
+            } else if c == '\\' && (next == '"' || next == '\\' || next == '$' || next == '`') {
+                cur.push_byte(next)
+                i += 1
+            } else {
+                cur.push_byte(c)
+            }
+        } else if c == '$' && next == '\'' {
+            ansi = true
+            quote = '\''
+            open = true
+            i += 1
+        } else if c == '\'' || c == '"' {
+            quote = c
+            open = true
+        } else if c == '\\' {
+            if next == '\r' { i += 1 }
+            if next != '\n' && next != '\r' && next != 0 {
+                cur.push_byte(next)
+                open = true
+            }
+            i += 1
+        } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if open {
+                out.push(cur.to_str() ?? "")
+                cur.clear()
+                open = false
+            }
+        } else {
+            cur.push_byte(c)
+            open = true
+        }
+        i += 1
+    }
+    if quote != 0 { fail curlew.request.Problem { text: "The command has an unclosed quote" } }
+    if open { out.push(cur.to_str() ?? "") }
+    out
+}
+
+/// Reads a cURL command. Options that would change the request and aren't known are refused.
+pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem } {
+    let w = words(line)?
+    let r = curlew.request.Request {}
+    let method = ""
+    let query = false
+    let i: u64 = if w.len() > 0 && (w[0] == "curl" || w[0] == "curl.exe") { 1 } else { 0 }
+    while i < w.len() {
+        let flag = w[i].clone()
+        i += 1
+        if !flag.starts_with("-") || flag == "-" {
+            r.url = flag
+            continue
+        }
+        match flag {
+            "-s" | "-S" | "-sS" | "-L" | "-i" | "-v" | "-k" | "-g" | "--silent" | "--show-error" | "--location" | "--include" | "--verbose" | "--insecure" | "--compressed" | "--globoff" => { continue }
+            "-I" | "--head" => {
+                method = "HEAD"
+                continue
+            }
+            "-G" | "--get" => {
+                query = true
+                continue
+            }
+            _ => {}
+        }
+        // Short options may carry their value: -XPOST
+        let value = ""
+        if !flag.starts_with("--") && flag.len() > 2 {
+            value = flag[2..].clone()
+            flag = flag[..2].clone()
+        } else {
+            if i >= w.len() { fail curlew.request.Problem { text: "$flag needs a value" } }
+            value = w[i].clone()
+            i += 1
+        }
+        match flag {
+            "-X" | "--request" => method = curlew.request.upper(value),
+            "--url" => r.url = move value,
+            "-H" | "--header" => {
+                let c = value.find(":") catch { _ => { continue } }
+                r.headers.push((value[..c].trim().clone(), value[c + 1..].trim().clone()))
+            }
+            "-A" | "--user-agent" => r.set_header("User-Agent", value),
+            "-e" | "--referer" => r.set_header("Referer", value),
+            "-b" | "--cookie" => r.set_header("Cookie", value),
+            "-u" | "--user" => r.set_header("Authorization", basic(value)),
+            "-d" | "--data" | "--data-raw" | "--data-ascii" | "--data-binary" | "--json" => {
+                if value.starts_with("@") && flag != "--data-raw" { fail curlew.request.Problem { text: "Reading a body from a file ($value) isn't supported when importing" } }
+                if flag == "--json" { r.default_header("Content-Type", "application/json") }
+                if !r.body.is_empty() && flag != "--json" { r.body.push("&") }
+                r.body.push(value)
+            }
+            "--data-urlencode" => {
+                if !r.body.is_empty() { r.body.push("&") }
+                let eq = value.find("=") ?? 0
+                if eq > 0 { r.body.push(value[..eq + 1]) }
+                std.url.encode_component(mut r.body, value[if eq > 0 { eq + 1 } else { 0 }..])
+            }
+            "-o" | "--output" | "-m" | "--max-time" | "--connect-timeout" | "-w" | "--write-out" => {}
+            _ => fail curlew.request.Problem { text: "Unsupported cURL option: $flag" },
+        }
+    }
+    if r.url.is_empty() { fail curlew.request.Problem { text: "The command has no address" } }
+    if query && !r.body.is_empty() {
+        r.url.push(if r.url.contains("?") { "&" } else { "?" })
+        r.url.push(r.body)
+        r.body = ""
+    }
+    if !r.body.is_empty() { r.default_header("Content-Type", "application/x-www-form-urlencoded") }
+    let wanted = if !method.is_empty() { method } else if r.body.is_empty() { "GET" } else { "POST" }
+    let .Some(m) = curlew.request.method_of(wanted) else { fail curlew.request.Problem { text: "Unknown method: $wanted" } }
+    r.method = m
+    r
+}
+
+pub fn basic(pair: str) -> str { "Basic ${std.enc.base64_str(std.bytes.of_str(pair), .Standard)}" }
+
+priv fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+pub fn write(r: curlew.request.Request) -> str {
+    let out = "curl"
+    if r.method == "HEAD" { out.push(" -I") } else if r.method != (if r.body.is_empty() { "GET" } else { "POST" }) { out.push(" -X ${r.method}") }
+    out.push(" ${quoted(r.url)}")
+    for h in r.headers { out.push(" \\\n  -H ${quoted("${h.0}: ${h.1}")}") }
+    if !r.body.is_empty() { out.push(" \\\n  --data-raw ${quoted(r.body)}") }
+    out
+}
+
+test "a command copied from a browser" {
+    let r = read("curl 'https://x.dev/a?b=1' \\\n  -H 'Accept: */*' -H \"X-Q: say \\\"hi\\\"\" \\\n  --data-raw '{\"n\":\"it'\\''s\"}' --compressed")?
+    assert r.method == "POST"
+    assert r.url == "https://x.dev/a?b=1"
+    assert r.header("x-q") == Option.Some("say \"hi\"")
+    assert r.body == "{\"n\":\"it's\"}"
+}
+
+test "short forms" {
+    let r = read("curl -XDELETE -u ada:pw https://x.dev")?
+    assert r.method == "DELETE"
+    assert r.header("authorization") == Option.Some("Basic YWRhOnB3")
+    let q = read("curl -G x.dev -d a=1 -d b=2")?
+    assert q.method == "GET"
+    assert q.url == "x.dev?a=1&b=2"
+}
+
+test "what we can't honour is refused" {
+    assert (try read("curl -F a=@b https://x.dev")).is_err()
+    assert (try read("curl 'https://x.dev")).is_err()
+    assert (try read("curl -d @file https://x.dev")).is_err()
+}
+
+test "a written command reads back the same" {
+    let r = curlew.request.Request { method: "PUT", url: "https://x.dev/a b", headers: [("X-A", "it's")], body: "line\n'two'" }
+    let back = read(write(r))?
+    assert back.method == r.method
+    assert back.url == r.url
+    assert back.body == r.body
+    assert back.header("X-A") == r.header("x-a")
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Curlew">
+  <rect x="8" y="8" width="496" height="496" rx="104" fill="#13201D" stroke="#2C3D38" stroke-width="16"/>
+  <g transform="translate(-4 -52) scale(.98)">
+    <path fill="#F1E7D3" d="M283.3 217.7 L218.9 289.6 A50 50 0 1 0 208.3 332.1 L277.2 390 A140 140 0 1 1 283.3 217.7Z"/>
+    <path fill="#E9A932" d="M199.1 163.1 C375.2 200.5 436.4 304.1 470 440 A25 25 0 0 1 421.5 452 C401.7 359.2 324.6 298.3 283.3 217.7 A140 140 0 0 0 199.1 163.1Z"/>
+  </g>
+</svg>

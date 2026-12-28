@@ -1,0 +1,101 @@
+/// The short forms of the command line: `Name:value`, `key=text`, `key:=json`, `key==query`.
+namespace curlew.items
+
+@derive(Copy, Eq)
+pub enum Kind { Header, Text, Json, Query }
+
+pub struct Item { kind: Kind, key: str, value: str }
+
+/// Splits one argument at its first separator.
+pub fn read(arg: str) -> Item fails { curlew.request.Problem } {
+    for i in 0..arg.len() {
+        let c = arg.byte(i)
+        if c != ':' && c != '=' { continue }
+        if i == 0 { break }
+        let next: u8 = if i + 1 < arg.len() { arg.byte(i + 1) } else { 0 }
+        let key = arg[..i].clone()
+        if c == ':' && next == '=' { return Item { kind: .Json, key, value: arg[i + 2..].clone() } }
+        if c == '=' && next == '=' { return Item { kind: .Query, key, value: arg[i + 2..].clone() } }
+        if c == ':' { return Item { kind: .Header, key, value: arg[i + 1..].trim().clone() } }
+        return Item { kind: .Text, key, value: arg[i + 1..].clone() }
+    }
+    fail curlew.request.Problem { text: "Can't read \"$arg\". Use Name:value, key=text, key:=json or key==query" }
+}
+
+/// Puts the items on the request. Data makes a JSON object, or a form when `form` is set.
+pub fn apply(mut r: curlew.request.Request, items: Vec<Item>, form: bool) fails { curlew.request.Problem } {
+    let body = std.bytes.Bytes.new()
+    let text = ""
+    let count: u64 = 0
+    for it in items {
+        match it.kind {
+            .Header => r.set_header(it.key, it.value),
+            .Query => {
+                let q = ""
+                std.url.push_query(mut q, it.key, it.value)
+                r.url.push(if r.url.contains("?") { "&" } else { "?" })
+                r.url.push(q.replace("?", ""))
+            }
+            .Text | .Json => {
+                if form {
+                    if count > 0 { text.push("&") }
+                    std.url.encode_form(mut text, it.key)
+                    text.push("=")
+                    std.url.encode_form(mut text, it.value)
+                } else {
+                    body.push_str(if count > 0 { "," } else { "{" })
+                    std.json.push_str(mut body, it.key)
+                    body.push_str(":")
+                    if it.kind == .Json {
+                        let _ = std.json.Doc.parse(it.value) catch { _ => fail curlew.request.Problem { text: "The value of ${it.key} isn't valid JSON: ${it.value}" } }
+                        body.push_str(it.value)
+                    } else {
+                        std.json.push_str(mut body, it.value)
+                    }
+                }
+                count += 1
+            }
+        }
+    }
+    if count == 0 { return }
+    if !r.body.is_empty() { fail curlew.request.Problem { text: "Use either --data or key=value items, not both" } }
+    if form {
+        r.body = move text
+        r.default_header("Content-Type", "application/x-www-form-urlencoded")
+    } else {
+        body.push_str("}")
+        r.body = body.to_str() ?? ""
+        r.default_header("Content-Type", "application/json")
+    }
+}
+
+priv fn built(args: Vec<str>, form: bool) -> curlew.request.Request fails { curlew.request.Problem } {
+    let r = curlew.request.Request { url: "https://x.dev/a" }
+    let items: Vec<Item> = []
+    for a in args { items.push(read(a)?) }
+    apply(mut r, items, form)?
+    r
+}
+
+test "items build a JSON body, headers and a query" {
+    let r = built(["name=Ada \"L\"", "age:=36", "X-Id:7", "page==2", "q==a b&c"], false)?
+    assert r.body == "{\"name\":\"Ada \\\"L\\\"\",\"age\":36}"
+    assert r.header("x-id") == Option.Some("7")
+    assert r.header("content-type") == Option.Some("application/json")
+    assert r.url.starts_with("https://x.dev/a?page=2&q=a")
+    assert !r.url.contains("b&c")
+}
+
+test "the first separator wins" {
+    assert read("time=12:30")?.kind == .Text
+    assert read("Referer:http://a?b=c")?.kind == .Header
+}
+
+test "a form is percent-encoded" {
+    assert built(["a=1&2", "b=x y"], true)?.body == "a=1%262&b=x+y"
+}
+
+test "bad items are refused" {
+    assert (try read("nothing")).is_err()
+    assert (try built(["a:={oops"], false)).is_err()
+}
