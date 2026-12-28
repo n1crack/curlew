@@ -2,6 +2,7 @@
 // Loaded with DYLD_INSERT_LIBRARIES. Commands come from the file CURLEW_HAND names, one per line; answers go to stdout.
 #import <AppKit/AppKit.h>
 #import <IOSurface/IOSurfaceObjC.h>
+#import <objc/runtime.h>
 
 /// As much of a drag as Curlew looks at.
 @interface Drop : NSObject
@@ -19,6 +20,8 @@
 @end
 @implementation Middle
 @end
+
+static int strays;  // Real keys and clicks that were kept out
 
 static NSWindow *window(void) {
     for (NSWindow *w in NSApp.windows) if ([w.contentView respondsToSelector:NSSelectorFromString(@"tellSize")]) return w;
@@ -83,6 +86,8 @@ static NSString *obey(NSArray<NSString *> *a) {
         [window() performClose:nil];
     } else if ([what isEqual:@"quit"]) {
         [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0];  // It waits in a loop of its own
+    } else if ([what isEqual:@"strays"]) {
+        return @(strays).stringValue;
     } else if ([what isEqual:@"title"]) {
         return window().title;
     } else if ([what isEqual:@"drop"]) {
@@ -108,9 +113,15 @@ static NSString *obey(NSArray<NSString *> *a) {
     return @"ok";
 }
 
+// The window doesn't come to the front, and what the person at this Mac types and clicks isn't for it
+static void stay(id app, SEL what, BOOL others) {}
+
 __attribute__((constructor)) static void start(void) {
     const char *path = getenv("CURLEW_HAND");
     if (!path) return;
+    method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(activateIgnoringOtherApps:)), (IMP)stay);
+    NSEventMask real = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskMouseMoved | NSEventMaskScrollWheel;
+    [NSEvent addLocalMonitorForEventsMatchingMask:real handler:^NSEvent *(NSEvent *e) { strays++; return nil; }];
     [NSThread detachNewThreadWithBlock:^{
         // Not stdio: it would hold a lock that leaving the program waits for
         int f = open(path, O_RDONLY);

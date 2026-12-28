@@ -19,6 +19,12 @@ pub struct Tab {
     sent: curlew.request.Request = curlew.request.Request {}
     job: u64 = 0
     edited: bool = false
+    changed: bool = false
+    pane: u64 = 0
+    half: Option<bool> = Option.None
+    page: Page = Page.Request
+    /// The page was opened from an empty new request.
+    from_new: bool = false
 }
 
 priv const STRIP: i64 = 36
@@ -36,8 +42,10 @@ priv fn App.stash(mut a: App) {
     let t = Tab {
         name: a.name.clone(), saved: a.saved.clone(), method: a.method.clone(), line: a.line.clone(), sheet: a.sheet.clone(), first: a.first.clone(),
         place: a.place.clone(), part: a.part, state: a.state.clone(), answer: a.answer.clone(), started: a.started, bare: a.bare, past: a.past.clone(),
-        top: a.top, sent: a.sent.clone(), job: a.job, edited: a.edited(),
+        top: a.top, sent: a.sent.clone(), job: a.job, edited: a.edited(), changed: a.changed(), pane: a.pane, half: a.half,
+        page: a.page, from_new: a.from_new,
     }
+    if a.vars_open() { t.place = a.vars.name.clone() }
     if a.tabs.is_empty() { a.tabs.push(t) } else { a.tabs[a.tab] = t }
 }
 
@@ -47,6 +55,10 @@ priv fn App.unstash(mut a: App, i: u64) {
     // One copy of an answer is enough
     a.tabs[i].answer = curlew.send.Answer { status: 0, url: "" }
     a.tab = i
+    if a.page == .Variables { a.vars = Panel {} }
+    a.page = t.page
+    a.from_new = t.from_new
+    if t.page == .Variables && a.vars.name.is_empty() && !t.place.is_empty() { a.effects.push(.OpenEnv(t.place.clone())) }
     a.name = t.name.clone()
     a.saved = t.saved.clone()
     a.method = t.method.clone()
@@ -62,6 +74,8 @@ priv fn App.unstash(mut a: App, i: u64) {
     a.past = t.past.clone()
     a.sent = t.sent.clone()
     a.job = t.job
+    a.pane = t.pane
+    a.half = t.half
     a.problem = ""
     a.list = .None
     a.leaving = false
@@ -70,7 +84,7 @@ priv fn App.unstash(mut a: App, i: u64) {
     a.grid_top = 0
     a.part = .Line
     a.fresh()
-    if t.part == .Sheet { a.focus(.Sheet) } else if t.part == .Body && !a.answer_off { a.part = .Body }
+    if t.part == .None { a.part = .None } else if t.part == .Sheet { a.focus(.Sheet) } else if t.part == .Grid { a.focus_card() } else if t.part == .Body && !a.answer_off { a.part = .Body }
     a.keep_caret()
     a.rebuild()
     a.top = std.num.min(t.top, a.starts.len())
@@ -85,36 +99,66 @@ pub fn App.tab_count(a: App) -> u64 { std.num.max(a.tabs.len(), 1) }
 pub fn App.turn_to(mut a: App, i: u64) {
     if i >= a.tabs.len() || i == a.tab { return }
     a.close_env()
+    if a.is_blank() {
+        // An empty new request goes back into the plus
+        let from = a.tab_spots()
+        let gone = a.tab
+        let _ = a.tabs.remove(gone) catch { std.NotFound { .. } => return }
+        a.unstash(if i > gone { i - 1 } else { i })
+        return a.glide_tabs(from, .Some(gone))
+    }
     a.stash()
     a.unstash(i)
 }
 
+/// There is work in it that no file has. An old request from the history doesn't count until it is touched.
+fn App.changed(a: App) -> bool { a.edited() && !(a.name.is_empty() && !a.past.is_empty() && !a.saved.is_empty() && a.file_text() == a.saved) }
+
 /// Nothing would be missed if another request took this place.
-priv fn App.is_spare(a: App) -> bool {
-    if !a.name.is_empty() || a.state is .Sending { return false }
-    // An old request from the history that nobody touched
-    !a.edited() || (!a.past.is_empty() && !a.saved.is_empty() && a.file_text() == a.saved)
+fn App.is_spare(a: App) -> bool {
+    a.page == .Request && a.name.is_empty() && !(a.state is .Sending) && !a.changed()
 }
+
+/// A new request with nothing in it yet: the last tab, in the place of the plus.
+fn App.is_blank(a: App) -> bool { a.is_spare() && !a.edited() }
 
 /// Makes room for a request: this tab when it is spare, otherwise a new one beside the others.
 pub fn App.make_room(mut a: App) {
     a.close_env()
     if a.is_spare() { return }
+    let from = a.tab_spots()
     a.stash()
-    a.tabs[a.tab].answer = a.answer.clone()
     a.tabs.push(Tab {})
     a.tab = a.tabs.len() - 1
+    a.glide_tabs(from, .None)
     a.state = .Nothing
     a.job = 0
+    a.vars = Panel {}
+    a.page = .Request
+}
+
+/// A page's own tab, right after the one on show or in the place of an empty new request.
+pub fn App.add_page(mut a: App, page: Page) {
+    let from = a.tab_spots()
+    let blank = a.is_blank()
+    a.stash()
+    let at = if blank { a.tab } else { a.tab + 1 }
+    let place = if page == .Variables { a.env.clone() } else { "" }
+    if blank { a.tabs[at] = Tab { page, place, from_new: true } } else { a.tabs.insert(at, Tab { page, place }) catch { std.NotFound { .. } => return } }
+    a.unstash(at)
+    if !blank && at + 1 == a.tabs.len() { a.glide_tabs(from, .None) }
 }
 
 /// The same request once more, in its own tab.
 pub fn App.split_off(mut a: App) {
+    if a.is_blank() { return }
     a.close_env()
     a.stash()
     let twin = Tab { state: .Nothing, job: 0, answer: curlew.send.Answer { status: 0, url: "" }, ..a.tabs[a.tab].clone() }
+    let from = a.tab_spots()
     a.tabs.push(twin)
     a.unstash(a.tabs.len() - 1)
+    a.glide_tabs(from, .None)
 }
 
 /// The tab that has a saved request.
@@ -142,20 +186,32 @@ pub fn App.close_tab(mut a: App, i: u64) {
         if a.closed.len() >= MOST_CLOSED { drop_first(mut a.closed) }
         a.closed.push(Tab { state: .Nothing, job: 0, answer: curlew.send.Answer { status: 0, url: "" }, ..t.clone() })
     }
+    let from = a.tab_spots()
     let _ = a.tabs.remove(i) catch { std.NotFound { .. } => return }
     if a.tabs.is_empty() {
         a.tabs.push(Tab {})
         a.unstash(0)
+    } else if i == a.tab && t.page != .Request {
+        if t.from_new { a.tabs.push(Tab {}) }
+        a.unstash(if t.from_new { a.tabs.len() - 1 } else { i - std.num.min(i, 1) })
     } else if i == a.tab { a.unstash(std.num.min(i, a.tabs.len() - 1)) } else if i < a.tab { a.tab -= 1 }
+    a.glide_tabs(from, .Some(i))
     if t.edited { a.say("Closed with unsaved changes. ${key_names("Ctrl Shift T")} brings it back") }
     a.touch_all()
 }
 
-pub fn App.close_others(mut a: App, keep: u64) {
+pub fn App.close_others(mut a: App, one: u64) {
+    let keep = one
     for i in 0..a.tabs.len() {
         let n = a.tabs.len() - 1 - i
-        if n != keep { a.close_tab(n) }
+        // Work that isn't saved stays
+        if n != keep && !(if n == a.tab { a.changed() } else { a.tabs[n].changed }) {
+            a.close_tab(n)
+            if n < keep { keep -= 1 }
+        }
     }
+    let left = a.tab_count() - 1
+    if left > 0 { a.say("$left ${if left == 1 { "tab has" } else { "tabs have" }} unsaved changes and stayed open") }
 }
 
 pub fn App.reopen(mut a: App) {
@@ -173,10 +229,10 @@ pub fn App.step_tab(mut a: App, back: bool) {
     a.turn_to((a.tab + if back { n - 1 } else { 1 }) % n)
 }
 
-/// How many saved requests have changes that aren't saved.
+/// How many tabs have work that no file has.
 pub fn App.unsaved(a: App) -> u64 {
-    let n: u64 = if a.edited() && !a.name.is_empty() { 1 } else { 0 }
-    for i in 0..a.tabs.len() { if i != a.tab && a.tabs[i].edited && !a.tabs[i].name.is_empty() { n += 1 } }
+    let n: u64 = if a.changed() { 1 } else { 0 }
+    for i in 0..a.tabs.len() { if i != a.tab && a.tabs[i].changed { n += 1 } }
     n
 }
 
@@ -214,6 +270,7 @@ pub fn App.gone(mut a: App, name: str) {
             a.tabs[i].name = ""
             a.tabs[i].saved = ""
             a.tabs[i].edited = true
+            a.tabs[i].changed = true
         }
     }
 }
@@ -237,9 +294,9 @@ pub fn App.discard(mut a: App) {
 
 pub fn App.tab_strip(a: App) -> Rect {
     // After the window's own buttons, the bird and the name
-    if !a.bird { return rect(178, 1 - TITLE, a.w - 186, STRIP - 6) }
+    if !a.bird { return rect(178, 1 - TITLE, a.layout().env.x - 186, STRIP - 6) }
     let left = a.seen().left
-    rect(left, 56, a.w - 12 - left, STRIP - 6)
+    rect(left, 56, a.layout().env.x - 8 - left, STRIP - 6)
 }
 
 /// Tabs get narrower before they run on; then the one on show stays in the middle.
@@ -258,16 +315,44 @@ pub fn App.tab_plus(a: App) -> Rect {
     rect(std.num.min(last.x + last.w + 4, s.x + s.w - 28), s.y + 1, 28, 28)
 }
 
+/// Where a tab is drawn, and after the last one the plus: they glide to their places.
+pub fn App.tab_seen(a: App, i: u64) -> Rect {
+    let r = if i < a.tab_count() { a.tab_rect(i) } else { a.tab_plus() }
+    if i >= a.tabs_from.len() { return r }
+    let rest = ((GLIDE - std.num.min(a.now - std.num.min(a.tabs_at, a.now), GLIDE)) * 1000 / GLIDE).to_i64()
+    let k = rest * rest / 1000
+    rect(between(a.tabs_from[i].0, r.x, k), r.y, between(a.tabs_from[i].1, r.w, k), r.h)
+}
+
+priv fn App.tab_spots(a: App) -> Vec<(i64, i64)> {
+    [(r.x, r.w) for r in [a.tab_seen(i) for i in 0..a.tab_count() + 1]]
+}
+
+/// Starts from where the tabs were. A new last tab grows out of nothing, and the others close up over one that is gone.
+priv fn App.glide_tabs(mut a: App, was: Vec<(i64, i64)>, gone: Option<u64>) {
+    let from: Vec<(i64, i64)> = []
+    for i in 0..was.len() {
+        if gone is .Some(g) && g == i { continue }
+        if gone.is_none() && i + 1 == was.len() { from.push((was[i].0, 0)) }
+        from.push(was[i])
+    }
+    // The last tab doesn't close, it gets empty
+    if from.len() != a.tab_count() + 1 { return }
+    a.tabs_from = from
+    a.tabs_at = a.now
+    a.touch(a.tab_strip())
+}
+
 /// From the first tab to the plus.
 pub fn App.tabs_reach(a: App) -> Rect {
     let s = a.tab_strip()
     let plus = a.tab_plus()
-    rect(s.x, s.y, plus.x + plus.w - s.x, s.h)
+    rect(s.x, s.y, plus.x + if a.is_blank() { 0 } else { plus.w } - s.x, s.h)
 }
 
 /// The tab follows the pointer, and trades places with a neighbour once it covers half of it.
 pub fn App.drag_tab(mut a: App, x: i64) {
-    if a.tabs.len() < 2 { return }
+    if a.tabs.len() < 2 || a.is_blank() { return }
     let r = a.tab_rect(a.tab)
     if a.tab_x.is_none() && std.num.max(x - a.grip - r.x, r.x + a.grip - x) < 5 { return }
     let s = a.tab_strip()
@@ -290,24 +375,31 @@ pub fn App.tab_close(a: App, i: u64) -> Rect {
 }
 
 pub fn App.tab_zone(a: App, x: i64, y: i64) -> Zone {
-    if a.tab_plus().has(x, y) { return .NewTab }
+    if a.tab_plus().has(x, y) { return if a.is_blank() { .None } else { .NewTab } }
     if x >= a.tab_plus().x { return .None }
     for i in 0..a.tab_count() {
-        if a.tab_close(i).has(x, y) { return .TabClose(i) }
+        if a.tab_close(i).inset(-3).has(x, y) { return .TabClose(i) }
         if a.tab_rect(i).has(x, y) { return .Tab(i) }
     }
     .None
 }
 
+pub fn App.tab_address(a: App, i: u64) -> str {
+    if i == a.tab || i >= a.tabs.len() { return a.address() }
+    let first = a.tabs[i].first
+    first[std.num.min((first.find(" ") ?? first.len()) + 1, first.len())..].clone()
+}
+
 /// Method, name, and whether it has changes that aren't saved.
 pub fn App.tab_label(a: App, i: u64) -> (str, str, bool) {
     let here = i == a.tab || i >= a.tabs.len()
+    let page = if here { a.page } else { a.tabs[i].page }
+    if page != .Request { return ("", page_name(page), false) }
     let name = if here { a.name.clone() } else { a.tabs[i].name.clone() }
-    let first = if here { "${a.word()} ${a.address()}" } else { a.tabs[i].first.clone() }
-    let gap = first.find(" ") ?? first.len()
-    let address = first[std.num.min(gap + 1, first.len())..].clone()
-    let text = if !name.is_empty() { name.clone() } else if address.is_empty() { "New request" } else { address[(if (try address.find("://")) is .Ok(at) { at + 3 } else { 0 })..].clone() }
-    (first[..gap].clone(), text, !name.is_empty() && if here { a.edited() } else { a.tabs[i].edited })
+    let method = if here { a.word() } else { a.tabs[i].first[..a.tabs[i].first.find(" ") ?? a.tabs[i].first.len()].clone() }
+    let address = a.tab_address(i)
+    let text = if !name.is_empty() { name } else if address.is_empty() { "New request" } else { address[(if (try address.find("://")) is .Ok(at) { at + 3 } else { 0 })..].clone() }
+    (method, text, if here { a.changed() } else { a.tabs[i].changed })
 }
 
 // ---------------------------------------------------------------- tests
@@ -331,6 +423,10 @@ test "every tab keeps its request, its answer and its changes" {
     a.step_tab(false)
     assert a.name == "b" && a.address() == "x.dev/bz" && a.shown.is_empty()
     // Back to the file, and undone
+    assert a.tab_label(1).2 && !a.tab_label(0).2
+    let r = a.tab_rect(1)
+    a.moved(r.x + 9, r.y + 9)
+    assert a.peek is .Some(("https://x.dev/bz", _, _))
     a.discard()
     a.note_tip()
     assert !a.edited()
@@ -352,6 +448,26 @@ test "every tab keeps its request, its answer and its changes" {
     assert a.effects[a.effects.len() - 1] is .Quit
 }
 
+test "an empty new request is the last tab, and goes when another one is chosen" {
+    let a = App { w: 1200, h: 760 }
+    a.show("a", curlew.request.Request { method: "GET", url: "x.dev/a" })
+    a.show("b", curlew.request.Request { method: "POST", url: "x.dev/b", body: "{}" })
+    assert a.pane == BODY
+    a.run(.New)
+    assert a.tab_count() == 3 && a.tab == 2 && a.pane == PARAMS
+    a.grip = 5
+    a.drag_tab(0)
+    assert a.tab == 2 && a.tab_x.is_none()
+    a.turn_to(0)
+    assert a.tab_count() == 2 && a.name == "a" && a.tab == 0
+    // With something in it, it is a tab like the others
+    a.run(.New)
+    a.focus(.Line)
+    a.key(.Text("x"), Mods {})
+    a.turn_to(1)
+    assert a.tab_count() == 3 && a.name == "b" && a.pane == BODY
+}
+
 test "a tab can be dragged, and the middle button closes one" {
     let a = App { w: 1200, h: 724, bird: false }
     for n in ["a", "b", "c"] { a.show(n, curlew.request.Request { url: "x.dev/$n" }) }
@@ -364,6 +480,22 @@ test "a tab can be dragged, and the middle button closes one" {
     assert [a.tab_label(i).1.clone() for i in 0..3u64] == ["b", "c", "a"]
     a.pressed(first.x + 20, first.y + 10, 2, Mods {})
     assert a.tab_count() == 2 && a.name == "a" && a.tab_label(0).1 == "c"
+}
+
+test "tabs glide when one opens or closes" {
+    let a = App { w: 1200, h: 724, bird: false, now: 1_000_000_000 }
+    a.show("a", curlew.request.Request { url: "x.dev" })
+    assert a.tabs_from.is_empty()
+    a.show("b", curlew.request.Request { url: "x.dev" })
+    assert a.tab_seen(1).w == 0 && a.tab_seen(0) == a.tab_rect(0) && a.wait().is_some()
+    a.tick(a.now + 80_000_000)
+    let half = a.tab_seen(1).w
+    assert half > 0 && half < a.tab_rect(1).w
+    a.close_tab(0)
+    // What was on its way goes on from there
+    assert a.tab_seen(0).w == half && a.tab_seen(0).x > a.tab_rect(0).x
+    a.tick(a.now + GLIDE)
+    assert a.tab_seen(0) == a.tab_rect(0) && a.tabs_from.is_empty()
 }
 
 test "tabs stay reachable when there are many" {

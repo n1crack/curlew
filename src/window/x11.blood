@@ -323,7 +323,7 @@ pub fn Display.point(mut d: Display, look: Cursor) {
     if !d.ready { return }
     let font = d.window + 2
     let cursor = d.window + 3
-    let glyph: u16 = match look { .Arrow => 0, .Text => 152, .Hand => 60, .Sides => 108 }
+    let glyph: u16 = match look { .Arrow => 0, .Text => 152, .Hand => 60, .Sides => 108, .Rows => 116 }
     if glyph > 0 {
         d.ask(45, 0, 5)
         d.put([font, 6])

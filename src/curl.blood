@@ -158,6 +158,31 @@ pub fn write(r: curlew.request.Request) -> str {
     out
 }
 
+/// A string that JavaScript and Python read the same.
+priv fn literal(s: str) -> str { std.json.encode(s) }
+
+/// The request as code: JavaScript's `fetch`, or Python with `requests`.
+pub fn write_code(r: curlew.request.Request, python: bool) -> str {
+    let url = literal(curlew.request.full_url(r.url))
+    let heads = std.text.join(["    ${literal(h.0)}: ${literal(h.1)}" for h in r.headers], ",\n")
+    if python {
+        let out = "import requests\n\nresponse = requests.request(\n  \"${r.method}\",\n  $url"
+        if !heads.is_empty() { out.push(",\n  headers={\n$heads\n  }") }
+        if !r.body.is_empty() { out.push(",\n  data=${literal(r.body)}.encode()") }
+        return "$out,\n)\nprint(response.status_code, response.text)\n"
+    }
+    let out = "const response = await fetch($url, {\n  method: \"${r.method}\""
+    if !heads.is_empty() { out.push(",\n  headers: {\n$heads\n  }") }
+    if !r.body.is_empty() { out.push(",\n  body: ${literal(r.body)}") }
+    "$out\n});\nconsole.log(response.status, await response.text());\n"
+}
+
+test "a request as code" {
+    let r = curlew.request.Request { method: "POST", url: "x.dev/a", headers: [("A", "1")], body: "{\"n\": \"ş\"}" }
+    assert write_code(r, false).contains("fetch(\"https://x.dev/a\", {\n  method: \"POST\",\n  headers: {\n    \"A\": \"1\"\n  },\n  body: \"{\\\"n\\\": \\\"ş\\\"}\"\n}")
+    assert write_code(r, true).contains("data=\"{\\\"n\\\": \\\"ş\\\"}\".encode(),\n)")
+}
+
 test "a command copied from a browser" {
     let r = read("curl 'https://x.dev/a?b=1' \\\n  -H 'Accept: */*' -H \"X-Q: say \\\"hi\\\"\" \\\n  --data-raw '{\"n\":\"it'\\''s\"}' --compressed")?
     assert r.method == "POST"

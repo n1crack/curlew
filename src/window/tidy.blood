@@ -1,0 +1,218 @@
+/// Small help while a body is typed, and values taken out of an answer.
+namespace curlew.window
+
+/// JSON with one value per line. Only white space moves: `{{variables}}` stay as they are.
+pub fn tidy(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.with_capacity(b.len() * 2)
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        let from = i
+        i += 1
+        if c <= ' ' { continue }
+        if c == '"' {
+            while i < b.len() && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, b.len())
+            out.push_bytes(b[from..i])
+        } else if c == '{' && i < b.len() && b[i] == '{' {
+            i = if (try text.find_from("}}", i)) is .Ok(to) { to + 2 } else { b.len() }
+            out.push_bytes(b[from..i])
+        } else if c == '{' || c == '[' {
+            out.push_byte(c)
+            while i < b.len() && b[i] <= ' ' { i += 1 }
+            // Both closing signs are two after the opening one
+            if i < b.len() && b[i] == c + 2 {
+                out.push_byte(c + 2)
+                i += 1
+            } else {
+                depth += 1
+                new_line(mut out, depth)
+            }
+        } else if c == '}' || c == ']' {
+            depth -= std.num.min(depth, 1)
+            new_line(mut out, depth)
+            out.push_byte(c)
+        } else {
+            out.push_byte(c)
+            if c == ',' { new_line(mut out, depth) } else if c == ':' { out.push_byte(' ') }
+        }
+    }
+    out.to_str() ?? text.clone()
+}
+
+priv fn new_line(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth * 2 { out.push_byte(' ') }
+}
+
+/// Lays the body out again, when it's JSON.
+pub fn App.tidy_body(mut a: App) {
+    let (heads, body) = parts_of(a.request_text())
+    if body.trim().is_empty() { return a.say("There is no body to format") }
+    if type_name(heads, body) != "JSON" { return a.say("Only JSON can be formatted") }
+    if a.trouble is .Some(bad) && bad.1.starts_with("Not valid") { return a.say(bad.1) }
+    let nice = tidy(body)
+    if nice == body { return a.say("It's formatted already") }
+    a.put(joined(heads, nice))
+    a.pairs_of = a.sheet.text.clone()
+    a.focus(.Sheet)
+    a.sheet.go(a.sheet.text.len() - nice.len(), false)
+    a.keep_caret()
+    a.say("Formatted. ${key_names("Ctrl Z")} undoes it")
+}
+
+priv fn many(text: str, c: u8) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == c { n += 1 } }
+    n
+}
+
+/// Brackets and quotes come in pairs in the body, typing the second one walks over it, and Back takes both.
+/// False when the key should do what it always does.
+pub fn App.pair_key(mut a: App, k: Key, m: Mods) -> bool {
+    let at = a.sheet.caret
+    if m.ctrl || m.alt || at != a.sheet.anchor || !a.sheet.text[..at].contains("\n\n") { return false }
+    let after: u8 = if at < a.sheet.text.len() { a.sheet.text.byte(at) } else { '\n' }
+    let before = a.sheet.text.byte(at - 1)
+    let empty = (before == '"' && after == '"') || ((before == '{' || before == '[') && after == before + 2)
+    match k {
+        .Text(t) => {
+            if t.len() != 1 { return false }
+            let c = t.byte(0)
+            let from = a.sheet.line_start()
+            let quotes = many(a.sheet.text[from..at], '"')
+            let inside = quotes % 2 == 1
+            // The closing sign can be on the next line already
+            let to = at
+            if c != '"' { while to < a.sheet.text.len() && a.sheet.text.byte(to) <= ' ' { to += 1 } }
+            if to < a.sheet.text.len() && a.sheet.text.byte(to) == c && (if c == '"' { inside && before != '\\' } else if c == '}' || c == ']' { !inside && many(a.sheet.text, c) >= many(a.sheet.text, c - 2) || to == at && inside } else { false }) {
+                a.sheet.go(to + 1, false)
+                return true
+            }
+            let free = after <= ' ' || after == ',' || after == '}' || after == ']' || (c != '"' && after == '"' && inside)
+            if !free || (c != '{' && c != '[' && (c != '"' || inside)) || (inside && c == '[') { return false }
+            a.sheet.insert(match c { '{' => "{}", '[' => "[]", _ => "\"\"" })
+            a.sheet.go(at + 1, false)
+            true
+        }
+        .Back => {
+            if !empty { return false }
+            a.sheet.go(at - 1, false)
+            a.sheet.go(at + 1, true)
+            a.sheet.back(false)
+            true
+        }
+        .Enter => {
+            let from = a.sheet.line_start()
+            let i = from
+            while i < at && a.sheet.text.byte(i) == ' ' { i += 1 }
+            if before != '{' && before != '[' { return false }
+            let indent = a.sheet.text[from..i].clone()
+            a.sheet.insert("\n$indent  ${if empty { "\n$indent" } else { "" }}")
+            a.sheet.go(at + 3 + indent.len(), false)
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Moves the selected lines in or out.
+pub fn App.shift_lines(mut a: App, back: bool) {
+    let (first, last) = a.sheet.span()
+    let from = (a.sheet.text[..first].rfind("\n") ?? 0) + if a.sheet.text[..first].contains("\n") { 1 } else { 0 }
+    let to = a.sheet.text.find_from("\n", std.num.max(last, 1) - if last > first { 1 } else { 0 }) ?? a.sheet.text.len()
+    let lines: Vec<str> = []
+    let old = a.sheet.text[from..to].clone()
+    for l in old.split("\n") {
+        lines.push(if !back { if l.is_empty() { "" } else { "  $l" } } else if l.starts_with("  ") { l[2..].clone() } else if l.starts_with(" ") { l[1..].clone() } else { l.clone() })
+    }
+    let text = std.text.join(lines, "\n")
+    a.sheet.go(from, false)
+    a.sheet.go(to, true)
+    a.sheet.insert(text)
+    a.sheet.go(from, false)
+    a.sheet.go(from + text.len(), true)
+}
+
+/// Switches the header line at the caret off, or on again.
+pub fn App.turn_line(mut a: App) {
+    if a.part != .Sheet || a.grid { return a.say("Put the caret in a header first") }
+    let from = a.sheet.line_start()
+    let to = a.sheet.line_end()
+    let line = a.sheet.text[from..to].clone()
+    if from == 0 || line.trim().is_empty() || a.sheet.text[..from].contains("\n\n") { return a.say("Only headers can be switched off") }
+    let at = a.sheet.caret
+    let new = if line.starts_with("# ") { line[2..].clone() } else { "# $line" }
+    a.sheet.go(from, false)
+    a.sheet.go(to, true)
+    a.sheet.insert(new)
+    a.sheet.go(std.num.max(from, if new.len() > line.len() { at + 2 } else { at - std.num.min(at, 2) }), false)
+    a.touch_all()
+}
+
+/// The name and the value on the line at `at` in an answer: one of a JSON object's, or a header.
+pub fn value_at(text: str, at: u64) -> Option<(str, str)> {
+    let from = (text[..at].rfind("\n") ?? 0) + if text[..at].contains("\n") { 1 } else { 0 }
+    let line = text[from..text.find_from("\n", at) ?? text.len()].trim().clone()
+    if line.ends_with(",") { line = line[..line.len() - 1].clone() }
+    let name = ""
+    if line.starts_with("\"") {
+        let end: u64 = 1
+        while end < line.len() && line.byte(end) != '"' { end += if line.byte(end) == '\\' { 2 } else { 1 } }
+        if end + 1 < line.len() && line.byte(end + 1) == ':' {
+            name = line[1..end].clone()
+            line = line[end + 2..].trim().clone()
+        }
+    } else if (try line.find(": ")) is .Ok(colon) && is_name(line[..colon]) {
+        let head = line[..colon].clone()
+        let rest = line[colon + 2..].trim().clone()
+        return .Some((head, rest))
+    }
+    let value = std.json.decode<str>(line) catch { std.json.Bad { .. } => {
+        let _ = std.json.Doc.parse(line) catch { std.json.Bad { .. } => return .None }
+        if line.starts_with("{") || line.starts_with("[") { return .None }
+        line.clone()
+    } }
+    .Some((name, value))
+}
+
+test "a body is laid out, and nothing but white space changes" {
+    assert tidy("{\"a\":[1,{\"b\":\"x, \\\"{y\"}],\"c\":{{v}},\"d\":{ },\"e\":[]}") == "{\n  \"a\": [\n    1,\n    {\n      \"b\": \"x, \\\"{y\"\n    }\n  ],\n  \"c\": {{v}},\n  \"d\": {},\n  \"e\": []\n}"
+    let once = tidy("[{\"a\": true}, null]")
+    assert tidy(once) == once
+}
+
+test "brackets come in pairs, and lines move in and out" {
+    let a = App { w: 1200, h: 760 }
+    a.show("", curlew.request.Request { method: "POST", url: "x.dev", headers: [("A", "1")] })
+    a.focus(.Sheet)
+    a.sheet.go(a.sheet.text.len(), false)
+    let type_in = "||{|\"a\": [1, \"b\"], \"c\": \"{{t}}\"|}"
+    for i in 0..type_in.len() { a.key(if type_in.byte(i) == '|' { .Enter } else { .Text(type_in[i..i + 1].clone()) }, Mods {}) }
+    assert parts_of(a.request_text()).1.replace(" ", "").replace("\n", "") == "{\"a\":[1,\"b\"],\"c\":\"{{t}}\"}"
+    a.tidy_body()
+    let body = parts_of(a.request_text()).1
+    assert body.starts_with("{\n  \"a\": [\n    1,")
+    a.sheet.all()
+    a.sheet.go(a.sheet.text.find("\n\n")? + 2, false)
+    a.sheet.go(a.sheet.text.len(), true)
+    a.key(.Tab, Mods {})
+    assert parts_of(a.request_text()).1.starts_with("  {\n    \"a\"")
+    a.key(.Tab, Mods { shift: true })
+    assert parts_of(a.request_text()).1 == body
+    a.sheet.go(a.first.len() + 2, false)
+    a.run(.Turn)
+    assert a.request_text().starts_with("# A: 1\n")
+    a.run(.Turn)
+    assert a.request_text().starts_with("A: 1\n")
+}
+
+test "a value is found in an answer" {
+    let text = "X-Id: a b\n\n{\n  \"to\\\"k\": \"a.b-c\\n\",\n  \"n\": 12,\n  \"o\": {\n  }\n}"
+    assert value_at(text, 1) == Option.Some(("X-Id", "a b"))
+    assert value_at(text, 20) == Option.Some(("to\\\"k", "a.b-c\n"))
+    assert value_at(text, text.find("12")?) == Option.Some(("n", "12"))
+    assert value_at(text, text.find("\"o\"")? + 1).is_none()
+}

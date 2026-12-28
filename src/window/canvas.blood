@@ -121,6 +121,18 @@ pub fn Canvas.pixel(c: Canvas, x: i64, y: i64) -> u32 {
     p[at].to_u32() | (p[at + 1].to_u32() << 8) | (p[at + 2].to_u32() << 16)
 }
 
+/// Puts what is drawn so far in the background, for a box that waits for an answer.
+pub fn Canvas.dim(mut c: Canvas) {
+    let r = c.real(c.clip).meet(c.real(c.all()))
+    for y in r.y..r.y + r.h {
+        for x in r.x..r.x + r.w {
+            // Five eighths of each colour, all three at once
+            let p = c.pixel(x, y)
+            c.px.put_u32_le(((y * c.w * c.scale + x) * 4).to_u64(), ((p >> 1) & 0x7f7f7f) + ((p >> 3) & 0x1f1f1f))
+        }
+    }
+}
+
 pub fn Canvas.fill(mut c: Canvas, area: Rect, color: u32) { c.flood(c.real(area), color) }
 
 priv fn Canvas.flood(mut c: Canvas, area: Rect, color: u32) {

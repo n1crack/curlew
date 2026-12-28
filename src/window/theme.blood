@@ -2,14 +2,16 @@
 namespace curlew.window
 
 pub struct Theme {
-    desk: u32, edge: u32, paper: u32, select: u32, marked: u32, line: u32, text: u32, muted: u32,
+    /// `focus` is around the part that has the keyboard.
+    /// `side` is under the list on the left and the tabs that aren't on show, between the desk and the paper.
+    desk: u32, side: u32, edge: u32, focus: u32, paper: u32, select: u32, marked: u32, line: u32, text: u32, muted: u32,
     accent_text: u32, green: u32, sky: u32, orange: u32, red: u32, violet: u32, on_status: u32,
     accent: u32 = 0xe9a932, bright: u32 = 0xf2b84b, ink: u32 = 0x13201d, head: u32, bill: u32,
 }
 
 pub fn dark() -> Theme {
     Theme {
-        desk: 0x0f1917, edge: 0x43554e, paper: 0x1f2e2a, select: 0x2c3d38, marked: 0x3b524b, line: 0x2c3d38, text: 0xede6d6, muted: 0x9ba8a1,
+        desk: 0x0f1917, side: 0x17241f, edge: 0x43554e, focus: 0x5d7269, paper: 0x1f2e2a, select: 0x2c3d38, marked: 0x3b524b, line: 0x2c3d38, text: 0xede6d6, muted: 0x9ba8a1,
         accent_text: 0xe9a932, green: 0x8fcb7a, sky: 0x7cc3dd, orange: 0xf0935a, red: 0xf6877f, violet: 0xbba7f2, on_status: 0x13201d,
         head: 0xf1e7d3, bill: 0xe9a932,
     }
@@ -17,7 +19,7 @@ pub fn dark() -> Theme {
 
 pub fn light() -> Theme {
     Theme {
-        desk: 0xfbf8f1, edge: 0xc9bea6, paper: 0xffffff, select: 0xf1e7d3, marked: 0xf1e7d3, line: 0xe2d8c3, text: 0x13201d, muted: 0x5c6b66,
+        desk: 0xf1eadb, side: 0xfaf6ec, edge: 0xc9bea6, focus: 0x9a8f77, paper: 0xffffff, select: 0xefe3ca, marked: 0xf1e7d3, line: 0xddd1b8, text: 0x13201d, muted: 0x5c6b66,
         accent_text: 0x955c05, green: 0x2d6a2e, sky: 0x17637e, orange: 0xa3420b, red: 0xb3261e, violet: 0x6644b0, on_status: 0xffffff,
         head: 0x13201d, bill: 0xc9820f,
     }
@@ -29,6 +31,20 @@ pub fn Theme.status(t: Theme, status: u64) -> u32 {
 
 pub fn Theme.method(t: Theme, method: str) -> u32 {
     match method { "GET" => t.green, "POST" => t.accent_text, "PUT" => t.sky, "PATCH" => t.violet, "DELETE" => t.red, "QUERY" => t.orange, "OPTIONS" => t.text, _ => t.muted }
+}
+
+priv fn one_of(words: str, list: str) -> bool { [1u64 for w in words.split(" ") if !w.is_empty() && " $list ".contains(" $w ")].len() > 0 }
+
+/// An environment says by its colour how careful to be: red is live, orange is before that, green is your own.
+pub fn Theme.env(t: Theme, name: str) -> u32 {
+    if name.is_empty() { return t.muted }
+    let words = curlew.request.lower(name).replace("-", " ").replace("_", " ").replace(".", " ")
+    if one_of(words, "live prod prd production") { return t.red }
+    if one_of(words, "staging stage stg preprod uat qa test testing demo beta sandbox") { return t.orange }
+    if one_of(words, "dev development local localhost home") { return t.green }
+    let sum: u64 = 7
+    for b in std.bytes.of_str(name) { sum = (sum * 31 + b.to_u64()) % 65_521 }
+    [t.sky, t.violet, t.accent_text][sum % 3]
 }
 
 /// A coloured part of one line: byte offsets and the colour.
@@ -86,6 +102,12 @@ pub fn head_spans(line: str, t: Theme) -> Vec<Span> {
     let out: Vec<Span> = [Span { from: 0, to: colon, color: t.sky }, Span { from: colon, to: colon + 1, color: t.muted }]
     out.append_move(var_spans(line, t))
     out
+}
+
+test "an environment's colour warns" {
+    let t = dark()
+    assert t.env("live") == t.red && t.env("shop-PROD") == t.red && t.env("staging") == t.orange && t.env("dev") == t.green
+    assert t.env("olive") != t.red && t.env("customer") == t.env("customer") && t.env("") == t.muted
 }
 
 test "JSON parts get their colours, and odd input doesn't trap" {

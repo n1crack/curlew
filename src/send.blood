@@ -25,6 +25,12 @@ pub fn Answer.header(a: Answer, name: str) -> str {
     ""
 }
 
+/// HTML, XML or SVG.
+pub fn Answer.is_markup(a: Answer) -> bool {
+    let kind = curlew.request.lower(a.header("content-type"))
+    kind.contains("html") || kind.contains("xml")
+}
+
 pub fn Answer.is_json(a: Answer) -> bool { curlew.request.lower(a.header("content-type")).contains("json") }
 
 priv fn method(name: str) -> http.Method {

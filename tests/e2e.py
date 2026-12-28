@@ -5,7 +5,7 @@
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
-import gzip, http.server, json, os, pty, random, signal, subprocess, sys, tempfile, threading, time, unittest
+import pathlib, gzip, http.server, json, os, pty, random, signal, subprocess, sys, tempfile, threading, time, unittest
 
 from screen import Screen
 
@@ -64,6 +64,8 @@ class Base(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = folder.name
         self.env = {**os.environ, "CURLEW_HOME": self.home}
+        # Most tests write a request as text; without this the window makes it in parts
+        with open(self.home + "/window", "w") as f: f.write("view = text\n")
 
     def run_it(self, *args, code=0, stdin=b""):
         done = subprocess.run([PROGRAM, *args], input=stdin, capture_output=True, env=self.env, timeout=30)
@@ -96,6 +98,22 @@ class Commands(Base):
         self.assertIn(b"1 request in users 2", self.run_it("import", self.home + "/c.json").stderr)
         self.assertEqual(self.run_it("show", "users 2/add").stdout, self.run_it("show", "users/add").stdout)
         self.run_it("import", self.home + "/none.json", code=1)
+
+    def test_a_folder_is_sent_at_once(self):
+        for i in range(30): self.run_it("import", f"all/{i:02}", f"curl http://127.0.0.1{self.at}/echo?{i}")
+        started = time.time()
+        out = self.run_it("run", "all").stdout.decode()
+        self.assertTrue(out.startswith("." * 30 + " " * 20 + "  100%\n30 of 30 good in "), out)
+        self.assertLess(time.time() - started, 3)
+        self.run_it("import", "all/gone", f"curl http://127.0.0.1{self.at}/status/404")
+        self.run_it("import", "all/slow", f"curl http://127.0.0.1{self.at}/slow")
+        started = time.time()
+        out = self.run_it("run", "all/", code=1).stdout.decode()
+        self.assertIn("X  all/gone  GET  404", out)
+        self.assertTrue(out.split("\n")[0][:-6].rstrip().endswith("."), "the slow one comes last")
+        with open(self.home + "/requests/all/gone.req", "a") as f: f.write("# Expect-Status: 404\n")
+        self.assertIn("32 of 32 good", self.run_it("run", "/").stdout.decode())
+        self.run_it("run", "none/", code=1)
 
     def test_items_become_json(self):
         got = self.echo(self.at + "/echo", "name=Ada", "age:=36", "q==a b", "X-Team:core")
@@ -247,6 +265,7 @@ class Window(Base):
         s.press("Ctrl", "q")
         time.sleep(0.1)
         self.assertIsNone(s.program.poll())
+        s.press("Escape")
         s.press("Ctrl", "s")
         self.wait_for(lambda: self.saved("x") == "GET https://x.dev/abc\n", "the change in the file")
         s.press("Ctrl", "q")
@@ -302,7 +321,7 @@ class Window(Base):
         s.type(f"127.0.0.1{self.at}/long\n")
         self.wait_for(lambda: b"/long" in self.run_it("history").stdout, "the request")
         s.settle()
-        x, y = 680, 196  # In the second line, which is wrapped over many rows
+        x, y = 720, 196  # In the second line, which is wrapped over many rows
         s.click(x, y + 44)
         s.click(x, y + 44)
         s.press("Ctrl", "c")
@@ -355,10 +374,10 @@ class Window(Base):
         s = self.window("a")
         s.press("Ctrl", "Shift", "n")
         s.type("no")
-        s.click(150, 84 + 88)  # Cancel
+        s.click(194, 84 + 88)  # Cancel
         s.press("Ctrl", "Shift", "n")
         s.type("team")
-        s.click(230, 84 + 88)  # Create
+        s.click(274, 84 + 88)  # Create
         self.wait_for(lambda: os.path.isdir(f"{self.home}/requests/team"), "the folder")
         # Rows: team, users, users/b, a. The last one goes to the first
         s.point(4, 60, 84 + 3 * 26 + 8, 1)
@@ -376,6 +395,67 @@ class Window(Base):
         s.type(f"{self.home}/out.json\n")
         self.wait_for(lambda: self.saved("curlew/users/b") == self.saved("users/b"), "the imported requests")
 
+    def test_window_collections_are_remembered(self):
+        for name in ("a", "shop/b", "team/c"): self.run_it("import", name, f"curl http://127.0.0.1{self.at}/{name}")
+        kept = lambda: pathlib.Path(self.home, "window").read_text()
+        s = self.window("a")
+        # Rows: shop, shop/b, team, team/c, a. The last one goes to the icon of team
+        s.point(4, 100, 84 + 4 * 26 + 8, 1)
+        s.move(96, 84 + 3 * 26 + 8)
+        s.move(24, 56 + 2 * 40 + 20)
+        s.point(5, 24, 56 + 2 * 40 + 20, 1)
+        self.wait_for(lambda: self.saved("team/a").startswith("GET "), "the request in the collection")
+        s.click(24, 56 + 40 + 20)
+        self.wait_for(lambda: "only = shop\n" in kept(), "the collection in the settings")
+        s.close()
+        with open(self.home + "/window", "a") as f: f.write("colors = 5 shop\n")
+        s = self.window()
+        s.settle()
+        s.close()
+        self.assertIn("only = shop\n", kept())
+        self.assertIn("colors = 5 shop\n", kept())
+
+    def test_window_brings_in_an_api_and_sends_all_of_it(self):
+        api = {"openapi": "3.0.0", "info": {"title": "Shop"}, "servers": [{"url": f"http://127.0.0.1{self.at}"}],
+               "paths": {"/echo": {"get": {"summary": "read"}, "post": {"summary": "write", "requestBody": {"content": {"application/json": {"schema": {"properties": {"n": {"type": "integer"}}}}}}}}, "/status/500": {"get": {"summary": "bad"}}}}
+        s = self.window()
+        s.clipboard = json.dumps(api)
+        s.press("Ctrl", "v")
+        self.wait_for(lambda: '"n": 0' in self.saved("Shop/write"), "the pasted requests")
+        with open(f"{self.home}/env/Shop.env") as f: self.assertIn("host = http://127.0.0.1", f.read())
+        s.press("Alt", "s")
+        s.press("Enter")
+        self.wait_for(lambda: self.run_it("history").stdout.count(b"\n") == 3, "all three in the history")
+        s.press("Escape")
+        # What is open is there again the next time
+        s.press("Ctrl", "p")
+        s.type("read\n")
+        s.press("Ctrl", "q")
+        self.assertEqual(s.program.wait(5), 0)
+        s = self.window()
+        s.press("Ctrl", "Shift", "c")
+        self.assertIn("/echo", s.copied())
+
+    def test_window_makes_a_request_in_parts(self):
+        os.remove(self.home + "/window")
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/echo")
+        s.press("Alt", "p")
+        s.type("q=1\n")
+        s.press("Tab")
+        s.type("X-A:7")
+        s.press("Alt", "l")  # Who asks: the first after "No auth"
+        s.press("Down")
+        s.press("Enter")
+        s.type("secret")
+        s.press("Tab")
+        s.type('{"n": 1')
+        s.press("Ctrl", "Enter")
+        self.wait_for(lambda: b"/echo" in self.run_it("history").stdout, "the request")
+        s.press("Ctrl", "s")
+        s.type("made\n")
+        self.wait_for(lambda: self.saved("made") == f'POST 127.0.0.1{self.at}/echo?q=1\nX-A: 7\nAuthorization: Bearer secret\n\n{{"n": 1}}\n', "all four parts in the file")
+
     def test_window_makes_an_environment_and_uses_it(self):
         s = self.window()
         s.press("Ctrl", "e")
@@ -388,6 +468,7 @@ class Window(Base):
         # The request came back as it was, and the environment never got into it
         s.press("Ctrl", "Shift", "e")
         s.press("Ctrl", "s")
+        s.press("Escape")
         s.press("Ctrl", "s")
         s.type("x\n")
         self.wait_for(lambda: self.saved("x") == "GET {{host}}/echo\n", "the saved request")
@@ -455,7 +536,7 @@ class Window(Base):
         s.press("Ctrl", "Shift", "d")
         s.close()
         s = self.window(settings="Xft.dpi:\t192\n")
-        self.assertEqual((s.size, s.pixel(1000, 60)), ((1200, 760), "#fbf8f1"))
+        self.assertEqual((s.size, s.pixel(1000, 60)), ((1200, 760), "#f1eadb"))
 
     def test_window_without_a_display(self):
         for display, words in (("", b"DISPLAY isn't set"), ("far:0", b"isn't on this machine"), ("/nowhere", b"display /nowhere")):

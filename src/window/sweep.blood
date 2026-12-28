@@ -1,0 +1,181 @@
+/// The panel that sends all requests of a folder: a square for each, filled as the answers come.
+namespace curlew.window
+
+pub struct Sweep {
+    open: bool = false
+    folder: str = ""
+    /// What came back, or only the name as long as nothing did.
+    shots: Vec<curlew.batch.Shot> = []
+    asked: Vec<curlew.request.Request> = []
+    done: Vec<bool> = []
+    /// The next one to send, and how many are on their way.
+    next: u64 = 0
+    out: u64 = 0
+    count: u64 = 0
+    /// Answers for an older round are for nobody.
+    round: u64 = 0
+    started: u64 = 0
+    ended: u64 = 0
+}
+
+/// One of the window's eight senders stays free for the request on show.
+priv const AT_ONCE: u64 = 7
+priv const SQUARE: i64 = 16
+/// Numbers of the jobs, apart from those of the tabs: the round, then the place in it.
+priv const FIRST_JOB: u64 = 1_099_511_627_776
+priv const ROUND: u64 = 1_048_576
+
+pub const SWEEP_STOP: u64 = 0
+pub const SWEEP_SAFE: u64 = 1
+pub const SWEEP_ALL: u64 = 2
+pub const SWEEP_BOX: u64 = 3
+pub const SWEEP_BAD: u64 = 1000
+pub const SWEEP_CELL: u64 = 1_000_000
+
+/// Shows what would be sent. Nothing goes out before a button is pressed.
+pub fn App.open_sweep(mut a: App, folder: str) {
+    let shots = [curlew.batch.Shot { name: n.0.clone(), method: n.1.clone() } for n in a.names if folder.is_empty() || n.0.starts_with("$folder/")]
+    if shots.is_empty() { return a.say("There are no saved requests here") }
+    a.close_env()
+    a.no_hints()
+    a.list = .None
+    a.sweep = Sweep { open: true, folder: folder.clone(), shots, round: a.sweep.round + 1 }
+    a.touch_all()
+}
+
+pub fn App.close_sweep(mut a: App) {
+    a.sweep = Sweep { round: a.sweep.round + 1 }
+    a.touch_all()
+}
+
+priv fn is_safe(method: str) -> bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
+
+pub fn App.safe_shots(a: App) -> u64 { [1u64 for s in a.sweep.shots if is_safe(s.method)].len() }
+
+pub fn App.start_sweep(mut a: App, only_safe: bool) {
+    let shots = [curlew.batch.Shot { name: s.name.clone(), method: s.method.clone() } for s in a.sweep.shots if !only_safe || is_safe(s.method)]
+    if shots.is_empty() { return }
+    let n = shots.len()
+    a.sweep = Sweep { open: true, folder: a.sweep.folder.clone(), shots, asked: [curlew.request.Request {} for _ in 0..n], done: [false for _ in 0..n], round: a.sweep.round + 1, started: std.num.max(a.now, 1) }
+    a.feed_sweep()
+    a.touch_all()
+}
+
+priv fn App.feed_sweep(mut a: App) {
+    while a.sweep.out < AT_ONCE && a.sweep.next < a.sweep.shots.len() {
+        a.effects.push(.Shoot(a.sweep.next))
+        a.sweep.next += 1
+        a.sweep.out += 1
+    }
+}
+
+pub fn App.sweep_job(a: App, i: u64) -> u64 { FIRST_JOB + a.sweep.round * ROUND + i }
+
+/// The place in this round that a job was for.
+pub fn App.sweep_place(a: App, job: u64) -> Option<u64> {
+    let first = a.sweep_job(0)
+    if job >= first && job < first + a.sweep.done.len() { .Some(job - first) } else { .None }
+}
+
+pub fn is_sweep(job: u64) -> bool { job >= FIRST_JOB }
+
+/// One came back. True when it was the last.
+pub fn App.shot_done(mut a: App, i: u64, status: u64, ms: u64, problem: str) -> bool {
+    if i >= a.sweep.done.len() || a.sweep.done[i] { return false }
+    let s = curlew.batch.Shot { name: a.sweep.shots[i].name.clone(), method: a.sweep.shots[i].method.clone(), status, ms, problem: problem.clone(), ok: curlew.batch.good(a.sweep.asked[i], status) }
+    a.sweep.shots[i] = s
+    a.sweep.done[i] = true
+    a.sweep.count += 1
+    a.sweep.out -= std.num.min(a.sweep.out, 1)
+    a.feed_sweep()
+    let last = a.sweep.count == a.sweep.shots.len()
+    if last { a.sweep.ended = std.num.max(a.now, a.sweep.started) }
+    a.touch_all()
+    last
+}
+
+pub fn App.bad_shots(a: App) -> Vec<u64> { [i for i in 0..a.sweep.done.len() if a.sweep.done[i] && !a.sweep.shots[i].ok] }
+
+// ---------------------------------------------------------------- where things are
+
+priv fn App.squares(a: App) -> i64 { std.num.max((std.num.min(620, a.w - 24) - 28) / SQUARE, 1) }
+
+/// Rows of squares, and how many bad ones have a line.
+/// ponytail: more than 14 rows of squares (about 500 requests) aren't drawn, only counted
+pub fn App.sweep_rows(a: App) -> (i64, u64) {
+    let rows = std.num.min((a.sweep.shots.len().to_i64() + a.squares() - 1) / a.squares(), std.num.min(std.num.max((a.h - 260) / SQUARE, 1), 14))
+    (rows, std.num.min(a.bad_shots().len(), std.num.max((a.h - 190 - rows * SQUARE) / 26, 0).to_u64()))
+}
+
+pub fn App.sweep_box(a: App) -> Rect {
+    if !a.sweep.open { return Rect {} }
+    let w = std.num.min(620, a.w - 24)
+    let (rows, bad) = a.sweep_rows()
+    rect((a.w - w) / 2, 64, w, 62 + rows * SQUARE + (if bad > 0 { bad.to_i64() * 26 + 10 } else { 0 }) + 50)
+}
+
+pub fn App.sweep_square(a: App, i: u64) -> Rect {
+    let b = a.sweep_box()
+    let row = i.to_i64() / a.squares()
+    if row >= a.sweep_rows().0 { return Rect {} }
+    rect(b.x + 16 + i.to_i64() % a.squares() * SQUARE, b.y + 58 + row * SQUARE, 12, 12)
+}
+
+pub fn App.sweep_line(a: App, n: u64) -> Rect {
+    let b = a.sweep_box()
+    rect(b.x + 1, b.y + 64 + a.sweep_rows().0 * SQUARE + n.to_i64() * 26, b.w - 2, 26)
+}
+
+pub fn App.sweep_button(a: App, which: u64) -> Rect {
+    let b = a.sweep_box()
+    let y = b.y + b.h - 40
+    let running = a.sweep.started > 0 && a.sweep.ended == 0
+    if which == SWEEP_ALL { if running { Rect {} } else { rect(b.x + b.w - 122, y, 110, 28) } } else if which == SWEEP_SAFE {
+        let n = a.safe_shots()
+        if a.sweep.started > 0 || n == 0 || n == a.sweep.shots.len() { Rect {} } else { rect(b.x + b.w - 252, y, 122, 28) }
+    } else { rect(b.x + 12, y, 74, 28) }
+}
+
+pub fn App.sweep_zone(a: App, x: i64, y: i64) -> Zone {
+    if !a.sweep_box().has(x, y) { return .None }
+    for which in [SWEEP_STOP, SWEEP_SAFE, SWEEP_ALL] { if a.sweep_button(which).has(x, y) { return .Sweep(which) } }
+    for n in 0..a.sweep_rows().1 { if a.sweep_line(n).has(x, y) { return .Sweep(SWEEP_BAD + n) } }
+    for i in 0..a.sweep.shots.len() { if a.sweep_square(i).has(x, y) { return .Sweep(SWEEP_CELL + i) } }
+    .Sweep(SWEEP_BOX)
+}
+
+priv fn App.open_shot(mut a: App, i: u64) {
+    let name = a.sweep.shots[i].name.clone()
+    a.close_sweep()
+    a.effects.push(.Load(name))
+}
+
+pub fn App.sweep_pressed(mut a: App, z: Zone) {
+    let .Sweep(n) = z else {
+        // Beside it: gone, unless it's still at work
+        if a.sweep.started == 0 || a.sweep.ended > 0 { a.close_sweep() }
+        return
+    }
+    if n == SWEEP_STOP { a.close_sweep() } else if n == SWEEP_SAFE || n == SWEEP_ALL { a.start_sweep(n == SWEEP_SAFE) } else if n >= SWEEP_CELL { a.open_shot(n - SWEEP_CELL) } else if n >= SWEEP_BAD { a.open_shot(a.bad_shots()[n - SWEEP_BAD]) }
+}
+
+test "a folder is sent a few at a time, and an old round counts for nothing" {
+    let a = App { w: 1200, h: 760, now: 1 }
+    for i in 0..20 { a.names.push(("f/$i", if i < 5 { "POST" } else { "GET" }, "x.dev")) }
+    a.names.push(("other", "GET", "x.dev"))
+    a.open_sweep("f")
+    assert a.sweep.shots.len() == 20 && a.effects.is_empty() && a.safe_shots() == 15
+    let b = a.sweep_button(SWEEP_ALL)
+    a.pressed(b.x + 3, b.y + 3, 1, Mods {})
+    assert a.effects.len() == 7 && a.sweep_place(a.sweep_job(3)) == Option.Some(3) && a.sweep_place(3).is_none()
+    let old = a.sweep_job(0)
+    a.start_sweep(true)
+    assert a.sweep_place(old).is_none() && a.sweep.shots.len() == 15
+    for i in 0..15 { assert a.shot_done(i, if i == 4 { 500 } else { 200 }, 1, "") == (i == 14) }
+    assert !a.shot_done(3, 500, 1, "") && a.bad_shots() == [4] && a.sweep.ended > 0
+    let r = a.sweep_line(0)
+    a.effects.clear()
+    a.pressed(r.x + 9, r.y + 9, 1, Mods {})
+    let .Load(name) = a.effects[0] else { assert false; return }
+    assert name == "f/9" && !a.sweep.open
+}

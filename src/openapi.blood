@@ -1,0 +1,237 @@
+/// Requests from the description of an API: OpenAPI 3 or Swagger 2, as JSON.
+namespace curlew.exchange
+
+/// What is at the end of a path of keys.
+priv fn dig(v: std.json.Value, path: Vec<str>, from: u64) -> Option<std.json.Value> {
+    if from == path.len() { return .Some(v.clone()) }
+    let .Object { keys, values } = v else { return .None }
+    for i in 0..keys.len() { if keys[i] == path[from] { return dig(values[i], path, from + 1) } }
+    .None
+}
+
+priv fn get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let found = dig(v, [key.clone()], 0)
+    if found is .Some(one) && one is .Null { .None } else { found }
+}
+
+priv fn steps(path: str) -> Vec<str> { [step.replace("~1", "/").replace("~0", "~") for step in path.split("/")] }
+
+/// Follows a `$$ref` inside the same file.
+priv fn real(root: std.json.Value, v: std.json.Value) -> std.json.Value {
+    let here = v.clone()
+    // A ref can point at a ref, but not forever
+    for _ in 0..8 {
+        let to = said(here, "$$ref")
+        if !to.starts_with("#/") { return here }
+        let .Some(next) = dig(root, steps(to[2..].clone()), 0) else { return here }
+        here = next
+    }
+    here
+}
+
+/// A string as it is, and a number or a word as it's written.
+priv fn flat(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone(),
+        .Number { .. } | .Bool { .. } => std.json.encode(v),
+        _ => "",
+    }
+}
+
+priv fn said(v: std.json.Value, key: str) -> str { if get(v, key) is .Some(one) { flat(one) } else { "" } }
+
+priv fn fields(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let .Object { keys, values } = v else { return [] }
+    [(keys[i].clone(), values[i].clone()) for i in 0..keys.len()]
+}
+
+priv fn elems(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let .Some(list) = get(v, key) else { return [] }
+    let .List { items } = list else { return [] }
+    [items[i].clone() for i in 0..items.len()]
+}
+
+/// The members an object would have, also those from `allOf`.
+priv fn members(root: std.json.Value, schema: std.json.Value, depth: u64, mut out: Vec<str>) {
+    if depth > 6 { return }
+    for one in elems(schema, "allOf") { members(root, real(root, one), depth + 1, mut out) }
+    if get(schema, "properties") is .Some(all) {
+        for p in fields(all) {
+            let own = real(root, p.1)
+            if said(own, "readOnly") != "true" { out.push("${std.json.encode(p.0)}: ${sample(root, own, depth + 1)}") }
+        }
+    }
+}
+
+/// A value that a schema allows, as JSON.
+priv fn sample(root: std.json.Value, c: std.json.Value, depth: u64) -> str {
+    let s = real(root, c)
+    for key in ["example", "default", "const"] { if get(s, key) is .Some(v) { return std.json.encode(v) } }
+    for key in ["examples", "enum"] {
+        let all = elems(s, key)
+        if !all.is_empty() { return std.json.encode(all[0]) }
+    }
+    if depth > 6 { return "null" }
+    for key in ["oneOf", "anyOf"] {
+        let all = elems(s, key)
+        if !all.is_empty() { return sample(root, all[0], depth + 1) }
+    }
+    // Since 3.1 a type can be a list
+    let types = elems(s, "type")
+    match if types.is_empty() { said(s, "type") } else { flat(types[0]) } {
+        "array" => if get(s, "items") is .Some(one) { "[${sample(root, one, depth + 1)}]" } else { "[]" },
+        "string" => match said(s, "format") { "date-time" => "\"2026-01-01T00:00:00Z\"", "date" => "\"2026-01-01\"", "email" => "\"ada@example.com\"", "uuid" => "\"00000000-0000-0000-0000-000000000000\"", _ => "\"string\"" },
+        "integer" | "number" => "0",
+        "boolean" => "true",
+        "null" => "null",
+        _ => {
+            let all: Vec<str> = []
+            members(root, s, depth, mut all)
+            "{${std.text.join(all, ", ")}}"
+        }
+    }
+}
+
+priv fn nice(json: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.format_pretty_into(std.bytes.of_str(json), std.json.PrettyOptions {}, mut out) catch { std.json.Bad { .. } => return json.clone() }
+    out.to_str() ?? json.clone()
+}
+
+/// A value for a parameter as text.
+priv fn shown_value(root: std.json.Value, p: std.json.Value) -> str {
+    let holder = if get(p, "schema") is .Some(s) { real(root, s) } else { p }
+    for c in [p.clone(), holder.clone()] { for key in ["example", "default"] { if get(c, key) is .Some(v) { return one_line(flat(v)) } } }
+    let all = elems(holder, "enum")
+    if all.is_empty() { "" } else { one_line(flat(all[0])) }
+}
+
+/// Path parameters become variables, and what isn't needed is there but switched off.
+priv fn add_parameter(root: std.json.Value, p: std.json.Value, mut r: curlew.request.Request, mut form: Vec<str>) {
+    let name = one_line(said(p, "name"))
+    if name.is_empty() { return }
+    let value = shown_value(root, p)
+    let needed = said(p, "required") == "true"
+    match said(p, "in") {
+        "query" => if needed { r.add_query("${encoded(name)}=${encoded(if value.is_empty() { "{{$name}}" } else { value })}") } else { r.headers.push(("# ?${encoded(name)}", value)) },
+        "header" => if !name.contains(" ") && !name.contains(":") { r.headers.push((if needed { name.clone() } else { "# $name" }, if value.is_empty() && needed { "{{$name}}" } else { value })) },
+        "formData" => form.push("${encoded(name)}=${encoded(value)}"),
+        "body" => if get(p, "schema") is .Some(s) {
+            r.body = nice(sample(root, s, 0))
+            r.default_header("Content-Type", "application/json")
+        },
+        _ => {}
+    }
+}
+
+priv fn add_body(root: std.json.Value, op: std.json.Value, mut r: curlew.request.Request, mut lost: Vec<str>) {
+    let .Some(b) = get(op, "requestBody") else { return }
+    let .Some(content) = get(real(root, b), "content") else { return }
+    let all = fields(content)
+    if all.is_empty() { return }
+    let i = all.find_index({ one => one.0.contains("json") }) ?? all.find_index({ one => one.0.contains("urlencoded") }) ?? 0
+    let kind = all[i].0.clone()
+    let media = all[i].1
+    if kind.contains("json") {
+        let body = if get(media, "example") is .Some(e) { std.json.encode(e) } else { "" }
+        if body.is_empty() && get(media, "examples") is .Some(some) {
+            for one in fields(some) { if body.is_empty() && get(real(root, one.1), "value") is .Some(v) { body = std.json.encode(v) } }
+        }
+        if body.is_empty() && get(media, "schema") is .Some(s) { body = sample(root, s, 0) }
+        r.body = nice(body)
+        r.default_header("Content-Type", kind)
+    } else if kind.contains("urlencoded") {
+        let form: Vec<str> = []
+        if get(media, "schema") is .Some(s) && get(real(root, s), "properties") is .Some(some) { for p in fields(some) { form.push("${encoded(p.0)}=") } }
+        r.body = std.text.join(form, "&")
+        r.default_header("Content-Type", kind)
+    } else { lost.push("$kind body of ${r.url}") }
+}
+
+/// The first way to sign in that is named. Its secrets are variables.
+priv fn sign_in(root: std.json.Value, op: std.json.Value, mut r: curlew.request.Request) {
+    let ways = elems(if get(op, "security").is_some() { op } else { root }, "security")
+    if ways.is_empty() { return }
+    let names = fields(ways[0])
+    if names.is_empty() { return }
+    let all = if get(root, "securityDefinitions") is .Some(old) { old } else if get(root, "components") is .Some(c) && get(c, "securitySchemes") is .Some(new) { new } else { return }
+    let .Some(found) = get(all, names[0].0) else { return }
+    let s = real(root, found)
+    let kind = said(s, "type")
+    if kind == "apiKey" {
+        let name = one_line(said(s, "name"))
+        if said(s, "in") == "query" { r.add_query("${encoded(name)}={{api_key}}") } else if said(s, "in") == "header" { r.default_header(name, "{{api_key}}") }
+    } else if kind == "basic" || curlew.request.lower(said(s, "scheme")) == "basic" { r.default_header("Authorization", "Basic {{username}}:{{password}}") } else { r.default_header("Authorization", "Bearer {{token}}") }
+}
+
+/// Where the API is. An address without a host is on this machine, as far as anyone knows.
+priv fn base_of(root: std.json.Value) -> str {
+    let url = ""
+    if !said(root, "swagger").is_empty() {
+        let schemes = elems(root, "schemes")
+        let host = said(root, "host")
+        url = "${if host.is_empty() { "" } else { "${if schemes.is_empty() { "https" } else { flat(schemes[0]) }}://$host" }}${said(root, "basePath")}"
+    } else {
+        let servers = elems(root, "servers")
+        if !servers.is_empty() {
+            url = one_line(said(servers[0], "url"))
+            if get(servers[0], "variables") is .Some(vars) { for v in fields(vars) { url = url.replace("{${v.0}}", said(v.1, "default")) } }
+        }
+    }
+    while url.ends_with("/") { url = url[..url.len() - 1].clone() }
+    if url.contains("://") { url } else { "http://localhost$url" }
+}
+
+fn read_openapi(root: std.json.Value) -> Bundle {
+    let b = Bundle { name: part(if get(root, "info") is .Some(info) { said(info, "title") } else { "" }) }
+    b.vars.push(("host", base_of(root), false))
+    let .Some(paths) = get(root, "paths") else { return b }
+    let taken: Vec<str> = []
+    for path in fields(paths) {
+        let item = real(root, path.1)
+        for one in fields(item) {
+            let .Some(method) = curlew.request.method_of(one.0) else { continue }
+            let op = one.1
+            let r = curlew.request.Request { method, url: "{{host}}${path.0.replace("{", "{{").replace("}", "}}")}" }
+            let form: Vec<str> = []
+            sign_in(root, op, mut r)
+            for p in elems(item, "parameters") { add_parameter(root, real(root, p), mut r, mut form) }
+            for p in elems(op, "parameters") { add_parameter(root, real(root, p), mut r, mut form) }
+            if !form.is_empty() {
+                r.body = std.text.join(form, "&")
+                r.default_header("Content-Type", "application/x-www-form-urlencoded")
+            }
+            let lost: Vec<str> = []
+            add_body(root, op, mut r, mut lost)
+            b.lost.append_move(lost)
+            let tags = elems(op, "tags")
+            let name = said(op, "summary")
+            if name.trim().is_empty() { name = said(op, "operationId") }
+            if name.trim().is_empty() { name = "${r.method} ${path.0}" }
+            let full = free_name("${if tags.is_empty() { "" } else { "${part(flat(tags[0]))}/" }}${part(name)}", taken)
+            taken.push(full.clone())
+            b.requests.push((full, r))
+        }
+    }
+    b
+}
+
+test "an API's description becomes requests" {
+    let text = """
+        {"openapi": "3.0.1", "info": {"title": "Shop"}, "servers": [{"url": "https://x.dev/{v}/", "variables": {"v": {"default": "v1"}}}],
+         "security": [{"key": []}],
+         "paths": {"/orders/{id}": {
+           "parameters": [{"name": "id", "in": "path", "required": true}],
+           "get": {"tags": ["Orders"], "summary": "Get an order", "parameters": [{"$$ref": "#/components/parameters/Page"}, {"name": "full", "in": "query", "required": true, "schema": {"default": true}}]},
+           "put": {"tags": ["Orders"], "operationId": "put", "security": [], "requestBody": {"content": {"application/json": {"schema": {"$$ref": "#/components/schemas/Order"}}}}}}},
+         "components": {"parameters": {"Page": {"name": "page", "in": "query"}}, "securitySchemes": {"key": {"type": "http", "scheme": "bearer"}},
+           "schemas": {"Order": {"allOf": [{"properties": {"id": {"type": "integer", "readOnly": true}, "n": {"type": "integer"}}}, {"properties": {"of": {"$$ref": "#/components/schemas/Order"}, "tags": {"type": "array", "items": {"type": "string"}}}}]}}}}
+        """
+    let b = read(text)?
+    assert b.name == "Shop" && b.vars[0].1 == "https://x.dev/v1" && b.requests.len() == 2
+    assert b.requests[0].0 == "Orders/Get an order"
+    assert b.requests[0].1.to_text() == "GET {{host}}/orders/{{id}}?full=true\nAuthorization: Bearer {{token}}\n# ?page: \n"
+    assert b.requests[1].1.body.contains("\"n\": 0") && !b.requests[1].1.body.contains("\"id\"") && b.requests[1].1.headers.len() == 1
+    let old = read("{\"swagger\": \"2.0\", \"host\": \"x.dev\", \"basePath\": \"/v2\", \"paths\": {\"/a\": {\"post\": {\"parameters\": [{\"in\": \"body\", \"name\": \"b\", \"schema\": {\"type\": \"object\", \"properties\": {\"s\": {\"type\": \"string\"}}}}]}}}}")?
+    assert old.vars[0].1 == "https://x.dev/v2" && old.requests[0].0 == "POST -a" && old.requests[0].1.body.contains("\"s\": \"string\"")
+}

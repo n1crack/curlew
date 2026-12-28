@@ -196,6 +196,8 @@ pub fn Request.filled(r: Request, vars: Vars) -> Request fails { Problem } {
         if std.text.eq_ignore_ascii_case(h.0, "authorization") && value.starts_with("Basic ") && value.contains(":") { value = curlew.curl.basic(value[6..].trim()) }
         out.headers.push((expand(h.0, vars)?, value))
     }
+    // Without it a server doesn't know what to do with the body
+    if looks_like_json(out.body) { out.default_header("Content-Type", "application/json") }
     out
 }
 
@@ -207,6 +209,8 @@ test "a name and a password become base64 on their way out" {
     let r = Request { url: "x.dev", headers: [("Authorization", "Basic ada:{{pw}}"), ("X-A", "Basic a:b")] }.filled(v)?
     assert r.header("authorization") == Option.Some("Basic YWRhOng=")
     assert r.header("x-a") == Option.Some("Basic a:b")
+    assert Request { url: "x.dev", body: "{}" }.filled(v)?.header("content-type") == Option.Some("application/json")
+    assert Request { url: "x.dev", body: "{}", headers: [("content-type", "text/plain")] }.filled(v)?.headers.len() == 1
 }
 
 test "a request survives its file format" {

@@ -3,26 +3,27 @@
 namespace curlew.window
 
 @derive(Copy, Eq)
-pub enum Part { Line, Sheet, Grid, Body, Rail }
+/// Which part has the keyboard. With `None` there is no caret anywhere.
+pub enum Part { None, Line, Sheet, Grid, Body }
 
 /// What a request is doing, or how it ended.
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
+pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find, Rename, Delete, KeepAnswer, NewEnv, Type, Copy, Forget, NewFolder, RenameFolder, DeleteFolder, Import, Export }
+pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find, Rename, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, NewFolder, RenameFolder, DeleteFolder, Color, Import, Export }
 
 /// Asked in a small box at the button it belongs to. The others take the whole bar.
-pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Forget | .NewFolder | .RenameFolder | .DeleteFolder => true, _ => false } }
+pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .Forget | .NewFolder | .RenameFolder | .DeleteFolder | .Color => true, _ => false } }
 
 /// Small boxes with nothing but a line to type in.
-pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewFolder || ask == .RenameFolder }
+pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar || ask == .NewFolder || ask == .RenameFolder }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, Headers, Raw, Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Done, Panel, Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, RailNames, RailLog, DiscardButton }
+pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, Headers, Raw, Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Sweep(u64), Leave(u64), CopyAnswer }
 
 /// What a suggestion at the caret puts in the text.
 @derive(Copy, Eq)
@@ -43,6 +44,9 @@ pub enum Effect {
     /// Asks for a file with the system's own window.
     PickFile { save: bool, name: str },
     Import(str),
+    /// The same, from text that was pasted or received.
+    ImportText(str),
+    SetVar { name: str, value: str },
     Export { path: str, folder: str },
     MakeFolder(str),
     RenameFolder { from: str, to: str },
@@ -60,6 +64,9 @@ pub enum Effect {
     OpenEnv(str),
     SaveEnv { name: str, plain: str, hidden: str },
     Curl(curlew.request.Request),
+    /// Sends one of the open sweep.
+    Shoot(u64),
+    Code { request: curlew.request.Request, python: bool },
     /// The theme or the size changed.
     Settings,
     /// Shows `menu` at the pointer; `picked` says what became of it.
@@ -70,7 +77,7 @@ pub enum Effect {
 
 /// How the pointer looks.
 @derive(Copy, Eq)
-pub enum Cursor { Arrow, Text, Hand, Sides }
+pub enum Cursor { Arrow, Text, Hand, Sides, Rows }
 
 /// What a row of the right-click menu does.
 @derive(Eq)
@@ -85,6 +92,8 @@ pub enum Pick {
     OpenAnd(str, Cmd),
     Again(u64),
     AgainAndSend(u64),
+    /// One of the ways to copy the request.
+    CopyAs(u64),
     Copy(str),
     Variable(str),
     NewIn(str),
@@ -94,6 +103,10 @@ pub enum Pick {
     CloseOthers(u64),
     DiscardTab(u64),
     ExportFolder(str),
+    /// A value of the answer, and the name it had there.
+    AsVariable(str, str),
+    SendAll(str),
+    ImportText(str),
 }
 
 /// `kind` tells the rows of the command panel apart: 0 a command, 1 a request, 2 an environment.
@@ -128,6 +141,13 @@ pub struct App {
     sheet_top: u64 = 0
     /// The request shows as a table: its rows, the text they were read from, and the cell with the caret.
     grid: bool = false
+    /// Which part of the request the table shows, how high the lower half is when that was chosen, and its first row.
+    pane: u64 = 0
+    made_top: u64 = 0
+    /// Which half the panel of the answer shows, once it was chosen: the request as it's sent, or what came back.
+    half: Option<bool> = Option.None
+    /// What `asks` said when it was last drawn.
+    asked: bool = false
     pairs: Vec<Pair> = []
     pairs_of: str = ""
     grid_top: u64 = 0
@@ -152,6 +172,8 @@ pub struct App {
     hint_from: u64 = 0
     /// A variable that the environment needs, once the panel is open.
     wanted: str = ""
+    /// A value from the answer that waits for a name.
+    taken: str = ""
     /// The layout that the columns are leaving, and since when.
     glide: Option<Glide> = Option.None
     /// The bird is in the bar at the top; a Mac has it in the title bar.
@@ -189,12 +211,20 @@ pub struct App {
     folders: Vec<str> = []
     /// Folders that are closed in the list, and the rows it has now.
     shut: Vec<str> = []
+    /// The collection that the list shows; everything when it's empty. And the first icon of a collection that shows.
+    only: str = ""
+    /// Colours that were chosen for collections; the others get one from their name.
+    colors: Vec<(str, u64)> = []
+    dock_top: u64 = 0
     branches: Vec<Branch> = []
     /// A request on its way to a folder: where the pointer is.
     carry: Option<(i64, i64)> = Option.None
     /// A tab on its way: where in it the pointer took it, and where that would put its left side.
     grip: i64 = 0
     tab_x: Option<i64> = Option.None
+    /// Tabs that make room or close up: where they were, and since when.
+    tabs_from: Vec<(i64, i64)> = []
+    tabs_at: u64 = 0
     /// The folder a question is about, and the one a new request goes into.
     folder: str = ""
     place: str = ""
@@ -221,6 +251,16 @@ pub struct App {
     wrap: bool = true
     plain: bool = true
     head_rows: u64 = 0
+    /// The coloured parts of a page.
+    marks: Vec<Mark> = []
+    /// What the tab on show is; for anything but a request, the request's own parts are empty.
+    page: Page = Page.Request
+    from_new: bool = false
+    /// The setting that the arrow keys change.
+    setting: u64 = 0
+    /// The time of day, for the ages in the history, and when those were last drawn.
+    wall: i64 = 0
+    aged: u64 = 0
     headers: bool = false
     raw: bool = false
     top: u64 = 0
@@ -230,6 +270,11 @@ pub struct App {
     needle: str = ""
 
     list: Option<List> = Option.None
+    sweep: Sweep = Sweep {}
+    leave: Leave = Leave {}
+    /// Save and the plus after the tabs come and go with these: something to save, an empty new request.
+    saves: bool = false
+    spare: bool = true
     notice: str = ""
     problem: str = ""
     hover: Zone = Zone.None
@@ -237,6 +282,8 @@ pub struct App {
     /// When and where the button last went down, to tell a double click.
     pressed_at: u64 = 0
     pressed_spot: Rect = Rect {}
+    /// The second press of a double click on a name; it counts once the button is up again without a drag.
+    twice: bool = false
     leaving: bool = false
     /// The open right-click menu.
     menu: Vec<(str, Pick)> = []
@@ -250,9 +297,16 @@ pub struct App {
 
 pub const CELL: i64 = 8
 pub const ROW: i64 = 22
+/// The method's button at the start of the line at the top, and where the address starts after it.
+pub const METHOD_W: i64 = 84
+pub const LINE_X: i64 = 94
 
 /// Below this width the list on the left has no place of its own.
-priv const NARROW: i64 = 760
+pub const NARROW: i64 = 760
+/// From this width on the answer is beside the request, and not under it.
+pub const WIDE: i64 = 960
+/// The line over the answer with its status, time and size.
+pub const RESULT: i64 = 34
 
 /// Room at the bottom of the card for what is wrong.
 pub const NOTE: i64 = 24
@@ -261,13 +315,13 @@ pub const NOTE: i64 = 24
 priv const LEAST_CARD: i64 = 392
 
 /// How long columns take to move.
-priv const GLIDE: u64 = 160_000_000
+pub const GLIDE: u64 = 160_000_000
 
 pub struct Glide { from: Layout, at: u64 }
 
 pub struct Layout {
-    rail: Rect, rail_button: Rect, field: Rect, method: Rect, env: Rect, send: Rect,
-    card: Rect, tools: Rect, grid: Rect, sheet: Rect, status: Rect, body: Rect, footer: Rect, commands: Rect, list: Rect,
+    rail: Rect, rail_button: Rect, field: Rect, method: Rect, env: Rect, save: Rect, send: Rect,
+    card: Rect, grid: Rect, sheet: Rect, made: Rect, status: Rect, body: Rect, footer: Rect, commands: Rect, list: Rect,
     /// The list on the left has a place of its own.
     docked: bool,
     /// Where the card and the answer start, how far the list on the left reaches, and whether the answer is under the card.
@@ -277,66 +331,110 @@ pub struct Layout {
 pub fn App.layout(a: App) -> Layout {
     let (w, h) = (a.w, a.h)
     let docked = a.rail && w >= NARROW
-    let r: i64 = if !docked { 0 } else if a.rail_w > 0 { std.num.max(184, std.num.min(a.rail_w, std.num.min(440, w - 560))) } else if w < 1100 { 216 } else { 248 }
-    let x0: i64 = if docked { r } else { (if a.bird { 44 } else { 8 }) + if w < NARROW { 36 } else { 64 } }
-    let cx: i64 = if docked { r } else { 12 }
+    let r: i64 = if !docked { 0 } else if a.rail_w > 0 { std.num.max(184 + DOCK, std.num.min(a.rail_w, std.num.min(440 + DOCK, w - 560))) } else if w < 1100 { 248 } else { 288 }
+    let x0: i64 = if docked { r } else if w >= NARROW { DOCK + 4 } else { (if a.bird { 44 } else { 8 }) + 36 }
+    let cx: i64 = if docked { r } else if w >= NARROW { DOCK + 4 } else { 12 }
     let env_w = std.num.max(std.num.min(74 + a.env_label().len().to_i64() * CELL, 200), 88)
     let send = rect(w - 108, 8, 96, 40)
-    let env = rect(send.x - 8 - env_w, 8, env_w, 40)
+    let save = rect(send.x - 72, 8, 64, 40)
+    // It counts for every request, so it's beside the tabs
+    let env = rect(w - 12 - env_w, if a.bird { 56 } else { 1 - TITLE }, env_w, 30)
     // A list takes the whole bar
     let asking = a.asks_in_bar()
-    let field = rect(x0, 8, if asking { w - 12 - x0 } else { env.x - 8 - x0 }, 40)
+    // Save is there only while there is something to save
+    let saves = !asking && a.edited()
+    let field = rect(x0, 8, if asking { w - 12 - x0 } else if saves { save.x - 8 - x0 } else { send.x - 8 - x0 }, 40)
     let footer = rect(0, h - 28, w, 28)
-    let wide = w >= 960
-    let tools_h: i64 = 32
+    let wide = w >= WIDE
     let card_w = if a.answer_off { w - cx - 12 } else if wide { std.num.max(LEAST_CARD, std.num.min(if a.card_w > 0 { a.card_w } else { std.num.min((w - r) * 39 / 100, 560) }, w - cx - 340)) } else { w - cx - 12 }
     let lines = std.num.min(std.num.max(a.sheet_rows((card_w - 56) / CELL).len(), 3), 8).to_i64() + if a.grid { 8 } else { 0 }
-    let card_h = if wide || a.answer_off { h - 92 - a.strip_h() } else { std.num.min(54 + tools_h + NOTE + ROW * lines, (h - 84 - a.strip_h()) / 2) }
+    // Under the request, a hidden answer leaves its top line, with the button that brings it back
+    let card_h = if wide { h - 92 - a.strip_h() } else if a.answer_off { h - 136 - a.strip_h() } else { std.num.min(54 + NOTE + ROW * lines, (h - 84 - a.strip_h()) / 2) }
     let card = rect(cx, 56 + a.strip_h(), card_w, card_h)
-    // The table takes what it needs, but leaves room for the body
-    let top = card.y + 37 + tools_h
-    let room = card.h - 38 - tools_h - NOTE
-    let form = a.grid && is_form(parts_of(a.request_text()).0)
-    let grid_h: i64 = if !a.grid { 0 } else if form { room } else { std.num.min(a.grid_height(), std.num.max(room - std.num.max(room * 4 / 10, 96), 0)) }
-    let above: i64 = if a.grid { grid_h + 26 } else { 0 }
+    let top = card.y + 37
+    let room = card.h - 38 - NOTE
+    let above: i64 = if a.grid && a.pane >= SIGN_IN { CHOICE } else { 0 }
+    let edit = rect(card.x, top + above, card.w, room - above)
+    let text = !a.grid || (a.pane == BODY && !is_form(parts_of(a.request_text()).0))
     let ax: i64 = if wide { cx + card_w + 8 } else { cx }
-    let ay: i64 = if wide { 56 + a.strip_h() } else { 56 + a.strip_h() + card_h }
-    let rail = if docked { rect(0, 56, r - 8, h - 84) } else if a.over && w < NARROW { rect(0, 56, 256, h - 84) } else { Rect {} }
+    let ay: i64 = if wide { 56 + a.strip_h() } else { 64 + a.strip_h() + card_h }
+    let rail = if docked { rect(DOCK, a.side_y(), r - 8 - DOCK, h - 28 - a.side_y()) } else if a.over && w < NARROW { rect(DOCK, 56, 248, h - 84) } else { Rect {} }
+    if a.page != .Request {
+        // Everything between the bar and the footer; a list in the bar pushes it down
+        let y = if a.bird || asking { 56 + a.strip_h() } else { 8 }
+        let card = rect(cx, y, w - cx - 12, h - 36 - y)
+        return Layout {
+            docked, rail, rail_to: if rail.is_empty() { if w >= NARROW { DOCK } else { 0 } } else { rail.x + rail.w }, left: cx, edge: w, stacked: false,
+            rail_button: if w >= NARROW { Rect {} } else { rect(if a.bird { 44 } else { 8 }, 14, 28, 28) },
+            field: if asking { field } else { Rect {} }, method: if asking { rect(field.x, 8, METHOD_W, 40) } else { Rect {} }, env, save: Rect {}, send: Rect {}, card,
+            grid: Rect {}, sheet: Rect {}, made: Rect {}, status: Rect {}, body: Rect {}, footer, commands: rect(w - 80, h - 27, 68, 26), list: rect(x0, 52, w - x0 - 12, 0),
+        }
+    }
     Layout {
-        docked, rail, rail_to: rail.w, left: cx, edge: if a.answer_off { w } else { ax }, stacked: !wide && !a.answer_off,
-        rail_button: rect(if docked { r - 68 } else if a.bird { 44 } else { 8 }, 14, 28, 28),
-        field, method: rect(field.x, 8, 68, 40), env: if asking { Rect {} } else { env }, send: if asking { Rect {} } else { send }, card,
-        tools: rect(card.x, card.y + 37, card.w, tools_h),
-        grid: rect(card.x, top, card.w, grid_h),
-        sheet: if form { Rect {} } else { rect(card.x, top + above, card.w, room - above) },
-        status: if a.answer_off { Rect {} } else { rect(ax, ay, w - ax, 40) },
-        body: if a.answer_off { Rect {} } else { rect(ax, ay + 42, w - ax - 8, h - 36 - ay - 42) },
-        footer, commands: rect(w - 148, h - 25, 140, 22),
+        docked, rail, rail_to: if rail.is_empty() { if w >= NARROW { DOCK } else { 0 } } else { rail.x + rail.w }, left: cx, edge: if a.answer_off && wide { w } else { ax }, stacked: !wide,
+        // Beside the icons it isn't needed
+        rail_button: if w >= NARROW { Rect {} } else { rect(if a.bird { 44 } else { 8 }, 14, 28, 28) },
+        field, method: rect(field.x, 8, METHOD_W, 40), env, save: if saves { save } else { Rect {} }, send: if asking { Rect {} } else { send }, card,
+        grid: if text { Rect {} } else { edit }, sheet: if text { edit } else { Rect {} },
+        made: if a.answer_off || !a.asks() { Rect {} } else { rect(ax, ay + 37, w - ax - 12, h - 38 - ay - 37) },
+        status: if a.answer_off && wide { Rect {} } else { rect(ax, ay, w - ax - 12, 36) },
+        body: if a.answer_off { Rect {} } else { rect(ax, ay + 37 + RESULT, w - ax - 12, h - 36 - ay - 37 - RESULT) },
+        footer, commands: rect(w - 80, h - 27, 68, 26),
         list: rect(x0, 52, w - x0 - 12, 0),
     }
 }
 
 pub fn App.asks_in_bar(a: App) -> bool { if a.list is .Some(l) { !is_small(l.ask) && l.ask != .Commands } else { false } }
 
-/// The button beside the list's that hides the answer. A narrow window has no room for it.
-pub fn App.answer_button(a: App) -> Rect {
-    let b = a.seen().rail_button
-    if a.w < NARROW { Rect {} } else { rect(b.x + 28, b.y, 28, 28) }
+/// Copies the answer; it's left out where there is no room for it.
+pub fn App.answer_copy(a: App) -> Rect {
+    let h = a.answer_tool(false)
+    if h.w == 0 || a.seen().status.w < 420 { Rect {} } else { rect(h.x - 56, h.y, 54, 24) }
 }
 
-/// The buttons over the text of the request.
-pub const TOOLS: u64 = 5
+/// What the empty line at the top says.
+pub fn App.line_hint(a: App) -> str { if a.history.is_empty() { a.last.clone() } else { "Type an address, or paste a cURL command" } }
+
+/// The button that hides the answer, in the corner over it. While a column of answers is hidden the
+/// request has that corner, and the button stays where it is.
+pub fn App.answer_button(a: App) -> Rect {
+    if a.page != .Request { return Rect {} }
+    // It doesn't glide with its column, so a second press hits it, too
+    let l = a.layout()
+    let s = if l.status.is_empty() { l.card } else { l.status }
+    rect(s.x + s.w - 34, s.y + 4, 28, 28)
+}
+
+/// What that button takes of the request's own corner.
+pub fn App.corner_w(a: App) -> i64 { if a.answer_off && a.w >= WIDE { 34 } else { 0 } }
+
+/// Over the text of the request: who asks, what the body is and what to add. In parts, the first two are over the part
+/// they are about.
+pub const TOOLS: u64 = 3
 
 pub fn App.tool_rect(a: App, i: u64) -> Rect {
-    let r = a.seen().tools
-    let wide: [i64; 5] = [70, 64, 58, 74, 56]
-    let x = r.x + 10
-    for n in 0..i { x += wide[n] + 6 }
-    if i + 1 == TOOLS { x = std.num.max(x, r.x + r.w - 66) }
-    if r.is_empty() { r } else { rect(x, r.y + 4, wide[i], 24) }
+    let r = a.seen().card
+    if r.is_empty() || i >= TOOLS || a.page != .Request { return Rect {} }
+    let end = r.x + r.w - a.corner_w()
+    if a.grid && i < 2 {
+        return if a.pane != SIGN_IN + i { Rect {} } else { rect(r.x + 8, r.y + 41, 110, 24) }
+    }
+    if a.grid && i == 2 { return Rect {} }
+    if a.grid { return Rect {} }
+    let wide: [i64; 3] = [84, 84, 30]
+    let x = end - 40
+    for n in i..TOOLS { x -= wide[n] + if n > i { 2 } else { 0 } }
+    rect(x, r.y + 7, wide[i], 24)
 }
 
-priv fn between(from: i64, to: i64, left: i64) -> i64 { to + (from - to) * left / 1000 }
+/// Headers and Raw, beside the status.
+pub fn App.answer_tool(a: App, raw: bool) -> Rect {
+    let s = a.seen().status
+    if a.answer_off || a.asks() || s.is_empty() || !(a.state is .Answered) { return Rect {} }
+    if raw { rect(s.x + s.w - 54, s.y + 42, 46, 24) } else { rect(s.x + s.w - 148, s.y + 42, 92, 24) }
+}
+
+pub fn between(from: i64, to: i64, left: i64) -> i64 { to + (from - to) * left / 1000 }
 
 /// The layout as it's drawn: columns that come or go are on their way.
 pub fn App.seen(a: App) -> Layout {
@@ -348,21 +446,21 @@ pub fn App.seen(a: App) -> Layout {
     let k = rest * rest / 1000
     let left = between(f.left, l.left, k)
     // In a window that isn't wide the answer is below, and goes down
-    let under = a.w < 960
+    let under = a.w < WIDE
     let edge = if under { left } else { between(f.edge, l.edge, k) }
     let card_w = if under { a.w - left - 12 } else { edge - 8 - left }
     let card_h = between(f.card.h, l.card.h, k)
-    let (status, body) = if l.body.is_empty() { (f.status, f.body) } else { (l.status, l.body) }
-    let y = if under { l.card.y + card_h } else { status.y }
+    let (status, body, made) = if l.body.is_empty() { (f.status, f.body, f.made) } else { (l.status, l.body, l.made) }
+    let y = if under { l.card.y + card_h + 8 } else { status.y }
     let field_x = between(f.field.x, l.field.x, k)
     Layout {
         docked: l.docked || f.docked, left, edge, rail_to: between(f.rail_to, l.rail_to, k),
         rail: if l.rail.is_empty() { f.rail } else { l.rail },
-        rail_button: rect(between(f.rail_button.x, l.rail_button.x, k), l.rail_button.y, 28, 28),
-        field: rect(field_x, l.field.y, l.field.x + l.field.w - field_x, l.field.h), method: rect(field_x, l.method.y, l.method.w, l.method.h),
+                field: rect(field_x, l.field.y, l.field.x + l.field.w - field_x, l.field.h), method: rect(field_x, l.method.y, l.method.w, l.method.h),
         stacked: under,
-        card: rect(left, l.card.y, card_w, card_h), tools: rect(left, l.tools.y, card_w, l.tools.h), grid: rect(left, l.grid.y, card_w, l.grid.h), sheet: if l.sheet.is_empty() { l.sheet } else { rect(left, l.sheet.y, card_w, std.num.max(l.sheet.h + card_h - l.card.h, 0)) },
-        status: rect(edge, y, a.w - edge, status.h), body: rect(edge, y + 42, std.num.max(a.w - edge - 8, 340), body.h),
+        card: rect(left, l.card.y, card_w, card_h), grid: if l.grid.is_empty() { l.grid } else { rect(left, l.grid.y, card_w, l.grid.h) }, sheet: if l.sheet.is_empty() { l.sheet } else { rect(left, l.sheet.y, card_w, std.num.max(l.sheet.h + card_h - l.card.h, 0)) },
+        status: rect(edge, y, std.num.max(a.w - edge - 12, 340), status.h), body: rect(edge, y + 37 + RESULT, std.num.max(a.w - edge - 12, 340), body.h),
+        made: if made.is_empty() { made } else { rect(edge, y + 37, std.num.max(a.w - edge - 12, 340), made.h) },
         ..l
     }
 }
@@ -402,7 +500,12 @@ pub fn App.gutter(a: App) -> i64 {
     std.num.max(52, 26 + 8 * digits)
 }
 
-pub fn App.touch(mut a: App, r: Rect) { if !r.is_empty() { a.dirty.push(r) } }
+/// Redraws a part, once, however often it's asked for before the next picture.
+pub fn App.touch(mut a: App, r: Rect) {
+    if r.is_empty() || a.dirty.find_index({ d => d.meet(r) == r }).is_some() { return }
+    a.dirty.retain { d => d.meet(r) != d }
+    a.dirty.push(r)
+}
 
 pub fn App.touch_all(mut a: App) {
     a.dirty.clear()
@@ -442,8 +545,9 @@ pub fn App.grow(mut a: App) {
         }
     }
     a.folders.sort()
+    if a.folders.find_index({ f => f == a.only }).is_none() { a.only = "" }
     let out: Vec<Branch> = []
-    a.branch("", 0, mut out)
+    a.branch(a.only, 0, mut out)
     a.branches = move out
 }
 
@@ -460,7 +564,9 @@ priv fn App.branch(a: App, under: str, depth: i64, mut out: Vec<Branch>) {
 pub fn App.unfold(mut a: App, name: str) {
     let was = a.shut.len()
     a.shut.retain { f => !name.starts_with("$f/") }
-    if a.shut.len() != was { a.grow() }
+    let moves = !a.only.is_empty() && !name.is_empty() && !name.starts_with("${a.only}/")
+    if moves { a.only = name[..name.find("/") ?? 0].clone() }
+    if a.shut.len() != was || moves { a.grow() }
 }
 
 /// What a name becomes when `from` is called `to`; folders take everything in them along.
@@ -474,19 +580,24 @@ pub fn App.renamed(mut a: App, from: str, to: str) {
     for i in 0..a.tabs.len() { a.tabs[i].name = moved_name(a.tabs[i].name, from, to) }
     for i in 0..a.closed.len() { a.closed[i].name = moved_name(a.closed[i].name, from, to) }
     a.shut = [moved_name(f, from, to) for f in a.shut]
+    a.only = moved_name(a.only, from, to)
+    a.colors = [(moved_name(one.0, from, to), one.1) for one in a.colors]
 }
 
 /// Where a request that is let go here would go.
 pub fn App.landing(a: App) -> Option<str> {
     let .Some(p) = a.carry else { return .None }
     let .Saved(i) = a.drag else { return .None }
-    if i >= a.names.len() || !a.layout().rail.has(p.0, p.1) { return .None }
+    if i >= a.names.len() || !(a.layout().rail.has(p.0, p.1) || a.dock().has(p.0, p.1)) { return .None }
     let to = match a.zone(p.0, p.1) {
         .Folder(f) => a.branches[f].name.clone(),
         .Saved(s) => folder_of(a.names[s].0),
-        _ => {
-            ""
+        .Dock(DOCK_ALL) => "",
+        .Dock(n) => {
+            if n < DOCK_FIRST { return .None }
+            a.collections()[n - DOCK_FIRST].clone()
         }
+        _ => a.only.clone(),
     }
     if to == folder_of(a.names[i].0) { .None } else { .Some(to) }
 }
@@ -559,13 +670,17 @@ priv fn App.add_item(mut a: App) -> bool {
 }
 
 pub fn App.submit(mut a: App) {
-    if a.state is .Sending { return }
-    a.close_env()
+    if a.state is .Sending || a.page != .Request { return }
     // What comes of it is shown there
     a.hide_answer(false)
+    a.half = .None
     a.sync()
     if a.part == .Sheet && first_of(a.sheet.text[..a.sheet.text.find("\n") ?? a.sheet.text.len()]).is_none() { return a.not_sent("The first line must be a method and an address, like: GET https://example.com") }
-    if a.line.text.trim().is_empty() { a.line.replace(a.last.clone()) }
+    if a.line.text.trim().is_empty() {
+        // Only the very first time there is one to try
+        if !a.history.is_empty() { return a.say("Type an address first") }
+        a.line.replace(a.last.clone())
+    }
     if !a.add_item() { return }
     let r = request_of(a.method, a.address(), a.request_text()) catch {
         curlew.request.Problem { text } => {
@@ -626,6 +741,8 @@ pub fn App.rebuild(mut a: App) {
     a.mark_end = 0
     a.head_rows = 0
     a.plain = true
+    a.marks.clear()
+    let page: Option<u64> = Option.None
     let out = std.bytes.Bytes.new()
     if a.headers && a.answer.status > 0 {
         out.push_str("HTTP ${a.answer.status} ${reason(a.answer.status)}\n")
@@ -641,10 +758,12 @@ pub fn App.rebuild(mut a: App) {
             out.push_bytes(pretty)
             a.plain = false
         } else {
+            if a.answer.is_markup() && a.answer.body.len() <= MOST_MARKED { page = .Some(out.len()) }
             out.push_bytes(curlew.paint.safe(a.answer.body))
         }
     }
     a.shown = out.into_str_lossy()
+    if page is .Some(from) { a.marks = marks_of(a.shown, from) }
     a.lay_out()
 }
 
@@ -667,6 +786,7 @@ pub fn App.lay_out(mut a: App) {
             let from = whole[n].to_u64()
             let to = if n + 1 < whole.len() { whole[n + 1].to_u64() - 1 } else { a.shown.len() }
             a.starts.push(whole[n])
+            if !a.numbers.is_empty() { a.numbers.push(n.to_u32()) }
             if to > from + cols {
                 // Rows before this one get their numbers now that they are needed
                 while a.numbers.len() < a.starts.len() { a.numbers.push(a.numbers.len().to_u32()) }
@@ -675,7 +795,7 @@ pub fn App.lay_out(mut a: App) {
                     a.starts.push(from.to_u32())
                     a.numbers.push(n.to_u32())
                 }
-            } else if !a.numbers.is_empty() { a.numbers.push(n.to_u32()) }
+            }
         }
         a.side = 0
     }
@@ -719,6 +839,10 @@ pub fn App.row(a: App, i: u64) -> (u64, u64) {
 /// Moves time on. While a request runs, the loop calls this so the counter can move.
 pub fn App.tick(mut a: App, now: u64) {
     a.now = now
+    if a.shows_ages() && now >= a.aged + MINUTE {
+        a.aged = now
+        a.touch(a.layout().rail)
+    }
     if a.peek_at > 0 && now >= a.peek_at {
         a.peek_at = 0
         a.touch(a.peek_box())
@@ -728,13 +852,17 @@ pub fn App.tick(mut a: App, now: u64) {
         a.trouble = std.mem.replace(mut a.found, Option.None)
         a.touch(a.layout().card)
     }
+    if !a.tabs_from.is_empty() {
+        if now >= a.tabs_at + GLIDE { a.tabs_from.clear() }
+        a.touch(a.tab_strip())
+    }
     if a.glide is .Some(g) {
         if now >= g.at + GLIDE { a.glide = .None }
         a.touch_all()
     }
     if !(a.state is .Sending) || now < a.started + 300_000_000 { return }
     let l = a.layout()
-    if a.slow { a.touch(l.status) } else {
+    if a.slow { a.touch(rect(l.status.x, l.status.y, l.status.w, 37 + RESULT)) } else {
         a.slow = true
         a.touch(l.send)
         a.touch(rect(l.status.x, l.status.y, l.status.w, a.h - l.status.y - 28))
@@ -742,11 +870,27 @@ pub fn App.tick(mut a: App, now: u64) {
 }
 
 /// How long the loop may sleep, or `None` for until something happens.
+priv const MINUTE: u64 = 60_000_000_000
+
+priv fn App.shows_ages(a: App) -> bool { a.log && !a.history.is_empty() && !a.layout().rail.is_empty() }
+
+/// How long ago something was sent, as short as it goes; after a week the date.
+pub fn age(at: str, wall: i64) -> str {
+    let then = std.time.parse_rfc3339(at) catch { std.Malformed { .. } => return "" }
+    let minutes = std.num.max(wall - then.ns, 0) / 60_000_000_000
+    if minutes < 1 { return "now" }
+    if minutes < 60 { return "${minutes}m" }
+    if minutes < 1440 { return "${minutes / 60}h" }
+    if minutes < 10_080 { return "${minutes / 1440}d" }
+    let month = std.text.parse_i64(at[5..7]) ?? 1
+    "${std.text.parse_i64(at[8..10]) ?? 1} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(std.num.max(month, 1) - 1).to_u64() % 12]}"
+}
+
 pub fn App.wait(a: App) -> Option<u64> {
-    if a.glide.is_some() { return .Some(8_000_000) }
+    if a.glide.is_some() || !a.tabs_from.is_empty() { return .Some(8_000_000) }
     if a.peek.is_some() && a.peek_at > 0 { return .Some(std.num.min(std.num.max(a.peek_at, a.now + 1_000_000) - a.now, 100_000_000)) }
     if a.check_at > 0 { return .Some(std.num.min(std.num.max(a.check_at, a.now + 1_000_000) - a.now, 100_000_000)) }
-    if !(a.state is .Sending) { .None } else if a.slow { .Some(100_000_000) } else { .Some(a.started + 300_000_000 - std.num.min(a.now, a.started + 299_000_000)) }
+    if !(a.state is .Sending) { if a.shows_ages() { .Some(a.aged + MINUTE - std.num.min(a.now, a.aged + MINUTE - 1)) } else { .None } } else if a.slow { .Some(100_000_000) } else { .Some(a.started + 300_000_000 - std.num.min(a.now, a.started + 299_000_000)) }
 }
 
 // ---------------------------------------------------------------- opening and saving
@@ -762,6 +906,7 @@ pub fn App.show(mut a: App, name: str, r: curlew.request.Request) {
         return
     }
     a.make_room()
+    a.half = .None
     a.state = .Nothing
     a.answer = curlew.send.Answer { status: 0, url: "" }
     a.bare = false
@@ -773,6 +918,7 @@ pub fn App.show(mut a: App, name: str, r: curlew.request.Request) {
     a.unfold(name)
     a.saved = if name.is_empty() { "" } else { r.to_text() }
     a.set(r.method, r.url, sheet_of(r))
+    a.first_pane()
     if a.closed.find_index({ c => c.name == name && c.edited && !name.is_empty() }) is .Some(i) {
         let c = a.closed.remove(i) catch { std.NotFound { .. } => return }
         a.saved = c.saved.clone()
@@ -798,6 +944,18 @@ priv fn App.set(mut a: App, method: str, line: str, sheet: str) {
     a.touch_all()
 }
 
+/// The saved requests that are open, and the place of the one on show.
+pub fn App.open_names(a: App) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for i in 0..a.tab_count() {
+        let name = if i == a.tab { a.name.clone() } else { a.tabs[i].name.clone() }
+        if i == a.tab { at = out.len() }
+        if !name.is_empty() { out.push(name) }
+    }
+    (out, at)
+}
+
 pub fn App.saved_as(mut a: App, name: str, text: str) {
     a.name = name.clone()
     a.saved = text.clone()
@@ -811,9 +969,10 @@ pub fn App.saved_as(mut a: App, name: str, text: str) {
     }
     a.say("Saved $name")
     a.touch_all()
+    a.leave_on()
 }
 
-priv fn App.save(mut a: App) {
+fn App.save(mut a: App) {
     if a.name.is_empty() { return a.ask(.SaveAs) }
     if !a.add_item() { return }
     a.effects.push(.Save { name: a.name.clone(), text: a.file_text() })
@@ -823,7 +982,7 @@ priv fn App.save(mut a: App) {
 
 /// The `{{variable}}` the caret is in, and what it stands for.
 priv fn App.find_tip(a: App) -> str {
-    if a.vars_open() || a.list.is_some() || (a.part != .Line && a.part != .Sheet && a.part != .Grid) { return "" }
+    if a.page != .Request || a.list.is_some() || (a.part != .Line && a.part != .Sheet && a.part != .Grid) { return "" }
     let (text, at) = if a.part == .Line { (a.line.text.clone(), a.line.caret) } else if a.part == .Grid { (a.cell.text.clone(), a.cell.caret) } else { (a.sheet.text.clone(), a.sheet.caret) }
     let from = text[..at].rfind("{{") catch { std.NotFound {} => return "" }
     let to = text.find_from("}}", from) catch { std.NotFound {} => return "" }
@@ -840,6 +999,7 @@ priv fn App.check(mut a: App) {
     if a.sheet.text == a.checked && with == a.checked_with { return }
     a.checked = a.sheet.text.clone()
     a.checked_with = with
+    a.touch(a.layout().made)
     a.found = trouble_in(a.sheet.text, names, a.env)
     a.check_at = if a.found.is_some() { a.now + 500_000_000 } else { 0 }
     if a.trouble.is_some() {
@@ -849,9 +1009,21 @@ priv fn App.check(mut a: App) {
 }
 
 pub fn App.note_tip(mut a: App) {
+    a.leave_check()
     a.sync()
     a.fresh()
     a.check()
+    let (saves, spare) = (a.edited(), a.is_blank())
+    if saves != a.saves || spare != a.spare {
+        a.saves = saves
+        a.spare = spare
+        a.touch(rect(0, 0, a.w, 56))
+        a.touch(a.tab_strip())
+    }
+    if a.asks() != a.asked {
+        a.asked = !a.asked
+        a.touch_all()
+    }
     let tip = a.find_tip()
     if tip != a.tip {
         a.tip = tip
@@ -864,9 +1036,8 @@ pub fn App.note_tip(mut a: App) {
 pub fn App.ask(mut a: App, ask: Ask) {
     let query = Edit {}
     // These are about the request, not about the environment on the card
-    if ask == .Type || ask == .Copy {
-        a.close_env()
-    }
+    if ask == .Type || ask == .Copy || ask == .Auth || ask == .Add { a.close_env() }
+    if a.grid && (ask == .Auth || ask == .Type) { a.turn_pane(if ask == .Auth { SIGN_IN } else { BODY }) }
     a.no_hints()
     if ask == .Rename { query = Edit.of(a.name) }
     if ask == .RenameFolder { query = Edit.of(a.folder) }
@@ -882,6 +1053,7 @@ pub fn App.ask(mut a: App, ask: Ask) {
     a.sure = ""
     a.list = .Some(List { ask, query })
     a.refill()
+    if ask == .Auth { a.pick(a.auth_label().1) }
     if (ask == .Env || ask == .Method) && a.list is .Some(l) {
         let now = if ask == .Env { a.env.clone() } else { a.word() }
         a.pick(l.rows.find_index({ row => row.name == (if ask == .Env && now.is_empty() { "none" } else { now }) }) ?? 0)
@@ -895,9 +1067,9 @@ priv fn App.export_name(a: App) -> str { "${if a.folder.is_empty() { a.store.clo
 priv fn commands() -> Vec<(str, str, Cmd)> {
     [
         ("New request", "Ctrl N", Cmd.New), ("Close this tab", "Ctrl W", Cmd.Close), ("Bring back the closed tab", "Ctrl Shift T", Cmd.Reopen), ("Next tab", "Ctrl Tab", Cmd.NextTab), ("Previous tab", "Ctrl Shift Tab", Cmd.LastTab), ("Discard the changes", "Alt U", Cmd.Discard), ("Open a saved request", "Ctrl P", Cmd.Open), ("Save", "Ctrl S", Cmd.Save),
-        ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit variables", "Ctrl Shift E", Cmd.EditEnv),
+        ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit variables", "Ctrl Shift E", Cmd.EditEnv), ("Settings", "Ctrl ,", Cmd.Settings),
         ("History", "Ctrl H", Cmd.History),
-        ("New environment", "", Cmd.NewEnv), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman collection", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
+        ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman or OpenAPI file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header off or on", "Ctrl /", Cmd.Turn), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
         ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
         ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Older in the history", "Alt Up", Cmd.Older), ("Newer in the history", "Alt Down", Cmd.Newer), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Show or hide the answer", "Alt R", Cmd.Answer), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
         ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Quit", "Ctrl Q", Cmd.Quit),
@@ -913,7 +1085,12 @@ priv fn fits(s: str, q: str) -> bool {
 
 priv const TYPES: [(str, str); 5] = [("JSON", "application/json"), ("Form", "application/x-www-form-urlencoded"), ("Text", "text/plain"), ("XML", "application/xml"), ("No body", "")]
 
-priv const COPIES: [str; 5] = ["The whole request", "The first line", "The address", "The body", "A cURL command"]
+priv const ADDS: [(str, str); 4] = [("Header", "Alt A"), ("Query parameter", "Alt P"), ("Variable", "Alt V"), ("Format the body", "Alt J")]
+
+priv const MORE: [(str, str); 4] = [("Send all", "Alt S"), ("New folder", "Ctrl Shift N"), ("Import", "Ctrl O"), ("Export all", "Ctrl Shift O")]
+
+/// After the word "Copy".
+priv const COPIES: [str; 7] = ["Whole Request", "First Line", "Address", "Body", "as cURL", "as JavaScript (fetch)", "as Python (requests)"]
 
 /// The rows that match what is typed.
 priv fn App.refill(mut a: App) {
@@ -966,11 +1143,15 @@ priv fn App.refill(mut a: App) {
         .Delete => for one in ["Keep it", "Delete ${a.name}"] { rows.push(Choice { name: one.clone() }) },
         .Forget => for one in ["Keep it", "Clear the history"] { rows.push(Choice { name: one.clone() }) },
         .Type => for i in 0..TYPES.len() { if hit(TYPES[i].0, q) { rows.push(Choice { name: TYPES[i].0.clone(), note: TYPES[i].1.clone(), at: i }) } },
-        .Rename | .KeepAnswer | .NewEnv | .NewFolder | .RenameFolder | .Import | .Export => {}
+        .Auth => for i in 0..AUTHS.len() { if hit(AUTHS[i].0, q) { rows.push(Choice { name: AUTHS[i].0.clone(), note: AUTHS[i].1.clone(), at: i }) } },
+        .Add => for i in 0..ADDS.len() { if hit(ADDS[i].0, q) { rows.push(Choice { name: ADDS[i].0.clone(), note: ADDS[i].1.clone(), at: i }) } },
+        .More => for i in 0..MORE.len() { if hit(MORE[i].0, q) { rows.push(Choice { name: MORE[i].0.clone(), note: MORE[i].1.clone(), at: i }) } },
+        .Rename | .KeepAnswer | .NewEnv | .NewVar | .NewFolder | .RenameFolder | .Import | .Export => {}
         .DeleteFolder => {
             let count = [n.0.clone() for n in a.names if n.0.starts_with("${a.folder}/")].len()
             for one in ["Keep it", if count == 0 { "Delete ${a.folder}" } else { "Delete it and $count request${if count == 1 { "" } else { "s" }}" }] { rows.push(Choice { name: one.clone() }) }
         }
+        .Color => for i in 0..COLORS.len() { if hit(COLORS[i], q) { rows.push(Choice { name: COLORS[i].clone(), at: i }) } },
         .Copy => for i in 0..COPIES.len() { if hit(COPIES[i], q) { rows.push(Choice { name: COPIES[i].clone(), at: i }) } },
         .Method => for m in METHODS { if hit(m, q) { rows.push(Choice { name: m.clone() }) } },
     }
@@ -981,6 +1162,22 @@ pub fn who(by: str) -> str { match by { "mcp" => "agent", "window" => "you", _ =
 
 /// Rows a list shows at once; fewer in a low window.
 pub fn App.list_rows(a: App) -> u64 { std.num.max(std.num.min((a.h - (if a.list is .Some(l) && l.ask == .Commands { 190 } else if a.list.is_some() && !a.asks_in_bar() { 230 } else { 105 })) / 30, 12), 1).to_u64() }
+
+priv fn App.copy_as(mut a: App, way: u64) {
+    let text = a.file_text()
+    let (_, body) = parts_of(a.request_text())
+    match way {
+        0 => a.effects.push(.Clip(text)),
+        1 => a.effects.push(.Clip(text[..text.find("\n") ?? text.len()].clone())),
+        2 => a.effects.push(.Clip(a.address())),
+        3 => a.effects.push(.Clip(body)),
+        4 => a.run(.Curl),
+        _ => {
+            let r = request_of(a.method, a.address(), a.request_text()) catch { curlew.request.Problem { text } => return a.say(text) }
+            a.effects.push(.Code { request: r, python: way == 6 })
+        }
+    }
+}
 
 priv fn App.choose(mut a: App, send: bool) {
     let .Some(l) = a.list else { return }
@@ -1009,6 +1206,12 @@ priv fn App.choose(mut a: App, send: bool) {
         if typed.is_empty() { return }
         a.list = .None
         a.effects.push(if ask == .Import { .Import(typed) } else { .Export { path: typed, folder: a.folder.clone() } })
+        return a.touch_all()
+    }
+    if ask == .NewVar {
+        if typed.is_empty() || typed.starts_with("#") || !is_name(typed) { return a.say("A name can't have spaces or signs like : = / in it") }
+        a.list = .None
+        a.effects.push(.SetVar { name: typed, value: std.mem.take(mut a.taken) })
         return a.touch_all()
     }
     if ask == .NewFolder || ask == .RenameFolder {
@@ -1072,19 +1275,18 @@ priv fn App.choose(mut a: App, send: bool) {
             a.sheet.go(a.sheet.text.len(), false)
             a.keep_caret()
         }
-        .Copy => {
-            let text = a.file_text()
-            let (_, body) = parts_of(a.request_text())
-            match row.at {
-                0 => a.effects.push(.Clip(text)),
-                1 => a.effects.push(.Clip(text[..text.find("\n") ?? text.len()].clone())),
-                2 => a.effects.push(.Clip(a.address())),
-                3 => a.effects.push(.Clip(body)),
-                _ => a.run(.Curl),
-            }
+        .Auth => a.set_auth(row.at),
+        .More => a.run([Cmd.Sweep, Cmd.NewFolder, Cmd.Import, Cmd.Export][row.at]),
+        .Add => a.run([Cmd.Header, Cmd.Param, Cmd.Var, Cmd.Tidy][row.at]),
+        .Copy => a.copy_as(row.at),
+        .Color => {
+            a.colors.retain { one => one.0 != a.folder }
+            if row.at > 0 { a.colors.push((a.folder.clone(), row.at - 1)) }
+            a.effects.push(.Settings)
+            a.touch_all()
         }
         .DeleteFolder => if at == 1 { a.effects.push(.RemoveFolder(a.folder.clone())) },
-        .SaveAs | .Rename | .KeepAnswer | .NewEnv | .NewFolder | .RenameFolder | .Import | .Export => {}
+        .SaveAs | .Rename | .KeepAnswer | .NewEnv | .NewVar | .NewFolder | .RenameFolder | .Import | .Export => {}
     }
 }
 
@@ -1139,21 +1341,34 @@ priv fn App.again(mut a: App, i: u64) {
     a.saved = a.file_text()
 }
 
+/// What can only be done with a request on show.
+priv fn of_request(c: Cmd) -> bool {
+    match c {
+        .SaveAs | .Method | .Curl | .CopyAnswer | .Headers | .Raw | .Find | .Next | .Before | .Rename | .Delete | .KeepAnswer | .Header | .Param | .Type | .Var | .CopyAs | .Auth | .Tidy | .Turn | .Made | .Duplicate | .Discard | .Answer => true,
+        _ => false,
+    }
+}
+
 pub fn App.run(mut a: App, c: Cmd) {
-    if a.vars_open() && c != .Paste && c != .Theme && c != .Larger && c != .Smaller && c != .NewEnv {
+    if a.page != .Request {
         a.close_env()
-        if c == .EditEnv || c == .Save { return }
+        // Asked for once more, a page goes away
+        if c == (if a.page == .Variables { .EditEnv } else { .Settings }) { return a.leave_page() }
+        if c == .Save { return }
+        if of_request(c) { return a.say("There is no request in this tab") }
     }
     match c {
         .New => {
             a.show("", curlew.request.Request {})
             a.method = ""
+            a.place = a.only.clone()
         }
         .Open => a.ask(.Open),
         .Save => a.save(),
         .SaveAs => a.ask(.SaveAs),
         .Env => a.ask(.Env),
-        .History => a.ask(.History),
+        // It's the list on the left, unless there is no room for one
+        .History => if a.w < NARROW { a.ask(.History) } else { a.dock_pressed(DOCK_LOG) },
         .Method => a.ask(.Method),
         .Paste => a.effects.push(.Paste),
         .Curl => {
@@ -1171,6 +1386,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         }
         .Follow => {
             a.follow = !a.follow
+            a.effects.push(.Settings)
             a.say(if a.follow { "Redirects are followed" } else { "Redirects are shown, not followed" })
         }
         .Rail => {
@@ -1188,6 +1404,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         }
         .Find => a.ask(.Find),
         .EditEnv => a.edit_env(""),
+        .Settings => a.go_page(.Settings),
         .Rename | .Delete => {
             if a.name.is_empty() { return a.say("This request isn't saved yet") }
             a.ask(if c == .Rename { .Rename } else { .Delete })
@@ -1195,15 +1412,20 @@ pub fn App.run(mut a: App, c: Cmd) {
         .All => a.ask(.Commands),
         .Answer => a.hide_answer(!a.answer_off),
         .Grid => a.turn_grid(),
+        .Made => a.turn_half(!a.asks()),
         .Header => a.start_header(),
         .Param => a.start_param(),
         .Type => a.ask(.Type),
         .Var => a.start_var(),
         .CopyAs => a.ask(.Copy),
+        .Auth => a.ask(.Auth),
+        .Tidy => a.tidy_body(),
+        .Sweep => a.open_sweep(if a.name.is_empty() { a.place.clone() } else { folder_of(a.name) }),
+        .Turn => a.turn_line(),
         .NewEnv => a.ask(.NewEnv),
         .Forget => a.ask(.Forget),
         .NewFolder => {
-            a.folder = ""
+            a.folder = a.only.clone()
             a.ask(.NewFolder)
         }
         .Duplicate => {
@@ -1219,7 +1441,7 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.folder = ""
             a.export()
         }
-        .Close => a.close_tab(a.tab),
+        .Close => a.leave_tab(a.tab),
         .Reopen => a.reopen(),
         .NextTab => a.step_tab(false),
         .LastTab => a.step_tab(true),
@@ -1229,6 +1451,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .KeepAnswer => if a.state is .Answered && !a.bare { a.ask(.KeepAnswer) } else { return a.say("There is no answer to save") },
         .Wrap => {
             a.wrap = !a.wrap
+            a.effects.push(.Settings)
             a.lay_out()
             a.say(if a.wrap { "Long lines are wrapped" } else { "Long lines run on. Left and Right move sideways" })
         }
@@ -1236,13 +1459,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Before => a.match_before(),
         .Quit => {
             a.close_env()
-            let n = a.unsaved()
-            if n > 0 && !a.leaving {
-                a.leaving = true
-                if n > 1 || !a.edited() { return a.say("$n ${if n == 1 { "tab has" } else { "tabs have" }} unsaved changes. Quit again to lose them") }
-                return a.say("${a.name} has unsaved changes. Quit again to lose them, or save with ${key_names("Ctrl S")}")
-            }
-            a.effects.push(.Quit)
+            a.leave_all()
         }
     }
     a.touch_all()
@@ -1250,15 +1467,15 @@ pub fn App.run(mut a: App, c: Cmd) {
 
 // ---------------------------------------------------------------- keys
 
-priv fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
-    if m.alt && !m.ctrl { return match letter { "m" => .Some(.Method), "z" => .Some(.Wrap), "v" => .Some(.Var), "a" => .Some(.Header), "p" => .Some(.Param), "t" => .Some(.Type), "c" => .Some(.CopyAs), "g" => .Some(.Grid), "u" => .Some(.Discard), "r" => .Some(.Answer), _ => .None } }
+fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
+    if m.alt && !m.ctrl { return match letter { "m" => .Some(.Method), "z" => .Some(.Wrap), "v" => .Some(.Var), "a" => .Some(.Header), "p" => .Some(.Param), "t" => .Some(.Type), "c" => .Some(.CopyAs), "l" => .Some(.Auth), "j" => .Some(.Tidy), "s" => .Some(.Sweep), "g" => .Some(.Grid), "u" => .Some(.Discard), "r" => .Some(.Answer), _ => .None } }
     if !m.ctrl { return .None }
     if m.shift {
         return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "e" => .Some(.EditEnv), "a" => .Some(.KeepAnswer), "+" => .Some(.Larger), "v" => .Some(.Paste), "t" => .Some(.Reopen), "]" | "}" => .Some(.NextTab), "[" | "{" => .Some(.LastTab), "n" => .Some(.NewFolder), "o" => .Some(.Export), _ => .None }
     }
     match letter {
         "n" | "t" => .Some(.New), "w" => .Some(.Close), "o" => .Some(.Import), "p" => .Some(.Open), "s" => .Some(.Save), "e" => .Some(.Env), "h" => .Some(.History), "i" => .Some(.Headers),
-        "f" => .Some(.Find), "+" | "=" => .Some(.Larger), "-" => .Some(.Smaller),
+        "," => .Some(.Settings), "/" => .Some(.Turn), "f" => .Some(.Find), "+" | "=" => .Some(.Larger), "-" => .Some(.Smaller),
         "r" => .Some(.Raw), "b" => .Some(.Rail), "q" => .Some(.Quit), "v" => .Some(.Paste), _ => .None,
     }
 }
@@ -1270,11 +1487,14 @@ pub fn App.key(mut a: App, k: Key, m: Mods) {
         a.no_hints()
         return a.run(if m.shift { .LastTab } else { .NextTab })
     }
-    if a.vars_open() && a.list.is_none() {
-        if !a.notice.is_empty() { a.say("") }
-        if k is .Text(t) { if shortcut(curlew.request.lower(t), m) is .Some(c) { return a.run(c) } }
-        return a.vars_key(k, m)
+    if a.leave.open { return a.leave_key(k) }
+    if a.sweep.open {
+        if k == .Escape { return a.close_sweep() }
+        if k == .Enter && a.sweep.started == 0 { return a.start_sweep(false) }
+        if k is .Text(t) && m.ctrl && t == "q" { return a.run(.Quit) }
+        return
     }
+    if a.page != .Request && a.list.is_none() { return a.page_key(k, m) }
     if a.hint_key(k, m) { return a.note_tip() }
     a.no_hints()
     a.take_key(k, m)
@@ -1314,31 +1534,43 @@ priv fn App.take_key(mut a: App, k: Key, m: Mods) {
     if k == .Escape {
         if a.state is .Sending { return a.cancel() }
         if a.over { return a.close_over() }
-        if a.part != .Line { return a.focus(.Line) }
-        if !a.item().is_empty() {
+        if a.part == .Line && !a.item().is_empty() {
             let keep = a.address()
             a.line.replace(keep)
             a.problem = ""
-            a.touch_all()
+            return a.touch_all()
         }
-        return
+        return a.rest()
     }
     match a.part {
         .Line => a.line_key(k, m),
         .Sheet => a.sheet_key(k, m),
         .Grid => a.grid_key(k, m),
-        .Body | .Rail => a.body_key(k, m),
+        .Body => a.body_key(k, m),
+        .None => match k {
+            .Enter => a.submit(),
+            .Tab => a.focus(.Line),
+            .Up | .Down | .PageUp | .PageDown | .Home | .End => a.body_key(k, m),
+            _ => {}
+        }
     }
+}
+
+/// Takes the caret away; a click, Tab or a shortcut brings it back.
+pub fn App.rest(mut a: App) {
+    a.line.go(a.line.caret, false)
+    a.focus(.None)
+    a.touch_all()
 }
 
 priv fn App.export(mut a: App) { if a.bird { a.ask(.Export) } else { a.effects.push(.PickFile { save: true, name: a.export_name() }) } }
 
 /// Hides the answer or brings it back; the request takes its room.
-priv fn App.hide_answer(mut a: App, off: bool) {
+fn App.hide_answer(mut a: App, off: bool) {
     if a.answer_off == off { return }
     let from = a.seen()
     a.answer_off = off
-    if off && a.part == .Body { a.part = .Line }
+    if off && a.part == .Body { a.part = .None }
     a.drag = .None
     a.list = .None
     a.no_hints()
@@ -1360,6 +1592,7 @@ pub fn App.focus(mut a: App, p: Part) {
     a.part = p
     a.list = .None
     if p == .Sheet && a.grid {
+        a.turn_pane(BODY)
         // A form is rows, too
         if is_form(parts_of(a.request_text()).0) {
             a.fresh()
@@ -1443,7 +1676,7 @@ priv fn App.line_key(mut a: App, k: Key, m: Mods) {
     if had || !a.item().is_empty() { a.touch_all() } else {
         a.touch(l.field)
         a.touch(rect(l.card.x, l.card.y, l.card.w, 38))
-        if a.state is .Nothing { a.touch(l.status) }
+        if a.state is .Nothing { a.touch(rect(l.status.x, l.status.y, l.status.w, 37 + RESULT)) }
         a.touch_name()
     }
 }
@@ -1459,11 +1692,12 @@ priv fn App.sheet_key(mut a: App, k: Key, m: Mods) {
             a.hold_body()
         }
     }
-    match k {
+    match if a.pair_key(k, m) { Key.Escape } else { k.clone() } {
+        .Escape => {}
         .Up | .Down | .PageUp | .PageDown => {
             let rows = a.sheet_rows(cols)
             let here = row_of(rows, a.sheet.caret)
-            if k == .Up && here == 0 { return if a.grid { a.grid_go(HEADS, NEW, false) } else { a.focus(.Line) } }
+            if k == .Up && here == 0 { return a.focus(.Line) }
             let step: u64 = if k == .Up || k == .Down { 1 } else { a.sheet_room() }
             let to = if k == .Up || k == .PageUp { here - std.num.min(step, here) } else { std.num.min(here + step, rows.len() - 1) }
             let col = std.text.char_count(a.sheet.text[rows[here].from..a.sheet.caret])
@@ -1476,7 +1710,7 @@ priv fn App.sheet_key(mut a: App, k: Key, m: Mods) {
             while i < a.sheet.caret && a.sheet.text.byte(i) == ' ' { i += 1 }
             a.sheet.insert("\n${a.sheet.text[from..i]}")
         }
-        .Tab => {
+        .Tab => if m.shift || a.sheet.selected().contains("\n") { a.shift_lines(m.shift) } else {
             // From a parameter's name to its value
             let to = a.sheet.caret
             let line_end = a.sheet.text.find("\n") ?? a.sheet.text.len()
@@ -1495,7 +1729,7 @@ priv fn App.sheet_key(mut a: App, k: Key, m: Mods) {
     a.touch(l.card)
     a.touch(l.method)
     a.touch_name()
-    if a.w < 960 { a.touch_all() }
+    if a.w < WIDE { a.touch_all() }
 }
 
 pub fn row_of(rows: Vec<Row>, caret: u64) -> u64 {
@@ -1660,13 +1894,16 @@ pub fn App.pasted(mut a: App, raw: str) {
         a.refill()
         return a.touch_all()
     }
+    if a.leave.open { return }
     if a.vars_open() { return a.vars_pasted(text) }
+    if a.page != .Request { return }
     let first = std.text.trim_start(text)
     if a.part != .Sheet && (first.starts_with("curl ") || first.starts_with("curl.exe ")) {
         let r = curlew.curl.read(text) catch { curlew.request.Problem { text } => return a.say("Nothing was imported. $text") }
         a.show("", r)
         return a.say("Read a cURL command")
     }
+    if a.part != .Sheet && curlew.exchange.known(first) { return a.effects.push(.ImportText(first)) }
     if a.part == .Grid { a.grid_pasted(text) } else if a.part == .Sheet {
         a.sheet.insert(text)
         a.keep_caret()
@@ -1705,7 +1942,7 @@ priv fn App.edited_text(a: App) -> Edit { match a.part { .Sheet => a.sheet.clone
 /// Looks at what is before the caret and offers what can go there. With `all` also when nothing is typed yet.
 pub fn App.suggest(mut a: App, all: bool) {
     a.no_hints()
-    if a.list.is_some() || a.vars_open() || (a.part != .Line && a.part != .Sheet && a.part != .Grid) { return }
+    if a.list.is_some() || a.page != .Request || (a.part != .Line && a.part != .Sheet && a.part != .Grid) { return }
     let sheet = a.part == .Sheet
     let e = a.edited_text()
     if e.caret != e.anchor { return }
@@ -1909,9 +2146,9 @@ pub fn App.hint_box(a: App) -> Rect {
         let here = row_of(rows, at)
         (l.sheet.x + 44 + std.text.char_count(a.sheet.text[rows[here].from..at]).to_i64() * CELL, l.sheet.y + 8 + (here.to_i64() - a.sheet_top.to_i64()) * ROW, ROW)
     } else if a.part == .Grid {
-        let r = a.grid_cell(a.places().find_index({ p => !p.title && p.part == a.cell_part && p.at == a.cell_at }) ?? 1, a.cell_value)
+        let r = a.grid_cell(a.places().find_index({ p => p.part == a.cell_part && p.at == a.cell_at }) ?? 0, a.cell_value)
         (r.x + 10 + (std.text.char_count(a.cell.text[..std.num.min(a.hint_from, a.cell.text.len())]).to_i64() - a.grid_left(r).to_i64()) * CELL, r.y, r.h)
-    } else { (l.field.x + 78 + (std.text.char_count(a.line.text[..std.num.min(a.hint_from, a.line.text.len())]).to_i64() - a.line_left().to_i64()) * CELL, l.field.y, l.field.h) }
+    } else { (l.field.x + LINE_X + (std.text.char_count(a.line.text[..std.num.min(a.hint_from, a.line.text.len())]).to_i64() - a.line_left().to_i64()) * CELL, l.field.y, l.field.h) }
     let w = std.num.min(w, a.w - 24)
     rect(std.num.max(std.num.min(x - 12, a.w - w - 12), 12), if y + high + 2 + h > a.h && y - h - 2 >= 0 { y - h - 2 } else { y + high + 2 }, w, h)
 }
@@ -1931,14 +2168,18 @@ pub fn App.list_box(a: App) -> Rect {
         }
         if !is_small(list.ask) { return rect(l.x, l.y, l.w, rows_h) }
         let at = a.layout()
-        let w = std.num.min(match list.ask { .Method => 230, .Type => 380, .Copy | .Forget => 220, _ => 260 }, a.w - 24)
-        let (x, y) = if a.vars_open() { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
+        let w = std.num.min(match list.ask { .Method => 230, .Type => 380, .Auth => 340, .Copy | .Add | .Forget => 240, .More => 230, _ => 260 }, a.w - 24)
+        let (x, y) = if a.vars_open() && list.ask == .NewEnv && a.side_rect(0).w > 0 { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
             .Method => (at.method.x, l.y),
-            .Forget => (14i64, a.rail_rows().2),
-            .NewFolder | .RenameFolder | .DeleteFolder => (14i64, l.y + 32),
-            .Env | .NewEnv => (at.env.x + at.env.w - w, l.y),
+            .Forget => (at.rail.x + 10, a.rail_rows().2),
+            .NewVar => (at.body.x + 12, at.body.y + 8),
+            .More => (std.num.max(at.rail.x + at.rail.w - 62, 14), a.side_y() + 30),
+            .NewFolder | .RenameFolder | .DeleteFolder | .Color => (DOCK + 10, a.side_y() + 28),
+            .Env | .NewEnv => (at.env.x + at.env.w - w, at.env.y + at.env.h + 4),
             _ => {
-                (std.num.min(a.tool_rect(if list.ask == .Type { 2 } else { 4 }).x, a.w - w - 12), at.tools.y + at.tools.h)
+                let b = a.tool_rect(match list.ask { .Auth => 0, .Type => 1, .Add => 2, _ => TOOLS })
+                let b = if b.is_empty() { rect(at.card.x + 10, at.card.y + 6, 0, 24) } else { b }
+                (std.num.min(b.x, a.w - w - 12), b.y + b.h + 4)
             }
         } }
         return rect(std.num.max(x, 12), y, w, if is_typed(list.ask) { 112 } else { rows_h - 33 })
@@ -1988,9 +2229,12 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
         let i = list.top + ((y - a.list_top()) / 30).to_u64()
         return if i < list.rows.len() && i < list.top + a.list_rows() { .Choice(i) } else { .None }
     }
-    if a.vars_open() { return a.vars_zone(x, y) }
+    if a.leave.open { return a.leave_zone(x, y) }
+    if a.sweep.open { return a.sweep_zone(x, y) }
     if l.send.has(x, y) { return .Send }
     if l.env.has(x, y) { return .Env }
+    if l.save.has(x, y) { return .SaveButton }
+    if a.discard_button().has(x, y) { return .DiscardButton }
     if l.method.has(x, y) { return .Method }
     if l.field.has(x, y) { return .Line }
     if l.rail_button.has(x, y) { return .RailButton }
@@ -2000,14 +2244,14 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     }
     if l.commands.has(x, y) { return .Commands }
     if a.answer_button().has(x, y) { return .AnswerButton }
-    if a.tab_strip().has(x, y) && !l.rail.has(x, y) { return a.tab_zone(x, y) }
+    if a.tab_strip().has(x, y) && !l.rail.has(x, y) && !a.dock().has(x, y) { return a.tab_zone(x, y) }
+    if a.dock().has(x, y) { return a.dock_zone(x, y) }
     if l.rail.has(x, y) {
         let (first, shown, past) = a.rail_rows()
         if y < first {
-            if x < 70 { return .RailNames }
-            if x < 122 { return .RailLog }
-            if a.log { return if x > l.rail.w - 56 && !a.history.is_empty() { .Forget } else { .None } }
-            return if x > l.rail.w - 36 { .New } else if x > l.rail.w - 64 { .AddFolder } else { .None }
+            let right = l.rail.x + l.rail.w
+            if a.log { return if x > right - 56 && !a.history.is_empty() { .Forget } else { .None } }
+            return if x > right - 36 { .New } else if x > right - 64 { .AddFolder } else { .None }
         }
         let i = ((y - first) / 26).to_u64()
         if i < shown {
@@ -2020,20 +2264,26 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
         }
         return .None
     }
+    if a.page != .Request { return if !l.card.has(x, y) { if l.footer.has(x, y) && !a.history.is_empty() { .Latest } else { .None } } else if a.vars_open() { a.vars_zone(x, y) } else if a.page == .Settings { a.settings_zone(x, y) } else { .None } }
     for i in 0..TOOLS { if a.tool_rect(i).has(x, y) { return .Tool(i) } }
-    if l.tools.has(x, y) { return .None }
-    if l.card.has(x, y) && y >= l.card.y + l.card.h - NOTE && a.trouble.is_some() { return .Trouble }
-    if a.table_button().has(x, y) { return .GridButton }
-    if a.discard_button().has(x, y) { return .DiscardButton }
+    let top = l.card
+    if top.has(x, y) && y >= top.y + top.h - NOTE && a.trouble.is_some() { return .Trouble }
+    if a.view_button().has(x, y) { return .GridButton }
+    if y < l.card.y + 37 {
+        let tabs = a.pane_tabs()
+        for i in 0..tabs.len() { if tabs[i].has(x, y) { return .Pane(i) } }
+    }
+    for asks in [true, false] { if a.half_tab(asks).has(x, y) { return .Half(asks) } }
+    if l.made.has(x, y) { return .Made }
     if l.grid.has(x, y) { return a.grid_zone(x, y) }
-    if l.card.has(x, y) && a.grid && !l.sheet.has(x, y) && y > l.tools.y { return .None }
-    if l.card.has(x, y) { return if y >= l.sheet.y && !l.sheet.is_empty() { .Sheet } else if x > l.card.x + l.card.w - 66 { .SaveButton } else { .None } }
+    if l.card.has(x, y) { return if y >= l.sheet.y && !l.sheet.is_empty() { .Sheet } else { .None } }
     if l.status.has(x, y) && a.state is .Answered {
-        if rect(a.w - 58, l.status.y + 8, 46, 24).has(x, y) { return .Raw }
-        if rect(a.w - 158, l.status.y + 8, 92, 24).has(x, y) { return .Headers }
+        if a.answer_tool(true).has(x, y) { return .Raw }
+        if a.answer_tool(false).has(x, y) { return .Headers }
+        if a.answer_copy().has(x, y) { return .CopyAnswer }
     }
     if l.body.has(x, y) { return if a.starts.len() > a.body_room() && x >= l.body.x + l.body.w - 16 { .Thumb } else { .Body } }
-    if l.footer.has(x, y) && (!l.docked || !a.log) && !a.history.is_empty() { return .Latest }
+    if l.footer.has(x, y) && !a.history.is_empty() { return .Latest }
     .None
 }
 
@@ -2056,7 +2306,7 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
         .Thumb => return a.point_thumb(y),
         .RailEdge | .CardEdge => {
             // Past its smallest size a column goes away
-            if a.drag == .RailEdge && x < 84 {
+            if a.drag == .RailEdge && x < DOCK + 84 {
                 a.drag = .None
                 return a.run(.Rail)
             }
@@ -2084,7 +2334,7 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
 priv fn App.area_of(a: App, z: Zone) -> Rect {
     let l = a.layout()
     match z {
-        .None | .Line | .Sheet | .Body => Rect {},
+        .None | .Line | .Sheet | .Body | .Made => Rect {},
         .Thumb => l.body,
         .Send => l.send,
         .Env => l.env,
@@ -2092,18 +2342,25 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .RailButton => l.rail_button,
         .Trouble => l.card,
         .Tab(_) | .TabClose(_) | .NewTab => a.tab_strip(),
-        .RailNames | .RailLog | .New | .AddFolder | .Folder(_) | .Forget | .Saved(_) | .Past(_) => l.rail,
+        .Dock(_) => rect(0, a.side_y(), a.w, a.h - a.side_y()),
+        .New | .AddFolder | .Folder(_) | .Forget | .Saved(_) | .Past(_) => l.rail,
         .GridCell(_) | .GridCheck(_) | .GridDrop(_) => l.grid,
-        .SaveButton | .GridButton | .DiscardButton => rect(l.card.x, l.card.y, l.card.w, 38),
-        .Headers | .Raw => l.status,
+        .SaveButton => l.save,
+        .DiscardButton => l.field,
+        .Half(_) => l.status,
+        .GridButton | .Pane(_) => rect(l.card.x, l.card.y, l.card.w, 38),
+        .Headers | .Raw | .CopyAnswer => l.status,
         .Commands | .Latest => l.footer,
         .AnswerButton => a.answer_button(),
-        .Tool(_) => l.tools,
+        .Tool(_) => l.card,
         .RailEdge => rect(l.card.x - 8, l.card.y, 8, l.card.h),
         .CardEdge => rect(l.card.x + l.card.w, l.card.y, 8, l.card.h),
         .Choice(_) | .Cancel | .Accept => a.list_box(),
         .Hint(_) => a.hint_box(),
-        .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Done | .Panel => a.vars_box(),
+        .Sweep(_) => a.sweep_box(),
+        .Leave(_) => a.leave_box(),
+        .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Panel => a.vars_box(),
+        .Setting(_) => l.card,
     }
 }
 
@@ -2113,9 +2370,15 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
         a.pick(std.num.max(0, l.at.to_i64() + by).to_u64())
         return a.touch(a.list_box())
     }
-    if a.vars_open() { return a.vars_wheel(by) }
+    if a.sweep.open || a.leave.open { return }
+    if a.vars_open() && a.vars_box().has(x, y) { return a.vars_wheel(by) }
     a.touch(a.peek_box())
     a.peek = .None
+    if a.dock().has(x, y) {
+        a.dock_top = std.num.max(0, a.dock_from().to_i64() + by).to_u64()
+        a.dock_top = a.dock_from()
+        return a.touch(a.dock())
+    }
     let rail = a.layout().rail
     if rail.has(x, y) {
         if !a.log {
@@ -2126,6 +2389,13 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
             a.past_top = a.past_from()
         }
         return a.touch(rail)
+    }
+    let made = a.layout().made
+    if made.has(x, y) {
+        let rows = a.made_rows().len()
+        a.made_top = std.num.max(a.made_from(rows).to_i64() + by, 0).to_u64()
+        a.made_top = a.made_from(rows)
+        return a.touch(made)
     }
     let grid = a.layout().grid
     if grid.has(x, y) {
@@ -2143,7 +2413,7 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
 pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
     if button == 3 { return a.open_menu(x, y) }
     if button == 2 {
-        match a.zone(x, y) { .Tab(i) | .TabClose(i) => a.close_tab(i), _ => {} }
+        match a.zone(x, y) { .Tab(i) | .TabClose(i) => a.leave_tab(i), _ => {} }
         return
     }
     if button != 1 { return }
@@ -2151,7 +2421,12 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
     a.pressed_at = if again { 0 } else { a.now }
     a.pressed_spot = rect(x, y, 1, 1)
     let z = a.zone(x, y)
-    if a.over && !(z is .RailButton) && !a.layout().rail.has(x, y) { a.close_over() }
+    if a.leave.open {
+        if z is .Leave(n) { a.leave_answer(n) }
+        return
+    }
+    if a.sweep.open { return a.sweep_pressed(z) }
+    if a.over && !(z is .RailButton) && !a.layout().rail.has(x, y) && !a.dock().has(x, y) { a.close_over() }
     if !(z is .Hint(_)) { a.no_hints() }
     let was: Option<Ask> = if a.list is .Some(open) { Option.Some(open.ask) } else { Option.None }
     if a.list.is_some() && !(z is .Choice(_)) && !a.list_box().has(x, y) {
@@ -2162,7 +2437,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
     let over: Option<(str, Rect)> = if m.ctrl { a.var_at(x, y) } else { Option.None }
     a.peek = .None
     if over is .Some(v) { return a.edit_env(v.0) }
-    if a.vars_open() && !(z is .Choice(_)) && !a.list_box().has(x, y) {
+    if a.vars_open() && a.vars_box().has(x, y) && !(z is .Choice(_)) && !a.list_box().has(x, y) {
         // A click beside the box for a name only closes that box
         if was.is_none() || z != .None { a.vars_pressed(z, x, m) }
         if again && a.drag != .None { a.vars.edit.take_word() }
@@ -2174,12 +2449,11 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .Env => if was != .Some(.Env) { a.ask(.Env) },
         .Method => if was != .Some(.Method) { a.ask(.Method) },
         .Tool(i) => match i {
-            0 => a.start_header(),
-            1 => a.start_param(),
-            2 => if was != .Some(.Type) { a.ask(.Type) },
-            3 => a.start_var(),
-            _ => if was != .Some(.Copy) { a.ask(.Copy) },
+            0 => if was != .Some(.Auth) { a.ask(.Auth) },
+            1 => if was != .Some(.Type) { a.ask(.Type) },
+            _ => if was != .Some(.Add) { a.ask(.Add) },
         },
+        .Setting(n) => a.choose_setting(n / 10, n % 10),
         .Forget => if was != .Some(.Forget) { a.ask(.Forget) },
         .Trouble => if a.trouble is .Some(bad) {
             let to = std.num.min(bad.0, a.sheet.text.len())
@@ -2206,27 +2480,26 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .Tab(i) => {
             a.turn_to(i)
             a.drag = z
-            a.grip = x - a.tab_rect(i).x
+            a.grip = x - a.tab_rect(a.tab).x
         }
-        .TabClose(i) => a.close_tab(i),
+        .TabClose(i) => a.leave_tab(i),
         .DiscardButton => a.run(.Discard),
-        .RailNames | .RailLog => {
-            a.log = z == .RailLog
-            a.touch(a.layout().rail)
-            a.touch(a.layout().footer)
-        }
+        .Dock(n) => a.dock_pressed(n),
         .Saved(i) => {
             a.effects.push(.Load(a.names[i].0.clone()))
             a.drag = z
         }
         .GridCell(_) | .GridCheck(_) | .GridDrop(_) => a.grid_pressed(z, x, m),
         .GridButton => a.run(.Grid),
+        .Pane(i) => a.open_pane(i),
+        .Made => a.made_pressed(y),
+        .Half(asks) => a.turn_half(asks),
         .Cancel => {
             a.list = .None
             a.touch_all()
         }
         .Accept => a.choose(false),
-        .AddFolder => a.run(.NewFolder),
+        .AddFolder => if was != .Some(.More) { a.ask(.More) },
         .Folder(i) => {
             let name = a.branches[i].name.clone()
             if a.shut.find_index({ f => f == name }).is_some() { a.shut.retain { f => f != name } } else { a.shut.push(name) }
@@ -2235,12 +2508,13 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
             a.touch(a.layout().rail)
         }
         .Past(i) => a.again(i),
-        .SaveButton => if a.edited() { a.run(.Save) },
+        .SaveButton => a.run(.Save),
         .Headers => a.run(.Headers),
         .Raw => a.run(.Raw),
+        .CopyAnswer => a.run(.CopyAnswer),
         .Commands => a.ask(.Commands),
         .AnswerButton => a.run(.Answer),
-        .Latest => a.ask(.History),
+        .Latest => if !a.log || a.layout().rail.is_empty() { a.run(.History) },
         .Thumb => {
             a.focus(.Body)
             a.drag = z
@@ -2269,20 +2543,26 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
                 a.point_body(x, y, m.shift)
             }
         }
-        .None | .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Done | .Panel => {}
+        .None | .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Panel | .Sweep(_) | .Leave(_) => {}
     }
-    if again && a.drag != .None && !(a.drag is .Saved(_)) && !(a.drag is .Tab(_)) { a.take_word() }
+    a.twice = again && (a.drag is .Saved(_) || a.drag is .Tab(_))
+    if again && !a.twice && a.drag != .None { a.take_word() }
     a.note_tip()
 }
 
 pub fn App.released(mut a: App) {
     if a.drag == .RailEdge || a.drag == .CardEdge { a.effects.push(.Settings) }
+    if a.twice && a.carry.is_none() && a.tab_x.is_none() { a.run(if a.name.is_empty() { .SaveAs } else { .Rename }) }
+    a.twice = false
     if a.landing() is .Some(to) && a.drag is .Saved(i) {
         let from = a.names[i].0.clone()
         let own = if (try from.rfind("/")) is .Ok(slash) { from[slash + 1..].clone() } else { from.clone() }
         a.effects.push(.Rename { from, to: if to.is_empty() { own } else { "$to/$own" } })
     }
-    if a.carry.is_some() { a.touch(a.layout().rail) }
+    if a.carry.is_some() {
+        a.touch(a.layout().rail)
+        a.touch(a.dock())
+    }
     if a.tab_x.is_some() { a.touch(a.tab_strip()) }
     a.tab_x = .None
     a.carry = .None
@@ -2297,7 +2577,7 @@ pub fn App.cursor(a: App) -> Cursor {
         .Line | .Sheet | .Cell(_) | .GridCell(_) => .Text,
         .Panel => .Arrow,
         .Body => if a.shown.is_empty() { .Arrow } else { .Text },
-        .SaveButton => if a.edited() { .Hand } else { .Arrow },
+        .SaveButton => .Hand,
         _ => .Hand,
     }
 }
@@ -2307,7 +2587,7 @@ pub fn App.cursor(a: App) -> Cursor {
 /// The right button gives a part the focus, like the left one, but keeps what was selected.
 priv fn App.open_menu(mut a: App, x: i64, y: i64) {
     let z = a.zone(x, y)
-    if a.vars_open() { return }
+    if a.sweep.open || a.leave.open || (a.page != .Request && a.layout().card.has(x, y)) { return }
     let over = a.var_at(x, y)
     a.peek = .None
     a.list = .None
@@ -2321,7 +2601,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
         .Tab(i) | .TabClose(i) => {
             rows.push(("Close", .CloseTab(i)))
             if a.tab_count() > 1 { rows.push(("Close Others", .CloseOthers(i))) }
-            if a.tab_label(i).2 { rows.push(("Discard Changes", .DiscardTab(i))) }
+            if a.tab_label(i).2 && !(if i == a.tab { a.name.is_empty() } else { a.tabs[i].name.is_empty() }) { rows.push(("Discard Changes", .DiscardTab(i))) }
             rows.push(("Bring Back the Closed Tab", .Run(.Reopen)))
             rows.push(("", .Line))
             rows.push(("New Request", .Run(.New)))
@@ -2336,12 +2616,14 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("Rename or Move…", .OpenAnd(name.clone(), .Rename)))
             rows.push(("Delete…", .OpenAnd(name.clone(), .Delete)))
         }
-        .Folder(i) => {
-            let name = a.branches[i].name.clone()
+        .Folder(_) | .Dock(_) => {
+            let name = if z is .Folder(i) { a.branches[i].name.clone() } else if z is .Dock(n) && n >= DOCK_FIRST { a.collections()[n - DOCK_FIRST].clone() } else { return }
             rows.push(("New Request Here", .NewIn(name.clone())))
             rows.push(("New Folder Here…", .About(name.clone(), .NewFolder)))
             rows.push(("", .Line))
+            rows.push(("Send All…", .SendAll(name.clone())))
             rows.push(("Rename or Move…", .About(name.clone(), .RenameFolder)))
+            if !name.contains("/") { rows.push(("Color…", .About(name.clone(), .Color))) }
             rows.push(("Export…", .ExportFolder(name.clone())))
             rows.push(("Delete…", .About(name.clone(), .DeleteFolder)))
         }
@@ -2368,16 +2650,33 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("Paste", .Run(.Paste)))
             rows.push(("Select All", .Press("a")))
             rows.push(("", .Line))
-            rows.push(("Copy Request as cURL", .Run(.Curl)))
+            if z == .Sheet {
+                if a.sheet.text[..a.sheet.caret].contains("\n\n") { rows.push(("Format the Body", .Run(.Tidy))) } else if !a.grid { rows.push((if a.sheet.text[a.sheet.line_start()..].starts_with("#") { "Turn This Header On" } else { "Turn This Header Off" }, .Run(.Turn))) }
+            }
             rows.push(("Save", .Run(.Save)))
+            rows.push(("", .Line))
+            for i in 0..COPIES.len() { rows.push(("Copy ${COPIES[i]}", .CopyAs(i))) }
         }
+        .Made | .Half(true) | .Pane(_) | .GridButton | .GridCheck(_) | .GridDrop(_) => for i in 0..COPIES.len() { rows.push(("Copy ${COPIES[i]}", .CopyAs(i))) },
         .Body | .Thumb => {
             if a.shown.is_empty() { return }
             a.focus(.Body)
-            if a.mark == a.mark_end {
+            let by_hand = a.mark != a.mark_end
+            if !by_hand {
                 a.point_body(x, y, false)
                 a.drag = .Body
                 a.take_word()
+            }
+            let found = value_at(a.shown, std.num.min(a.mark, a.mark_end))
+            let value = if by_hand { a.marked() } else if found is .Some(v) { v.1.clone() } else { "" }
+            if !value.trim().is_empty() && !value.contains("\n") {
+                rows.push(("Save as Variable…", .AsVariable(if found is .Some(v) { v.0.clone() } else { "" }, value.trim().clone())))
+                if !by_hand { rows.push(("Copy the Value", .Copy(value.clone()))) }
+                rows.push(("", .Line))
+            }
+            if curlew.exchange.known(a.shown) {
+                rows.push(("Import These Requests", .ImportText(a.shown.clone())))
+                rows.push(("", .Line))
             }
             if a.mark != a.mark_end { rows.push(("Copy", .Press("c"))) }
             rows.push(("Select All", .Press("a")))
@@ -2448,6 +2747,7 @@ pub fn App.picked(mut a: App, i: u64) {
             a.again(n)
             a.submit()
         }
+        .CopyAs(n) => a.copy_as(n),
         .Copy(text) => a.effects.push(.Clip(text.clone())),
         .Variable(name) => a.edit_env(name),
         .NewIn(folder) => {
@@ -2458,11 +2758,20 @@ pub fn App.picked(mut a: App, i: u64) {
             a.folder = folder.clone()
             a.ask(what)
         }
-        .CloseTab(n) => a.close_tab(n),
+        .CloseTab(n) => a.leave_tab(n),
         .CloseOthers(n) => a.close_others(n),
         .DiscardTab(n) => {
             a.turn_to(n)
             a.discard()
+        }
+        .ImportText(text) => a.effects.push(.ImportText(text.clone())),
+        .SendAll(folder) => a.open_sweep(folder),
+        .AsVariable(name, value) => {
+            a.ask(.NewVar)
+            a.taken = value.clone()
+            let query = Edit.of(if is_name(name) { name } else { "" })
+            query.all()
+            a.list = .Some(List { ask: .NewVar, query })
         }
         .ExportFolder(folder) => {
             a.folder = folder.clone()
@@ -2511,13 +2820,13 @@ priv fn App.take_word(mut a: App) {
 /// The first column of the line that shows, so the caret is always in view.
 pub fn App.line_left(a: App) -> u64 {
     if a.part != .Line { return 0 }
-    let room = std.num.max((a.layout().field.w - 92) / CELL, 1).to_u64()
+    let room = std.num.max((a.layout().field.w - LINE_X - 14 - a.discard_button().w) / CELL, 1).to_u64()
     let col = std.text.char_count(a.line.text[..a.line.caret])
     if col > room { col - room } else { 0 }
 }
 
 priv fn App.point_line(mut a: App, x: i64, select: bool) {
-    let from = a.layout().field.x + 78
+    let from = a.layout().field.x + LINE_X
     let col = std.num.max((x - from + 4) / CELL, 0).to_u64() + a.line_left()
     let to = at_column(a.line.text, 0, a.line.text.len(), col)
     a.line.go(to, select)
@@ -2566,9 +2875,9 @@ test "the right button offers what fits, and the pointer shows what it's over" {
     a.unfold("users/add")
     assert a.branches.len() == 2
     let (first, _, _) = a.rail_rows()
-    a.moved(40, first + 31)
+    a.moved(80, first + 31)
     assert a.cursor() == .Hand
-    a.pressed(40, first + 31, 3, Mods {})
+    a.pressed(80, first + 31, 3, Mods {})
     assert a.menu[0].1 == .Open("users/add")
     a.effects.clear()
     a.picked(5)
@@ -2646,7 +2955,8 @@ test "a variable is found, finished and made while typing" {
     a.key(.Text("7"), Mods {})
     assert a.vars.rows.len() == 2
     // Old addresses are offered, but Enter sends what was typed
-    a.close_env()
+    a.key(.Escape, Mods {})
+    a.focus(.Line)
     a.history = [curlew.store.Entry { at: "1", method: "GET", url: "x.dev/users", status: 200, ms: 1, bytes: 2 }]
     a.line.replace("")
     for t in ["x", "."] { a.key(.Text(t.clone()), Mods {}) }
@@ -2702,12 +3012,12 @@ test "columns follow the pointer within limits" {
     a.moved(l.card.x + 20, 300)
     assert a.layout().card.w == LEAST_CARD
     a.run(.Answer)
-    assert a.layout().body.is_empty() && a.layout().card.w > 900
+    assert a.layout().body.is_empty() && a.layout().card.w > 880
     a.run(.Answer)
     assert !a.layout().body.is_empty()
     a.released()
     a.pressed(l.card.x - 4, 300, 1, Mods {})
-    a.moved(100, 300)
+    a.moved(148, 300)
     assert a.layout().rail.w >= 160
     a.moved(2, 300)
     assert !a.rail
@@ -2750,12 +3060,22 @@ test "folders open, close, and take a request" {
     assert from == "users/list" && to == "orders/list"
     // To the top, and nowhere
     a.effects.clear()
+    a.now += 1_000_000_000
     a.pressed(60, first + 2 * 26 + 5, 1, Mods {})
     a.moved(64, first + 3 * 26 + 5)
     assert a.landing() == Option.Some("")
     a.moved(800, 300)
     a.released()
     assert a.effects.len() == 1
+    // Twice on a name changes it
+    a.name = "users/list"
+    a.now += 1_000_000_000
+    for _ in 0..2 {
+        a.pressed(60, first + 2 * 26 + 5, 1, Mods {})
+        a.released()
+    }
+    assert a.list is .Some(l) && l.ask == .Rename
+    a.list = .None
     a.name = "orders/old/x"
     a.renamed("orders", "shop/orders")
     assert a.name == "shop/orders/old/x" && a.shut == ["shop/orders"]

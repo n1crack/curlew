@@ -1,0 +1,261 @@
+/// The request is put together a part at a time, and the panel of the answer shows it as it will be sent.
+namespace curlew.window
+
+pub const PARAMS: u64 = 0
+pub const HEADERS: u64 = 1
+pub const SIGN_IN: u64 = 2
+pub const BODY: u64 = 3
+pub const PANES: [str; 4] = ["Params", "Headers", "Auth", "Body"]
+/// The row over a part that has something to choose.
+pub const CHOICE: i64 = 32
+pub const MADE_ROW: i64 = 19
+/// A line between two parts of it.
+const MADE_GAP: i64 = 11
+/// Longer bodies are only the start of themselves here.
+priv const MOST_SHOWN: u64 = 20_000
+
+pub fn App.turn_pane(mut a: App, pane: u64) {
+    if a.pane == pane { return }
+    a.pane = pane
+    a.grid_top = 0
+    a.sheet_top = 0
+    a.touch_all()
+}
+
+/// A press on one of the four, with the caret in what it shows.
+pub fn App.open_pane(mut a: App, pane: u64) {
+    a.fresh()
+    a.turn_pane(pane)
+    if pane == BODY { return a.focus(.Sheet) }
+    let all = a.places()
+    if all.is_empty() { return a.focus(.Line) }
+    a.grid_go(all[0].part, all[0].at, pane == SIGN_IN)
+}
+
+/// Where a request has something, the body first.
+pub fn App.first_pane(mut a: App) {
+    let to = PARAMS
+    for pane in [HEADERS, PARAMS, BODY] { if !a.pane_note(pane).is_empty() { to = pane } }
+    a.turn_pane(to)
+}
+
+/// What a tab says after its name: how much is in it, or what it is.
+pub fn App.pane_note(a: App, pane: u64) -> str {
+    let heads = parts_of(a.request_text())
+    let pairs = read_pairs(a.address(), a.request_text())
+    if pane == SIGN_IN { return if auth_of(pairs) == 0 { "" } else { a.auth_label().0 } }
+    if pane == BODY { return if heads.1.trim().is_empty() { "" } else { type_name(heads.0, heads.1) } }
+    let n = [1u64 for p in pairs if p.on && p.part == (if pane == PARAMS { QUERY } else { HEADS })].len()
+    if n == 0 { "" } else { "$n" }
+}
+
+/// The notes of the parts. Where they would reach the button for the text, the last ones are left out first.
+pub fn App.pane_notes(a: App) -> Vec<str> {
+    let all = [a.pane_note(i) for i in 0..PANES.len()]
+    let room = a.view_button().x - a.seen().card.x - 269
+    for i in 0..all.len() {
+        if all[i].is_empty() { continue }
+        room -= 5 + std.text.char_count(all[i]).to_i64() * 7
+        if room < 0 { all[i] = "" }
+    }
+    all
+}
+
+/// The tabs over the parts, each as wide as its word and its note.
+pub fn App.pane_tabs(a: App) -> Vec<Rect> {
+    let r = a.seen().card
+    let words: [i64; 4] = [51, 57, 32, 35]
+    if !a.grid || r.is_empty() || a.page != .Request { return [Rect {}, Rect {}, Rect {}, Rect {}] }
+    let x = r.x + 6
+    let out: Vec<Rect> = []
+    let notes = a.pane_notes()
+    for i in 0..words.len() {
+        let note = std.text.char_count(notes[i]).to_i64()
+        let w = words[i] + 20 + if note > 0 { 5 + note * 7 } else { 0 }
+        out.push(rect(x, r.y + 1, w, 35))
+        x += w
+    }
+    out
+}
+
+/// `text` with the values in it; what is secret shows as dots, and what has no value stays as it is.
+pub fn App.with_values(a: App, text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for v in vars_in(text) {
+        let name = text[v.0 + 2..v.1 - 2].trim()
+        out.push(text[at..v.0])
+        out.push(if a.values.find_index({ one => one.0 == name }) is .Some(i) { if a.values[i].2 { "••••••" } else { a.values[i].1 } } else { text[v.0..v.1] })
+        at = v.1
+    }
+    out.push(text[at..])
+    out
+}
+
+/// What will be sent. A header that Curlew adds itself isn't the user's `own`.
+pub struct Made { first: str = "", heads: Vec<(str, str, bool)> = [], body: str = "" }
+
+@derive(Copy, Eq)
+pub enum MadeKind { First, Head, Body, Line }
+
+/// A row of it on screen: `text` starts `by` bytes into `whole`. Under the first row of a header its name isn't repeated.
+pub struct MadeRow { kind: MadeKind, name: str = "", text: str = "", whole: str = "", by: u64 = 0, own: bool = true, start: bool = true }
+
+/// Whether the panel of the answer shows the request. Until one was chosen, that is so as long as nothing came back,
+/// except at the very start, when there is something to read.
+pub fn App.asks(a: App) -> bool { a.half ?? (a.state is .Nothing && a.answer.status == 0 && !(a.history.is_empty() && a.is_blank())) }
+
+pub fn App.turn_half(mut a: App, asks: bool) {
+    a.half = .Some(asks)
+    a.made_top = 0
+    a.hide_answer(false)
+    if asks && a.part == .Body { a.rest() }
+    a.touch_all()
+}
+
+/// The names of the halves, at the left over them.
+pub fn App.half_tab(a: App, asks: bool) -> Rect {
+    let s = a.seen().status
+    if a.answer_off || s.is_empty() { Rect {} } else if asks { rect(s.x + 6, s.y + 1, 76, 35) } else { rect(s.x + 82, s.y + 1, 84, 35) }
+}
+
+pub fn App.made(a: App) -> Made {
+    let url = a.with_values(a.address())
+    if url.is_empty() { return Made {} }
+    let full = curlew.request.full_url(url)
+    let host = if (try full.find("://")) is .Ok(i) { i + 3 } else { 0 }
+    let end = host
+    while end < full.len() && !"/?#".contains(if full.byte(end) < 0x80 { full[end..end + 1] } else { "-" }) { end += std.text.scalar_len(full.byte(end)) }
+    let path = full[end..full.find("#") ?? full.len()].clone()
+    let (heads, body) = parts_of(a.request_text())
+    let own: Vec<(str, str, bool)> = []
+    let names: Vec<str> = []
+    for line in heads.lines() {
+        let l = line.trim()
+        let colon = l.find(":") ?? l.len()
+        if l.starts_with("#") || colon == l.len() { continue }
+        let name = l[..colon].trim().clone()
+        let value = a.with_values(l[colon + 1..].trim())
+        // Goes out as base64, as in `Request.filled`
+        if std.text.eq_ignore_ascii_case(name, "authorization") && value.starts_with("Basic ") && value.contains(":") && !value.contains("{{") { value = if value.contains("••") { "Basic ••••••" } else { curlew.curl.basic(value[6..].trim()) } }
+        names.push(curlew.request.lower(name))
+        own.push((name, value, true))
+    }
+    let word = if a.word().is_empty() { if body.trim().is_empty() { "GET" } else { "POST" } } else { a.word() }
+    let all: Vec<(str, str, bool)> = []
+    // The first line has the host already
+    for h in [("User-Agent", "curlew/${curlew.VERSION}"), ("Accept", "*/*")] { if !names.contains(curlew.request.lower(h.0)) { all.push((h.0.clone(), h.1.clone(), false)) } }
+    // As in `Request.filled`, and what the library says about any other body
+    if !body.is_empty() && !names.contains("content-type") { all.push(("Content-Type", if curlew.request.looks_like_json(body) { "application/json" } else { "application/octet-stream" }, false)) }
+    own.append_move(all)
+    let cut = std.num.min(body.len(), MOST_SHOWN)
+    while cut < body.len() && !std.text.is_char_boundary(body, cut) { cut -= 1 }
+    Made { first: "$word ${full[..end]}${if path.starts_with("/") { path } else { "/$path" }}", heads: own, body: "${a.with_values(body[..cut])}${if cut < body.len() { "\n…" } else { "" }}" }
+}
+
+/// How many characters the names of the headers get.
+pub fn App.made_names(a: App, m: Made) -> u64 {
+    let most: u64 = 0
+    for h in m.heads { most = std.num.max(most, std.text.char_count(h.0)) }
+    std.num.min(most, a.made_cols() * 42 / 100)
+}
+
+pub fn App.made_rows(a: App) -> Vec<MadeRow> {
+    let m = a.made()
+    let out: Vec<MadeRow> = []
+    if m.first.is_empty() { return out }
+    let cols = a.made_cols()
+    for r in rows_of(m.first, cols) { out.push(MadeRow { kind: .First, text: m.first[r.from..r.to].clone(), whole: m.first.clone(), by: r.from }) }
+    out.push(MadeRow { kind: .Line })
+    let room = std.num.max(cols - std.num.min(a.made_names(m) + 2, cols), 8)
+    for h in m.heads {
+        for r in rows_of(h.1, room) { out.push(MadeRow { kind: .Head, name: h.0.clone(), text: h.1[r.from..r.to].clone(), whole: h.1.clone(), by: r.from, own: h.2, start: r.from == 0 }) }
+    }
+    if m.body.is_empty() { return out }
+    out.push(MadeRow { kind: .Line })
+    for line in m.body.split("\n") {
+        for r in rows_of(line, cols) { out.push(MadeRow { kind: .Body, text: line[r.from..r.to].clone(), whole: line.clone(), by: r.from }) }
+    }
+    out
+}
+
+pub fn MadeRow.height(r: MadeRow) -> i64 { if r.kind == .Line { MADE_GAP } else { MADE_ROW } }
+
+pub fn App.made_cols(a: App) -> u64 { std.num.max((a.seen().made.w - 30) / CELL, 8).to_u64() }
+
+pub fn App.made_room(a: App) -> u64 { std.num.max((a.seen().made.h - 12) / MADE_ROW, 1).to_u64() }
+
+/// The first row that shows. The request can have become shorter.
+pub fn App.made_from(a: App, rows: u64) -> u64 { std.num.min(a.made_top, rows - std.num.min(rows, a.made_room())) }
+
+/// Goes to where the pressed line is made.
+pub fn App.made_pressed(mut a: App, y: i64) {
+    let top = a.seen().made.y
+    let rows = a.made_rows()
+    let i = a.made_from(rows.len())
+    let at = top + 6
+    while i < rows.len() && y >= at + rows[i].height() {
+        at += rows[i].height()
+        i += 1
+    }
+    if i >= rows.len() { return }
+    match rows[i].kind {
+        .First => a.focus(.Line),
+        .Body => a.open_pane(BODY),
+        .Line => {}
+        .Head => {
+            let name = rows[i].name.clone()
+            a.fresh()
+            if std.text.eq_ignore_ascii_case(name, "authorization") { return a.open_pane(SIGN_IN) }
+            let .Some(n) = a.pairs.find_index({ p => p.part == HEADS && p.on && p.name == name }) else { return a.open_pane(HEADERS) }
+            a.turn_pane(HEADERS)
+            a.grid_go(HEADS, n, true)
+        }
+    }
+}
+
+test "what is sent shows while it's made, without its secrets" {
+    let a = App { w: 1200, h: 760, grid: true, values: [("host", "http://x.dev:81", false), ("pw", "abc", true)] }
+    a.show("", curlew.request.Request { method: "POST", url: "{{host}}/a?b=1", headers: [("Authorization", "Bearer {{pw}}"), ("# Off", "1")], body: "{\"n\": \"{{no}}\"}" })
+    let made = a.made()
+    assert made.first == "POST http://x.dev:81/a?b=1" && made.body == "{\"n\": \"{{no}}\"}"
+    assert ["${h.0}: ${h.1}" for h in made.heads] == ["Authorization: Bearer ••••••", "User-Agent: curlew/${curlew.VERSION}", "Accept: */*", "Content-Type: application/json"]
+    a.set_auth(2)
+    a.pasted("{{who}}")
+    assert a.made().heads[0].1 == "Basic {{who}}:"
+    a.set_auth(1)
+    a.pasted("{{pw}}")
+    a.turn_pane(PARAMS)
+    let m = a.layout().made
+    assert !m.is_empty() && a.layout().sheet.is_empty()
+    // A press on a line goes to where it's made
+    a.pressed(m.x + 40, m.y + 6 + 5 * MADE_ROW + 2 * MADE_GAP + 4, 1, Mods {})
+    assert a.pane == BODY && a.part == .Sheet && !a.layout().sheet.is_empty()
+    a.pressed(m.x + 40, m.y + 6 + MADE_ROW + MADE_GAP + 4, 1, Mods {})
+    assert a.pane == SIGN_IN && a.part == .Grid && a.cell.text == "{{pw}}"
+    a.pressed(m.x + 40, m.y + 10, 1, Mods {})
+    assert a.part == .Line
+    let t = a.pane_tabs()[PARAMS]
+    a.pressed(t.x + 9, t.y + 9, 1, Mods {})
+    assert a.pane == PARAMS && a.cell.text == "b" && a.pane_note(PARAMS) == "1"
+    a.released()
+    // The halves of the panel
+    let r = a.half_tab(false)
+    a.pressed(r.x + 9, r.y + 9, 1, Mods {})
+    assert !a.asks() && a.layout().made.is_empty()
+    a.released()
+    a.run(.Made)
+    assert a.layout().made.h == m.h
+    a.submit()
+    assert !a.asks()
+}
+
+test "a part is only redrawn once" {
+    let a = App { w: 1200, h: 760 }
+    a.dirty.clear()
+    for _ in 0..9 {
+        a.touch(rect(10, 10, 5, 5))
+        a.touch(rect(0, 0, 50, 50))
+    }
+    assert a.dirty.len() == 1
+}

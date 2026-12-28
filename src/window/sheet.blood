@@ -56,7 +56,7 @@ pub fn trouble_in(text: str, known: Vec<str>, env: str) -> Option<(u64, str)> {
         // What is switched off needs no value
         if v.0 < text.len() - body.len() && text[(text[..v.0].rfind("\n") ?? 0)..].trim().starts_with("#") { continue }
         let name = text[v.0 + 2..v.1 - 2].trim().clone()
-        if known.find_index({ k => k == name }).is_none() { return .Some((v.0, if env.is_empty() { "$name needs an environment" } else { "$name has no value in $env" })) }
+        if known.find_index({ k => k == name }).is_none() { return .Some((v.0, if env.is_empty() { "$name has no value. Choose an environment" } else { "$name has no value in $env" })) }
     }
     .None
 }
@@ -81,7 +81,7 @@ pub fn type_name(heads: str, body: str) -> str {
         if !l.starts_with("content-type:") { continue }
         return if l.contains("json") { "JSON" } else if l.contains("form-urlencoded") { "Form" } else if l.contains("xml") { "XML" } else if l.contains("text/") { "Text" } else { "Other" }
     }
-    if curlew.request.looks_like_json(body) { "JSON" } else { "Type" }
+    if curlew.request.looks_like_json(body) { "JSON" } else if body.trim().is_empty() { "No body" } else { "Other" }
 }
 
 /// The request from the line and the sheet, read exactly as a saved file is.

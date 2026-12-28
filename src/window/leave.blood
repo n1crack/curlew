@@ -1,0 +1,185 @@
+/// The question before work is lost: when a tab closes, or the window with all of them.
+namespace curlew.window
+
+@derive(Copy)
+pub struct Leave {
+    open: bool = false
+    /// The whole window goes, and not only the tab on show.
+    quit: bool = false
+    /// Saving was chosen: what is left to save comes next, then it goes.
+    going: bool = false
+}
+
+pub const STAY: u64 = 0
+pub const DROP: u64 = 1
+pub const KEEP: u64 = 2
+priv const BOX: u64 = 3
+
+/// A tab with work that no file has, the one on show first.
+priv fn App.unsaved_tab(a: App) -> Option<u64> {
+    if a.changed() { return .Some(a.tab) }
+    for i in 0..a.tabs.len() { if i != a.tab && a.tabs[i].changed { return .Some(i) } }
+    .None
+}
+
+priv fn App.ask_leave(mut a: App, tab: u64, quit: bool) {
+    a.close_env()
+    a.no_hints()
+    a.close_sweep()
+    a.list = .None
+    a.turn_to(tab)
+    a.leave = Leave { open: true, quit }
+    a.touch_all()
+}
+
+/// Closes a tab, after a question when something in it isn't saved.
+pub fn App.leave_tab(mut a: App, i: u64) {
+    if i >= a.tab_count() { return }
+    if if i == a.tab { a.changed() } else { a.tabs[i].changed } { a.ask_leave(i, false) } else { a.close_tab(i) }
+}
+
+pub fn App.leave_all(mut a: App) { if a.unsaved_tab() is .Some(i) { a.ask_leave(i, true) } else { a.quit_now() } }
+
+priv fn App.quit_now(mut a: App) {
+    a.leave = Leave {}
+    // The open tabs are there again next time
+    a.effects.push(.Settings)
+    a.effects.push(.Quit)
+}
+
+pub fn App.leave_answer(mut a: App, which: u64) {
+    let quit = a.leave.quit
+    a.touch_all()
+    match which {
+        STAY => a.leave = Leave {},
+        DROP => if quit { a.quit_now() } else {
+            a.leave = Leave {}
+            a.close_tab(a.tab)
+        },
+        KEEP => {
+            a.leave = Leave { quit, going: true }
+            a.save()
+        }
+        _ => {}
+    }
+}
+
+/// A file was written. If that was on the way out, the way goes on.
+pub fn App.leave_on(mut a: App) {
+    if !a.leave.going { return }
+    if a.changed() {
+        a.leave = Leave {}
+        return
+    }
+    if !a.leave.quit {
+        a.leave = Leave {}
+        return a.close_tab(a.tab)
+    }
+    let .Some(i) = a.unsaved_tab() else { return a.quit_now() }
+    a.turn_to(i)
+    a.save()
+}
+
+/// Saving didn't work, or its name wasn't given: then nothing leaves.
+pub fn App.leave_check(mut a: App) {
+    let naming = if a.list is .Some(l) { l.ask == .SaveAs } else { false }
+    if a.leave.going && a.effects.is_empty() && !naming { a.leave = Leave {} }
+}
+
+/// The title, what is said under it, and the word on the button that saves.
+pub fn App.leave_words(a: App) -> (str, str, str) {
+    let n = a.unsaved()
+    let many = a.leave.quit && n > 1
+    let title = if many { "$n tabs have changes that aren't saved" } else if a.name.is_empty() { "Save this request?" } else { "Save the changes to ${a.name}?" }
+    let note = if a.leave.quit { if many { "They are lost if you quit without saving." } else { "It's lost if you quit without saving." } } else { "Without saving, ${key_names("Ctrl Shift T")} still brings the tab back." }
+    (title, note, if many { "Save all" } else { "Save" })
+}
+
+pub fn App.leave_box(a: App) -> Rect {
+    let w = std.num.min(420, a.w - 24)
+    if a.leave.open { rect((a.w - w) / 2, std.num.max((a.h - 130) / 3, 8), w, 126) } else { Rect {} }
+}
+
+pub fn App.leave_button(a: App, which: u64) -> Rect {
+    let b = a.leave_box()
+    let y = b.y + b.h - 42
+    match which {
+        KEEP => rect(b.x + b.w - 98, y, 86, 30),
+        STAY => rect(b.x + b.w - 186, y, 80, 30),
+        _ => rect(b.x + 12, y, 104, 30),
+    }
+}
+
+pub fn App.leave_zone(a: App, x: i64, y: i64) -> Zone {
+    for which in [STAY, DROP, KEEP] { if a.leave_button(which).has(x, y) { return .Leave(which) } }
+    if a.leave_box().has(x, y) { .Leave(BOX) } else { .None }
+}
+
+pub fn App.leave_key(mut a: App, k: Key) {
+    match k {
+        .Escape => a.leave_answer(STAY),
+        .Enter => a.leave_answer(KEEP),
+        .Text(t) => if curlew.request.lower(t) == "d" { a.leave_answer(DROP) },
+        _ => {}
+    }
+}
+
+priv fn press_leave(mut a: App, which: u64) {
+    let r = a.leave_button(which)
+    a.pressed(r.x + 5, r.y + 5, 1, Mods {})
+    a.released()
+}
+
+/// What the window does with the effects that count here.
+priv fn write(mut a: App) -> bool {
+    for e in std.mem.take(mut a.effects) {
+        match e {
+            .Save { name, text } => a.saved_as(name, text),
+            .Quit => return true,
+            _ => {}
+        }
+    }
+    if !a.effects.is_empty() { return write(mut a) }
+    a.note_tip()
+    false
+}
+
+test "nothing unsaved goes without a question" {
+    let a = App { w: 1200, h: 760 }
+    a.show("a", curlew.request.Request { method: "GET", url: "x.dev/a" })
+    a.focus(.Line)
+    a.key(.Text("z"), Mods {})
+    a.run(.Close)
+    assert a.leave.open && a.tab_count() == 1 && a.name == "a"
+    // Staying changes nothing, and typing doesn't reach the request meanwhile
+    a.key(.Text("q"), Mods {})
+    press_leave(mut a, STAY)
+    assert !a.leave.open && a.address() == "x.dev/az"
+    // Saved, then closed
+    a.run(.Close)
+    press_leave(mut a, KEEP)
+    assert !write(mut a) && a.name.is_empty() && !a.leave.going
+    // Two tabs, one without a name: it's asked for, and giving up on that keeps the window
+    a.show("b", curlew.request.Request { method: "GET", url: "x.dev/b" })
+    a.focus(.Line)
+    a.key(.Text("1"), Mods {})
+    a.run(.New)
+    a.key(.Text("n"), Mods {})
+    a.run(.Quit)
+    assert a.leave.open && a.leave_words().2 == "Save all"
+    a.key(.Enter, Mods {})
+    assert a.list is .Some(l) && l.ask == .SaveAs
+    a.key(.Escape, Mods {})
+    assert !write(mut a) && !a.leave.going && a.unsaved() == 2
+    a.run(.Quit)
+    a.key(.Enter, Mods {})
+    a.key(.Text("new"), Mods {})
+    a.key(.Enter, Mods {})
+    assert write(mut a) && a.unsaved() == 0
+    // Or everything goes
+    a.focus(.Line)
+    a.key(.Text("2"), Mods {})
+    a.run(.Quit)
+    press_leave(mut a, DROP)
+    assert write(mut a)
+}

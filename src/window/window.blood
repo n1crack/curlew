@@ -31,10 +31,26 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a.size = match if scale.is_empty() { kept.get("size") ?? "" } else { scale.clone() } { "1" => 1, "2" | "3" => 2, _ => 0 }
     a.rail_w = std.text.parse_i64(kept.get("rail") ?? "") ?? 0
     a.card_w = std.text.parse_i64(kept.get("card") ?? "") ?? 0
-    a.grid = kept.get("grid").is_some()
+    a.grid = kept.get("view") != Option.Some("text")
+    a.wrap = kept.get("wrap") != Option.Some("no")
+    if kept.get("follow") == Option.Some("yes") { a.follow = true }
+    a.only = kept.get("only") ?? ""
+    a.colors = colors_from(kept.get("colors") ?? "")
     a.shut = [f.clone() for f in (kept.get("shut") ?? "").split("|") if !f.is_empty()]
+    // The environment from last time, unless the command names one
+    let last = kept.get("env") ?? ""
+    if a.env.is_empty() && !last.is_empty() && s.envs().find_index({ e => e == last }).is_some() { a.env = last }
     a.refresh(s)
-    if !name.is_empty() { a.show(name, s.load(name)?) }
+    if !name.is_empty() { a.show(name, s.load(name)?) } else {
+        // What was open last time, as far as it's still there
+        for one in (kept.get("open") ?? "").split("|") { if !one.is_empty() && (try s.load(one)) is .Ok(r) { a.show(one, r) } }
+        a.turn_to((std.text.parse_i64(kept.get("tab") ?? "") ?? 0).to_u64())
+        // Opening them brought their collections
+        let only = kept.get("only") ?? ""
+        a.show_only(if a.collections().find_index({ f => f == only }) is .Some(_) { only } else { "" })
+        a.effects.clear()
+        a.tabs_from.clear()
+    }
     a
 }
 
@@ -103,6 +119,10 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
         let w2 = fork { work(jobs, done, waker) }
         let w3 = fork { work(jobs, done, waker) }
         let w4 = fork { work(jobs, done, waker) }
+        let w5 = fork { work(jobs, done, waker) }
+        let w6 = fork { work(jobs, done, waker) }
+        let w7 = fork { work(jobs, done, waker) }
+        let w8 = fork { work(jobs, done, waker) }
         let ended = try { run(mut a, mut d, s, fd, files, mut poller, jobs, done, options)? }
         std.sync.Channel.close(jobs)
         http.ClientReactorCtrl.cancel_all()
@@ -110,6 +130,10 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
         std.tasks.Task.join_ok(move w2)
         std.tasks.Task.join_ok(move w3)
         std.tasks.Task.join_ok(move w4)
+        std.tasks.Task.join_ok(move w5)
+        std.tasks.Task.join_ok(move w6)
+        std.tasks.Task.join_ok(move w7)
+        std.tasks.Task.join_ok(move w8)
         ended
     }
     ended?
@@ -137,17 +161,17 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
     let id: u64 = 0
     let title = title_of(a)
     let cursor = Cursor.Arrow
-    let tabs = Rect {}
+    let tabs = (Rect {}, Rect {})
     a.touch_all()
     while true {
         if !d.outbox.is_empty() {
             std.sys.Net.send(fd, d.outbox) catch { e => fail lost(e) }
             d.outbox.clear()
-            // One big picture shouldn't keep its memory
-            if d.outbox.cap() > 1_048_576 { d.outbox = std.bytes.Bytes.new() }
+// It keeps its room for the next picture: giving it back each time costs far more, as malloc holds on to it
         }
         events.clear()
         let _ = std.sys.Poll.wait(mut poller, mut events, if more { .Some(0) } else { a.wait() }) catch { e => fail lost(e) }
+        a.wall = std.sys.Clock.wall().ns
         a.tick(std.sys.Clock.now())
         for e in events {
             if e.token.raw == DISPLAY.raw {
@@ -187,6 +211,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     a.w = w
                     a.h = h - a.up()
                     a.glide = .None
+                    a.tabs_from.clear()
                     if d.scale != c.scale || c.w == 1 { c = Canvas.new(w, h, d.scale) } else { c.resize(w, h) }
                     c.up = a.up()
                     c.clip = c.all()
@@ -198,6 +223,19 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
         }
         more = !a.effects.is_empty()
         while done.try_recv() is .Ok(r) {
+            if is_sweep(r.id) {
+                let .Some(n) = a.sweep_place(r.id) else { continue }
+                let last = match move r.answer {
+                    .Some(answer) => {
+                        s.note(a.sweep.asked[n], answer, "window")
+                        a.shot_done(n, answer.status, answer.ms, "")
+                    }
+                    .None => a.shot_done(n, 0, 0, r.problem),
+                }
+                if last { a.refresh(s) }
+                more = more || !a.effects.is_empty()
+                continue
+            }
             let .Some(i) = a.tab_waiting(r.id) else { continue }
             let here = i == a.tab
             let sent = if here { a.sent.clone() } else { a.tabs[i].sent.clone() }
@@ -236,7 +274,8 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.lay_out()
                             a.touch_all()
                         }
-                        let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "grid = yes\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}"
+                        let (open, at) = a.open_names()
+                        let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "follow = yes\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
                         s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
                     }
                     .Cancel => {
@@ -256,11 +295,27 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     }
                     .PickFile { save, name } => d.pick_file(save, name),
                     .Import(path) => {
+                        let old = a.envs.clone()
                         let news = try { curlew.exchange.bring(s, std.sys.Fs.read_text(path)?)? } catch {
                             curlew.request.Problem { text } => text.clone(),
                             std.sys.IoError { path, kind } => "$path: ${kind.message()}",
                             std.Malformed { .. } => "$path isn't a text file",
                         }
+                        a.brought(s, old, news)
+                    }
+                    .ImportText(text) => {
+                        let old = a.envs.clone()
+                        let news = try { curlew.exchange.bring(s, text)? } catch { curlew.request.Problem { text } => text.clone() }
+                        a.brought(s, old, news)
+                    }
+                    .SetVar { name, value } => {
+                        let env = if !a.env.is_empty() { a.env.clone() } else if !a.envs.is_empty() { a.envs[0].clone() } else { "dev" }
+                        let news = try {
+                            let (plain, hidden, secret) = with_value((s.env_text(env)?, s.env_text("$env.secret")?), name, value)
+                            s.save_vars(env, plain, hidden)?
+                            a.env = env.clone()
+                            "{{$name}} is set in $env${if secret { ", as a secret" } else { "" }}"
+                        } catch { curlew.request.Problem { text } => text.clone() }
                         a.refresh(s)
                         a.touch_all()
                         a.say(news)
@@ -392,6 +447,26 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         } }
                         a.say(if d.offer(text) { "Copied as cURL. It contains the values of your variables" } else { "That's too much for the clipboard" })
                     }
+                    .Code { request, python } => {
+                        let text = try { curlew.curl.write_code(request.filled(s.vars(a.env)?)?, python) } catch { curlew.request.Problem { text } => {
+                            a.say(text)
+                            continue
+                        } }
+                        a.say(if d.offer(text) { "Copied as code. It contains the values of your variables" } else { "That's too much for the clipboard" })
+                    }
+                    .Shoot(n) => {
+                        if n >= a.sweep.done.len() { continue }
+                        let ready = try {
+                            let r = s.load(a.sweep.shots[n].name)?
+                            a.sweep.asked[n] = r.clone()
+                            r.filled(s.vars(a.env)?)?
+                        } catch { curlew.request.Problem { text } => {
+                            let _ = a.shot_done(n, 0, 0, text)
+                            continue
+                        } }
+                        let job = Job { id: a.sweep_job(n), request: ready, options: curlew.send.Options { follow: a.follow, ..options } }
+                        let _ = jobs.try_send(move job)
+                    }
                     .Send(r) => {
                         let ready = try { r.filled(s.vars(a.env)?)? } catch { curlew.request.Problem { text } => {
                             a.not_sent(text)
@@ -412,9 +487,9 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             d.point(look)
             cursor = look
         }
-        if d.native && d.ready && tabs != a.tabs_reach() {
-            tabs = a.tabs_reach()
-            d.mac_tabs(tabs)
+        if d.native && d.ready && tabs != (a.tabs_reach(), a.layout().env) {
+            tabs = (a.tabs_reach(), a.layout().env)
+            d.mac_tabs(tabs.0, tabs.1)
         }
         let now = title_of(a)
         if now != title {
@@ -431,7 +506,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
     }
 }
 
-priv fn title_of(a: App) -> str { if a.name.is_empty() { "Curlew" } else { "${a.name} - Curlew" } }
+priv fn title_of(a: App) -> str { if a.page != .Request { "${page_name(a.page)} - Curlew" } else if a.name.is_empty() { "Curlew" } else { "${a.name} - Curlew" } }
 
 /// `shop` for ~/shop/.curlew, and `curlew` for the user's own store.
 priv fn store_label(root: str) -> str {
@@ -465,6 +540,18 @@ priv fn App.refresh(mut a: App, s: curlew.store.Store) needs { std.sys.Fs } {
     a.envs = s.envs()
     a.history = s.history(100)
     a.read_values(s)
+}
+
+/// After an import: its requests show, and its environment is chosen when there was none.
+priv fn App.brought(mut a: App, s: curlew.store.Store, old: Vec<str>, news: str) needs { std.sys.Fs } {
+    a.refresh(s)
+    for e in a.envs { if a.env.is_empty() && old.find_index({ o => o == e }).is_none() { a.env = e.clone() } }
+    a.read_values(s)
+    a.log = false
+    a.only = ""
+    a.grow()
+    a.touch_all()
+    a.say(news)
 }
 
 priv fn App.read_values(mut a: App, s: curlew.store.Store) needs { std.sys.Fs } {

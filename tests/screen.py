@@ -156,6 +156,8 @@ class Screen:
         if self.program.poll() is None:
             try: self.event(33, 32, struct.pack("<III", self.window, self.atoms["WM_PROTOCOLS"], self.atoms["WM_DELETE_WINDOW"]))
             except OSError: pass
+        try: self.program.wait(0.7)
+        except subprocess.TimeoutExpired: self.type("d")  # It asks about work that isn't saved
         try: code = self.program.wait(5)
         except subprocess.TimeoutExpired: self.program.kill(); code = "stuck"
         self.errors = self.program.stderr.read().decode()

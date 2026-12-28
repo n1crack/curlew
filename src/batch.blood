@@ -1,0 +1,68 @@
+/// Sends many saved requests at the same time and says which of them went wrong.
+namespace curlew.batch
+
+/// How one of them ended. Without a status, `problem` says why there was no answer.
+pub struct Shot { name: str, method: str, status: u64 = 0, ms: u64 = 0, problem: str = "", ok: bool = false }
+
+/// Requests on their way at once.
+priv const WIDE: u64 = 16
+priv const ROW: u64 = 50
+
+/// An answer is good below 400, or when it has the status that a comment in the request names: `# Expect-Status: 404`.
+pub fn good(r: curlew.request.Request, status: u64) -> bool {
+    let want = r.header("# Expect-Status") ?? ""
+    if want.trim().is_empty() { status > 0 && status < 400 } else { "$status" == want.trim() }
+}
+
+/// The saved requests in a folder; all of them for an empty name.
+pub fn names_in(names: Vec<str>, folder: str) -> Vec<str> { [n.clone() for n in names if folder.is_empty() || n.starts_with("$folder/")] }
+
+priv fn shoot(name: str, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options) -> Shot needs { http.Client, std.sys.Clock } {
+    try {
+        let a = curlew.send.send(r.filled(vars)?, o)?
+        Shot { name: name.clone(), method: r.method.clone(), status: a.status, ms: a.ms, ok: good(r, a.status) }
+    } catch { curlew.request.Problem { text } => Shot { name: name.clone(), method: r.method.clone(), problem: text.clone() } }
+}
+
+/// Sends them and prints a dot for each good one and an X for the others, in the order they come back.
+pub fn run(s: curlew.store.Store, folder: str, vars: curlew.request.Vars, o: curlew.send.Options) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
+    let all: Vec<(str, curlew.request.Request)> = []
+    for n in names_in(s.names(), folder) { all.push((n.clone(), s.load(n)?)) }
+    if all.is_empty() { fail curlew.request.problem(if folder.is_empty() { "Nothing is saved yet" } else { "There are no requests in \"$folder\"" }) }
+    let total = all.len()
+    let started = std.sys.Clock.now()
+    let done: std.sync.Channel<Shot> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move done)
+    let bad: Vec<Shot> = []
+    let ended = scope {
+        let sending = fork {
+            std.tasks.for_n_bounded(total, WIDE, { i => { let _ = done.try_send(shoot(all[i].0, all[i].1, vars, o)) } })
+        }
+        let ended = try {
+            for i in 1..total + 1 {
+                let shot = done.recv() catch { std.sync.ChannelClosed {} => { break } }
+                std.sys.Stdio.write_out(if shot.ok { "." } else { "X" })?
+                if i % ROW == 0 || i == total {
+                    for _ in 0..(ROW - i % ROW) % ROW { std.sys.Stdio.write_out(" ")? }
+                    std.sys.Stdio.write_out("  ${i * 100 / total}%\n")?
+                }
+                if !shot.ok { bad.push(move shot) }
+            }
+        }
+        std.tasks.Task.join_ok(move sending)
+        ended
+    }
+    ended?
+    let time = curlew.paint.time((std.sys.Clock.now() - started) / 1_000_000)
+    for b in bad { std.sys.Stdio.write_out("X  ${b.name}  ${b.method}  ${if b.status > 0 { "${b.status}  ${curlew.paint.time(b.ms)}" } else { b.problem }}\n")? }
+    std.sys.Stdio.write_out("${total - bad.len()} of $total good in $time\n")?
+    bad.is_empty()
+}
+
+test "what counts as good" {
+    let r = curlew.request.Request { url: "x.dev" }
+    assert good(r, 204) && good(r, 302) && !good(r, 404) && !good(r, 0)
+    let picky = curlew.request.parse("GET x.dev\n# Expect-Status: 404\n")?
+    assert good(picky, 404) && !good(picky, 200)
+    assert names_in(["a", "users/b", "users2/c"], "users") == ["users/b"]
+}

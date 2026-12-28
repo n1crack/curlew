@@ -7,6 +7,8 @@ pub const HEADS: u64 = 1
 pub const FORM: u64 = 2
 /// Comments, which only the text shows.
 priv const OTHER: u64 = 3
+/// An `Authorization` header that is a token, or a name and a password. Their names can't be changed.
+pub const AUTH: u64 = 4
 /// The empty row at the end of each part.
 pub const NEW: u64 = 4_294_967_295
 pub const GRID_ROW: i64 = 28
@@ -20,9 +22,9 @@ pub struct Pair {
     raw: str = ""
 }
 
-/// A row on screen: the title of a part, one of its pairs, or its empty row.
+/// A row on screen: one of the pairs, or the empty row at the end.
 @derive(Copy)
-pub struct Place { title: bool, part: u64, at: u64 }
+pub struct Place { part: u64, at: u64 }
 
 // ---------------------------------------------------------------- between text and rows
 
@@ -81,9 +83,98 @@ fn read_pairs(address: str, sheet: str) -> Vec<Pair> {
             out.push(Pair { part: OTHER, name: "", value: "", raw: line.clone() })
         } else if off && (name.starts_with("?") || name.starts_with("&")) {
             out.push(Pair { part: if name.starts_with("?") { QUERY } else { FORM }, name: shown(name[1..].clone()), value: value.clone(), on: false })
+        } else if !off && std.text.eq_ignore_ascii_case(name, "authorization") && out.find_index({ p => p.part == AUTH }).is_none() && !auth_parts(value).is_empty() {
+            for one in auth_parts(value) { out.push(Pair { part: AUTH, name: one.0.clone(), value: one.1.clone(), raw: line.clone() }) }
         } else { out.push(Pair { part: HEADS, name: name.clone(), value: value.clone(), on: !off, raw: if colon == l.len() { line.clone() } else { "" } }) }
     }
     out
+}
+
+/// The parts of an `Authorization` header, or nothing when it's of a kind that Curlew doesn't know.
+priv fn auth_parts(value: str) -> Vec<(str, str)> {
+    let gap = value.find(" ") ?? value.len()
+    let rest = value[gap..].trim().clone()
+    match curlew.request.lower(value[..gap]) {
+        "bearer" => [("Token", rest)],
+        "basic" => {
+            // From a cURL command it can come as base64
+            let text = if rest.contains(":") || rest.is_empty() { rest } else {
+                let raw = std.enc.base64_decode_vec(std.bytes.of_str(rest), .Standard) ?? []
+                std.text.from_utf8_lossy(raw)
+            }
+            if (try text.find(":")) is .Ok(i) { [("Username", text[..i].clone()), ("Password", text[i + 1..].clone())] } else if rest.is_empty() { [("Username", ""), ("Password", "")] } else { [] }
+        }
+        _ => [],
+    }
+}
+
+/// How a request can say who asks, and what that puts in it.
+pub const AUTHS: [(str, str); 5] = [("No auth", ""), ("Bearer token", "Authorization: Bearer"), ("Basic", "name and password"), ("API key in a header", "X-Api-Key"), ("API key in the query", "?api_key=")]
+priv const CUSTOM: u64 = 5
+
+priv fn is_key(name: str) -> bool { match curlew.request.lower(name) { "x-api-key" | "api-key" | "apikey" | "api_key" | "x-auth-token" | "x-access-token" | "access_token" => true, _ => false } }
+
+/// The kind that one row stands for; 0 when it isn't about that.
+priv fn auth_kind(p: Pair) -> u64 {
+    if !p.on { 0 } else if p.part == AUTH { if p.name == "Token" { 1 } else { 2 } } else if p.part == HEADS && std.text.eq_ignore_ascii_case(p.name, "authorization") { CUSTOM } else if p.part == HEADS && is_key(p.name) { 3 } else if p.part == QUERY && is_key(p.name) { 4 } else { 0 }
+}
+
+/// Which of `AUTHS` the request has. The `Authorization` header counts before a key.
+fn auth_of(pairs: Vec<Pair>) -> u64 {
+    let key: u64 = 0
+    for p in pairs {
+        let kind = auth_kind(p)
+        if kind == 1 || kind == 2 || kind == CUSTOM { return kind }
+        if key == 0 { key = kind }
+    }
+    key
+}
+
+/// What to call that, and its place in `AUTHS`; one more when it's none of them.
+pub fn App.auth_label(a: App) -> (str, u64) {
+    let kind = auth_of(read_pairs(a.address(), a.request_text()))
+    (["No auth", "Bearer", "Basic", "API key", "API key", "Custom"][kind].clone(), kind)
+}
+
+/// Puts another kind in the place of the one that is there, and the caret where its value goes.
+pub fn App.set_auth(mut a: App, kind: u64) {
+    if kind == 4 && a.address().is_empty() {
+        a.focus(.Line)
+        return a.say("Type an address first")
+    }
+    a.sync()
+    let pairs = read_pairs(a.address(), a.request_text())
+    let old = auth_of(pairs)
+    if old != kind {
+        pairs.retain { p => old == 0 || auth_kind(p) != old }
+        match kind {
+            1 => pairs.push(Pair { part: AUTH, name: "Token", value: "" }),
+            2 => for name in ["Username", "Password"] { pairs.push(Pair { part: AUTH, name: name.clone(), value: "" }) },
+            3 => pairs.push(Pair { part: HEADS, name: "X-Api-Key", value: "" }),
+            4 => pairs.push(Pair { part: QUERY, name: "api_key", value: "" }),
+            _ => {}
+        }
+        let (url, sheet) = write_pairs(pairs, a.address(), a.request_text())
+        if url != a.address() { a.line.replace("$url${a.line.text[a.address().len()..]}") }
+        a.put(sheet)
+    }
+    a.touch_all()
+    if kind == 0 { return a.focus_card() }
+    if a.grid {
+        a.fresh()
+        let i = a.pairs.find_index({ p => auth_kind(p) == kind }) ?? 0
+        return a.grid_go(a.pairs[i].part, i, true)
+    }
+    a.focus(.Sheet)
+    // At the end of its line, or before the colon of a name and a password
+    let i = pairs.find_index({ p => auth_kind(p) == kind }) ?? 0
+    let mark = if kind == 4 { "${pairs[i].name}=" } else if kind == 3 { "\n${pairs[i].name}:" } else { "\nAuthorization:" }
+    let text = a.sheet.text
+    let from = curlew.request.lower(text).find(curlew.request.lower(mark)) ?? text.len()
+    let end = if kind == 4 { std.num.min(from + mark.len(), text.len()) } else { text.find_from("\n", from + 1) ?? text.len() }
+    if kind == 2 && old != kind { end -= 1 }
+    a.sheet.go(end, false)
+    a.keep_caret()
 }
 
 priv fn fields_text(pairs: Vec<Pair>, part: u64) -> str {
@@ -101,19 +192,23 @@ fn write_pairs(pairs: Vec<Pair>, address: str, sheet: str) -> (str, str) {
     let query = fields_text(pairs, QUERY)
     let url = "${address[..mark]}${if query.is_empty() { "" } else { "?" }}$query${address[end..]}"
     let lines: Vec<str> = []
-    for p in pairs {
-        if p.part == OTHER || (p.part == HEADS && !p.raw.is_empty()) { lines.push(p.raw.clone()) } else if p.part == HEADS && !p.name.is_empty() {
+    for i in 0..pairs.len() {
+        let p = pairs[i]
+        if p.part == AUTH {
+            // A name and its password are one line
+            if p.name == "Password" { continue }
+            let pass: Option<u64> = if p.name == "Username" { pairs.find_index({ q => q.part == AUTH && q.name == "Password" }) } else { Option.None }
+            lines.push(if !p.raw.is_empty() && (if pass is .Some(n) { !pairs[n].raw.is_empty() } else { true }) { p.raw.clone() } else if pass is .Some(n) { "Authorization: Basic ${p.value}:${pairs[n].value}" } else { "Authorization: Bearer ${p.value}" })
+        } else if p.part == OTHER || (p.part == HEADS && !p.raw.is_empty()) { lines.push(p.raw.clone()) } else if p.part == HEADS && !p.name.is_empty() {
             lines.push("${if p.on { "" } else { "# " }}${p.name}: ${p.value}")
         }
     }
-    for p in pairs { if !p.on && p.part != HEADS && !p.name.is_empty() { lines.push("# ${if p.part == QUERY { "?" } else { "&" }}${written(p.name, true)}: ${p.value}") } }
+    for p in pairs { if !p.on && (p.part == QUERY || p.part == FORM) && !p.name.is_empty() { lines.push("# ${if p.part == QUERY { "?" } else { "&" }}${written(p.name, true)}: ${p.value}") } }
     let (heads, body) = parts_of(sheet)
     (url, joined(std.text.join(lines, "\n"), if is_form(heads) { fields_text(pairs, FORM) } else { body }))
 }
 
 // ---------------------------------------------------------------- what it does
-
-priv fn App.form(a: App) -> bool { is_form(parts_of(a.request_text()).0) }
 
 /// Shows the request as a table, or as text again.
 pub fn App.turn_grid(mut a: App) {
@@ -141,29 +236,32 @@ pub fn App.fresh(mut a: App) {
 /// To the card, in whichever way it shows the request.
 pub fn App.focus_card(mut a: App) {
     if !a.grid { return a.focus(.Sheet) }
-    a.fresh()
-    let all = a.places()
-    a.grid_go(all[1].part, all[1].at, false)
+    a.open_pane(if a.pane == SIGN_IN && a.auth_label().1 == 0 { HEADERS } else { a.pane })
 }
 
 pub fn App.places(a: App) -> Vec<Place> {
-    let out: Vec<Place> = []
-    let parts: u64 = if a.form() { 3 } else { 2 }
-    for part in 0..parts {
-        out.push(Place { title: true, part, at: NEW })
-        for i in 0..a.pairs.len() { if a.pairs[i].part == part { out.push(Place { title: false, part, at: i }) } }
-        out.push(Place { title: false, part, at: NEW })
+    if a.pane == SIGN_IN {
+        // A key is one of the headers, or in the query
+        let kind = auth_of(a.pairs)
+        return [Place { part: a.pairs[i].part, at: i } for i in 0..a.pairs.len() if kind > 0 && auth_kind(a.pairs[i]) == kind]
     }
+    let part = [QUERY, HEADS, AUTH, FORM][a.pane]
+    let out = [Place { part, at: i } for i in 0..a.pairs.len() if a.pairs[i].part == part]
+    out.push(Place { part, at: NEW })
     out
 }
 
-priv fn App.row_here(a: App) -> u64 { a.places().find_index({ p => !p.title && p.part == a.cell_part && p.at == a.cell_at }) ?? 1 }
+priv fn App.row_of_cell(a: App, part: u64, at: u64) -> Option<u64> { a.places().find_index({ p => p.part == part && p.at == at }) }
+
+priv fn App.row_here(a: App) -> u64 { a.row_of_cell(a.cell_part, a.cell_at) ?? 0 }
 
 pub fn App.grid_room(a: App) -> u64 { std.num.max(a.layout().grid.h / GRID_ROW, 1).to_u64() }
 
 /// Goes to a cell, with its text selected. A row that was left empty goes away.
-pub fn App.grid_go(mut a: App, part: u64, to: u64, in_value: bool) {
+pub fn App.grid_go(mut a: App, of: u64, to: u64, in_value: bool) {
     let at = to
+    // There is no empty row for who asks
+    let part = if of == AUTH && at == NEW { HEADS } else { of }
     let old = a.cell_at
     if a.part == .Grid && old < a.pairs.len() && old != at && a.pairs[old].name.is_empty() && a.pairs[old].value.is_empty() {
         let _ = a.pairs.remove(old) catch { std.NotFound { .. } => return }
@@ -173,13 +271,13 @@ pub fn App.grid_go(mut a: App, part: u64, to: u64, in_value: bool) {
     a.no_hints()
     a.cell_part = part
     a.cell_at = at
-    a.cell_value = in_value && at != NEW
+    if a.row_of_cell(part, at).is_none() { a.turn_pane(match part { QUERY => PARAMS, AUTH => SIGN_IN, FORM => BODY, _ => HEADERS }) }
+    a.cell_value = (in_value || a.pane == SIGN_IN) && at != NEW
     a.cell = Edit.of(if at >= a.pairs.len() { "" } else if a.cell_value { a.pairs[at].value } else { a.pairs[at].name })
     a.cell.all()
     let here = a.row_here()
     let room = a.grid_room()
-    // The title above the first row comes along
-    if here <= a.grid_top { a.grid_top = here - std.num.min(here, 1) }
+    if here < a.grid_top { a.grid_top = here }
     if here >= a.grid_top + room { a.grid_top = here + 1 - room }
     a.touch_all()
 }
@@ -206,16 +304,15 @@ pub fn App.cell_changed(mut a: App) {
     a.write_grid()
 }
 
-/// The next cell, or the one before. After the last one comes the body.
+/// The next cell, or the one before. After the last one comes the next part.
 priv fn App.grid_step(mut a: App, back: bool) {
     let all = a.places()
     let here = a.row_here()
     if back {
-        if a.cell_value { return a.grid_go(a.cell_part, a.cell_at, false) }
-        let i = here
-        while i > 0 {
-            i -= 1
-            if !all[i].title { return a.grid_go(all[i].part, all[i].at, true) }
+        if a.cell_value && a.pane != SIGN_IN { return a.grid_go(a.cell_part, a.cell_at, false) }
+        if here > 0 {
+            let i = here - 1
+            return a.grid_go(all[i].part, all[i].at, true)
         }
         return a.focus(.Line)
     }
@@ -224,14 +321,14 @@ priv fn App.grid_step(mut a: App, back: bool) {
         if a.cell.text.is_empty() { a.suggest(true) }
         return
     }
-    a.grid_down()
+    if a.row_here() + 1 < a.places().len() { return a.grid_down() }
+    if a.pane == PARAMS { a.open_pane(HEADERS) } else if a.pane != BODY { a.focus(.Sheet) }
 }
 
 priv fn App.grid_down(mut a: App) {
     let all = a.places()
     let i = a.row_here() + 1
-    while i < all.len() && all[i].title { i += 1 }
-    if i < all.len() { a.grid_go(all[i].part, all[i].at, a.cell_value) } else if !a.form() { a.focus(.Sheet) }
+    if i < all.len() { a.grid_go(all[i].part, all[i].at, a.cell_value) }
 }
 
 pub fn App.grid_key(mut a: App, k: Key, m: Mods) {
@@ -242,10 +339,7 @@ pub fn App.grid_key(mut a: App, k: Key, m: Mods) {
         .Up => {
             let all = a.places()
             let i = a.row_here()
-            while i > 0 {
-                i -= 1
-                if !all[i].title { return a.grid_go(all[i].part, all[i].at, a.cell_value) }
-            }
+            if i > 0 { return a.grid_go(all[i - 1].part, all[i - 1].at, a.cell_value) }
             return a.focus(.Line)
         }
         .Text(t) => {
@@ -295,7 +389,9 @@ pub fn App.grid_pasted(mut a: App, text: str) {
             return a.grid_go(a.cell_part, NEW, false)
         }
     }
-    a.cell.insert(text.trim().replace("\n", " "))
+    let one = text.trim().replace("\n", " ")
+    // A token is often copied with the word before it
+    a.cell.insert(if a.cell_part == AUTH && curlew.request.lower(one).starts_with("bearer ") { one[7..].trim().clone() } else { one })
     a.cell_changed()
 }
 
@@ -334,9 +430,6 @@ pub fn App.point_grid(mut a: App, x: i64, select: bool) {
 
 // ---------------------------------------------------------------- where things are
 
-/// How high the table is when it can choose.
-pub fn App.grid_height(a: App) -> i64 { a.places().len().to_i64() * GRID_ROW + 4 }
-
 pub fn App.grid_cell(a: App, row: u64, in_value: bool) -> Rect {
     let g = a.seen().grid
     let x = g.x + 36
@@ -357,21 +450,23 @@ pub fn App.grid_zone(a: App, x: i64, y: i64) -> Zone {
     if !g.has(x, y) { return .None }
     let i = a.grid_top + (std.num.max(y - g.y - 2, 0) / GRID_ROW).to_u64()
     let all = a.places()
-    if i >= all.len() || all[i].title { return .None }
+    if i >= all.len() { return .None }
     let v = a.grid_cell(i, true)
+    if a.pane == SIGN_IN { return .GridCell(i * 2 + 1) }
     if x < v.x { if x >= g.x + 36 || all[i].at == NEW { return .GridCell(i * 2) } else { return .GridCheck(i) } }
     if x < v.x + v.w || all[i].at == NEW { .GridCell(i * 2 + 1) } else { .GridDrop(i) }
 }
 
-pub fn App.table_button(a: App) -> Rect {
+/// Between making the request in parts and writing it as text.
+pub fn App.view_button(a: App) -> Rect {
     let r = a.seen().card
-    rect(r.x + r.w - 122, r.y + 7, 54, 24)
+    if r.is_empty() { r } else { rect(r.x + r.w - 38 - a.corner_w(), r.y + 7, 30, 24) }
 }
 
-/// Only while there is something to go back to.
+/// At the end of the address, beside Save, only while there is something to go back to.
 pub fn App.discard_button(a: App) -> Rect {
-    let r = a.table_button()
-    if a.name.is_empty() || !a.edited() { Rect {} } else { rect(r.x - 74, r.y, 68, 24) }
+    let r = a.seen().field
+    if a.name.is_empty() || a.asks_in_bar() || r.w < 340 || !a.edited() { Rect {} } else { rect(r.x + r.w - 76, r.y + 6, 70, 28) }
 }
 
 /// Where the body starts in the text, when the table shows the rest.
@@ -405,7 +500,7 @@ pub fn App.to_trouble(mut a: App, at: u64) {
     if at == 0 { return a.focus(.Line) }
     let line = a.sheet.text[at..a.sheet.text.find_from("\n", at) ?? a.sheet.text.len()].clone()
     let name = line[..line.find(":") ?? line.len()].trim().clone()
-    if a.pairs.find_index({ p => p.part == HEADS && p.name == name }) is .Some(i) { a.grid_go(HEADS, i, line.contains(":")) }
+    if a.pairs.find_index({ p => p.part == HEADS && p.name == name }) is .Some(i) { a.grid_go(HEADS, i, line.contains(":")) } else if std.text.eq_ignore_ascii_case(name, "authorization") && a.pairs.find_index({ p => p.part == AUTH }) is .Some(i) { a.grid_go(AUTH, i, true) }
 }
 
 // ---------------------------------------------------------------- tests
@@ -420,6 +515,42 @@ test "rows say what the text says, and leave the rest alone" {
     let form = "Content-Type: application/x-www-form-urlencoded\n\na=1&b=x+y"
     assert [p.value.clone() for p in read_pairs("", form) if p.part == FORM] == ["1", "x y"]
     assert written("a&b={{x y}}ş", true) == "a%26b%3D{{x y}}%C5%9F"
+}
+
+test "who asks can be chosen, in the table and in the text" {
+    let sheet = "A: 1\nauthorization:  Basic YWRhOng6eQ==\n\n{}"
+    let pairs = read_pairs("x.dev", sheet)
+    assert [p.value.clone() for p in pairs if p.part == AUTH] == ["ada", "x:y"] && auth_of(pairs) == 2
+    assert write_pairs(pairs, "x.dev", sheet).1 == sheet
+    assert auth_of(read_pairs("x.dev?api_key=1", "Authorization: Digest a")) == CUSTOM && auth_of(read_pairs("x.dev?api_key=1", "# Authorization: Bearer a")) == 4
+    for grid in [false, true] {
+        let a = App { w: 1200, h: 760, grid }
+        a.show("", curlew.request.Request { method: "GET", url: "x.dev/a", headers: [("A", "1")], body: "{}" })
+        a.set_auth(1)
+        a.key(.Text("t"), Mods {})
+        assert a.request_text() == "A: 1\nAuthorization: Bearer t\n\n{}" && a.auth_label().0 == "Bearer"
+        a.set_auth(2)
+        a.key(.Text("u"), Mods {})
+        assert a.request_text() == "A: 1\nAuthorization: Basic u:\n\n{}"
+        a.set_auth(4)
+        a.key(.Text("k"), Mods {})
+        assert a.address() == "x.dev/a?api_key=k" && a.request_text() == "A: 1\n\n{}"
+        a.set_auth(3)
+        a.key(.Text("k"), Mods {})
+        assert a.address() == "x.dev/a" && a.request_text() == "A: 1\nX-Api-Key: k\n\n{}"
+        a.set_auth(0)
+        assert a.request_text() == "A: 1\n\n{}" && a.auth_label().1 == 0
+    }
+    let a = App { w: 1200, h: 760, grid: true }
+    a.show("", curlew.request.Request { method: "GET", url: "x.dev/a" })
+    a.set_auth(2)
+    typing(mut a, "u TAB p")
+    assert a.request_text().trim() == "Authorization: Basic u:p"
+    a.key(.Tab, Mods { shift: true })
+    assert a.cell.text == "u"
+    a.set_auth(1)
+    a.pasted("Bearer abc")
+    assert a.request_text().trim() == "Authorization: Bearer abc"
 }
 
 priv fn typing(mut a: App, text: str) { for t in text.split(" ") { a.key(if t == "TAB" { .Tab } else if t == "ENTER" { .Enter } else { .Text(t.clone()) }, Mods {}) } }
@@ -444,12 +575,13 @@ test "a request is made in the table" {
     a.key(.Text("a"), Mods { ctrl: true })
     assert a.request_text() == "Accept: text/html\n\n{}" && a.sheet.selected() == "{}"
     // Off, saved, and on again
+    a.open_pane(HEADERS)
     let all = a.places()
-    let i = all.find_index({ p => p.part == HEADS && !p.title && p.at != NEW }) ?? 0
+    let i = all.find_index({ p => p.part == HEADS && p.at != NEW }) ?? 0
     a.grid_pressed(.GridCheck(i), 0, Mods {})
     assert a.request_text() == "# Accept: text/html\n\n{}"
     let r = curlew.request.parse(a.file_text())?
-    assert r.to_text() == a.file_text() && r.filled(curlew.request.Vars {})?.headers.is_empty()
+    assert r.to_text() == a.file_text() && r.filled(curlew.request.Vars {})?.header("accept").is_none()
     a.grid_pressed(.GridCheck(i), 0, Mods {})
     a.grid_pressed(.GridDrop(i), 0, Mods {})
     assert a.request_text() == "\n{}" && a.part == .Grid

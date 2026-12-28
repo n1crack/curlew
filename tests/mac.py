@@ -85,7 +85,7 @@ class Mac(unittest.TestCase):
         self.wait_for(lambda: self.saved() == "GET https://x.dev/a{{host}}\n", "the variable in the address")
 
     def test_keys_reach_their_own_command(self):
-        look = lambda: [self.do("pixel", x, y) for y in (16, 64, 111, 136, 186, 336, 722) for x in range(8, 1190, 23)]
+        look = lambda: [self.do("pixel", x, y) for y in (16, 64, 111, 136, 186, 336, 474, 722) for x in range(8, 1190, 23)]
         # Shift and Option make other commands of the same letter
         for name, mods in (("b", "cmd"), ("s", "cmd,shift"), ("h", "cmd,shift"), ("e", "cmd"), ("e", "cmd,shift"), ("c", "cmd,alt"), ("d", "cmd,shift"), ("p", "cmd"), ("p", "cmd,alt"), ("r", "cmd,alt")):
             before = look()
@@ -124,12 +124,23 @@ class Mac(unittest.TestCase):
         self.wait_for(lambda: self.do("pixel", 5, 5).endswith("900x600"), "a picture of the new size")
         self.assertEqual(self.do("pixel", 890, 590)[:2], "ff")
 
+    def test_button_in_the_corner_hides_the_answer(self):
+        self.do("size", 1200, 760)
+        self.wait_for(lambda: self.do("pixel", 5, 5).endswith("1200x760"), "a picture of the new size")
+        gap = lambda: [self.do("pixel", x, 300) for x in range(640, 740)]
+        before = gap()
+        self.do("click", 1168, 110)
+        self.wait_for(lambda: len(set(gap())) == 1, "the answer to go")
+        self.do("click", 1168, 110)  # It stayed where it was
+        self.wait_for(lambda: gap() == before, "the answer to come back")
+
     def test_hears_about_files(self):
-        before = [self.do("pixel", x, 92) for x in range(10, 200, 2)]
+        self.do("size", 1200, 760)  # A Mac remembers the last one, which can be too narrow for the list
+        self.wait_for(lambda: self.do("pixel", 5, 5).endswith("1200x760"), "a picture of the new size")
+        rows = lambda: [self.do("pixel", x, y) for y in (106, 110, 114) for x in range(60, 250, 3)]
+        self.assertEqual(len(set(rows())), 1, "nothing under the first request yet")
         with open(self.home + "/requests/b.req", "w") as f: f.write("GET https://x.dev/b\n")
-        rows = lambda: [self.do("pixel", x, y) for y in (154, 158, 162) for x in range(10, 200, 3)]
         self.wait_for(lambda: len(set(rows())) > 1, "the new file in the list")
-        self.assertTrue(before)
 
     def test_tabs_in_the_title_bar(self):
         with open(self.home + "/requests/b.req", "w") as f: f.write("GET https://x.dev/b\n")
@@ -151,7 +162,7 @@ class Mac(unittest.TestCase):
         self.do("quit")
         time.sleep(0.7)
         self.assertIsNone(self.program.poll(), "it left with unsaved changes")
-        self.do("close")
+        self.do("type", "d")  # Don't save
         self.assertEqual(self.program.wait(5), 0)
 
 

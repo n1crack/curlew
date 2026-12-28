@@ -1,0 +1,157 @@
+/// Colours for HTML and XML. One pass over the whole answer when it comes finds every part; drawing only looks up the
+/// ones in the rows on screen, so a long page scrolls like a short one.
+namespace curlew.window
+
+@derive(Copy, Eq)
+pub enum Ink { Quiet, Tag, Attribute, Text, Number, Word }
+
+/// A coloured part of the answer, in bytes.
+@derive(Copy)
+pub struct Mark { from: u32, to: u32, ink: Ink }
+
+/// Bigger pages stay plain, like bigger JSON.
+pub const MOST_MARKED: u64 = 4_194_304
+
+priv const WORDS: [str; 22] = ["var", "let", "const", "function", "return", "if", "else", "for", "while", "new", "true", "false", "null", "this", "typeof", "void", "try", "catch", "throw", "async", "await", "undefined"]
+
+pub fn Theme.ink(t: Theme, ink: Ink) -> u32 {
+    match ink { .Quiet => t.muted, .Tag => t.sky, .Attribute | .Number => t.accent_text, .Text => t.green, .Word => t.violet }
+}
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Parts of a name in a script. Anything beyond ASCII is one.
+priv fn of_name(c: u8) -> bool { letter(c) || digit(c) || c == '_' || c == '$' || c >= 0x80 }
+
+priv fn mark(mut out: Vec<Mark>, from: u64, to: u64, ink: Ink) { if to > from { out.push(Mark { from: from.to_u32(), to: to.to_u32(), ink }) } }
+
+/// The parts of `text` from `start` on, in order and without overlaps.
+pub fn marks_of(text: str, start: u64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let d = std.bytes.of_str(text)
+    let n = d.len()
+    let at = start
+    while at < n {
+        let open = std.bytes.find_byte(d, at, n, '<')
+        if open + 1 >= n { break }
+        let c = d[open + 1]
+        if c == '!' || c == '?' {
+            let end = if text[open..].starts_with("<!--") { (text.find_from("-->", open) ?? n) + 3 } else { std.bytes.find_byte(d, open, n, '>') + 1 }
+            at = std.num.min(end, n)
+            mark(mut out, open, at, .Quiet)
+            continue
+        }
+        if !letter(c) && c != '/' {
+            at = open + 1
+            continue
+        }
+        let i = open + if c == '/' { 2 } else { 1 }
+        mark(mut out, open, i, .Quiet)
+        let name = i
+        while i < n && !blank(d[i]) && d[i] != '>' && d[i] != '/' { i += 1 }
+        mark(mut out, name, i, .Tag)
+        let inner = if c == '/' { "" } else if std.text.eq_ignore_ascii_case(text[name..i], "script") { "script" } else if std.text.eq_ignore_ascii_case(text[name..i], "style") { "style" } else { "" }
+        while i < n {
+            let c = d[i]
+            let from = i
+            if c == '>' {
+                i += 1
+                mark(mut out, from, i, .Quiet)
+                break
+            }
+            if c == '/' || c == '=' {
+                i += 1
+                mark(mut out, from, i, .Quiet)
+                if c == '/' { continue }
+                while i < n && blank(d[i]) { i += 1 }
+                let value = i
+                if i < n && (d[i] == '"' || d[i] == '\'') { i = std.num.min(std.bytes.find_byte(d, i + 1, n, d[i]) + 1, n) } else { while i < n && !blank(d[i]) && d[i] != '>' { i += 1 } }
+                mark(mut out, value, i, .Text)
+            } else if blank(c) || c == '"' || c == '\'' { i += 1 } else {
+                while i < n && !blank(d[i]) && d[i] != '=' && d[i] != '>' && d[i] != '/' { i += 1 }
+                mark(mut out, from, i, .Attribute)
+            }
+        }
+        at = i
+        if inner.is_empty() { continue }
+        // Up to its own closing tag nothing is a tag
+        while at < n && !closes(d, at, inner) { at = std.bytes.find_byte(d, at + 1, n, '<') }
+        marks_in(mut out, text, i, at, inner == "script")
+    }
+    out
+}
+
+/// Whether `</name` is at `at`, in any case.
+priv fn closes(d: [u8], at: u64, name: str) -> bool {
+    let end = at + 2 + name.len()
+    end <= d.len() && d[at] == '<' && d[at + 1] == '/' && std.bytes.eq_ignore_ascii_case(d, at + 2, end, name)
+}
+
+/// Strings, comments, numbers and, in a script, the words of the language.
+/// ponytail: a quote inside a regular expression starts a string until the next quote or line; that needs a real parser
+priv fn marks_in(mut out: Vec<Mark>, text: str, start: u64, end: u64, script: bool) {
+    let d = std.bytes.of_str(text)
+    let i = start
+    while i < end {
+        let c = d[i]
+        let from = i
+        if c == '"' || c == '\'' || c == '`' {
+            i += 1
+            while i < end && d[i] != c && (c == '`' || d[i] != '\n') { i += if d[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, end)
+            // An escape at the very end can point into a character
+            while !text.is_char_boundary(i) { i += 1 }
+            mark(mut out, from, i, .Text)
+        } else if c == '/' && i + 1 < end && (d[i + 1] == '*' || (script && d[i + 1] == '/')) {
+            i = if d[i + 1] == '*' { std.num.min((text.find_from("*/", i + 2) ?? end) + 2, end) } else { std.bytes.find_byte(d, i, end, '\n') }
+            mark(mut out, from, i, .Quiet)
+        } else if digit(c) {
+            while i < end && (of_name(d[i]) || d[i] == '.') { i += 1 }
+            mark(mut out, from, i, .Number)
+        } else if of_name(c) {
+            while i < end && of_name(d[i]) { i += 1 }
+            if script && i - from <= 9 && WORDS.find_index({ w => w == text[from..i] }).is_some() { mark(mut out, from, i, .Word) }
+        } else { i += 1 }
+    }
+}
+
+/// The parts between two places, counted from the first of them.
+pub fn App.inks(a: App, from: u64, to: u64, t: Theme) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let (low, high) = (0u64, a.marks.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if a.marks[mid].to.to_u64() <= from { low = mid + 1 } else { high = mid }
+    }
+    while low < a.marks.len() && a.marks[low].from.to_u64() < to {
+        let m = a.marks[low]
+        out.push(Span { from: m.from.to_u64() - std.num.min(m.from.to_u64(), from), to: std.num.min(m.to.to_u64(), to) - from, color: t.ink(m.ink) })
+        low += 1
+    }
+    out
+}
+
+test "a page gets its colours in one pass, and odd ones don't trap" {
+    let page = "x<!doctype html><a href=\"/ş\" b=1>1 < 2</A><script>var s='<b>' + 12 // no\n</script><!-- <i> --><br/>"
+    let got = ["${page[m.from.to_u64()..m.to.to_u64()]}" for m in marks_of(page, 1) if m.ink != .Quiet]
+    assert got == ["a", "href", "\"/ş\"", "b", "1", "A", "script", "var", "'<b>'", "12", "script", "br"]
+    for odd in ["<", "</", "<a", "<a b", "<a b=", "<a b=\"ş", "<!--", "<!", "<script>", "<script>'\\", "<style>/*", "<script>'\\ş", "<script>x</scrip", "a<ş>", "<a / = >"] {
+        let last: u32 = 0
+        for m in marks_of(odd, 0) {
+            assert m.from >= last && m.to > m.from && m.to.to_u64() <= odd.len()
+            assert odd.is_char_boundary(m.from.to_u64()) && odd.is_char_boundary(m.to.to_u64())
+            last = m.to
+        }
+    }
+    // Rows keep the number of their line, whether it wraps or not
+    let b = App { w: 1200, h: 760, shown: "a\n${"long ".repeat(40)}\nb\nc" }
+    b.lay_out()
+    assert b.number(b.starts.len() - 1) == 3 && b.number(b.starts.len() - 2) == 2 && b.number(0) == 0
+    let a = App { w: 1200, h: 760, marks: marks_of(page, 1) }
+    let s = a.inks(17, 19, dark())
+    assert s.len() == 1 && s[0].from == 0 && s[0].to == 1 && s[0].color == dark().sky
+}

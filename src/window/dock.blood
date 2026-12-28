@@ -1,0 +1,185 @@
+/// The icons at the far left: everything, each collection (a folder at the top) and, below, the history, the variables and the settings.
+namespace curlew.window
+
+pub const DOCK: i64 = 48
+priv const STEP: i64 = 40
+pub const DOCK_ALL: u64 = 0
+pub const DOCK_LOG: u64 = 1
+pub const DOCK_VARS: u64 = 2
+pub const DOCK_ADD: u64 = 3
+pub const DOCK_SET: u64 = 4
+/// The collections come from here on.
+pub const DOCK_FIRST: u64 = 10
+
+/// The folders at the top.
+pub fn App.collections(a: App) -> Vec<str> { [f.clone() for f in a.folders if !f.contains("/")] }
+
+/// Where the icons and the list start. A Mac's title bar has the bird, so there they go up beside the address.
+pub fn App.side_y(a: App) -> i64 { if a.bird || a.w < NARROW { 56 } else { 8 } }
+
+pub fn App.dock(a: App) -> Rect { if a.w >= NARROW || a.over { rect(0, a.side_y(), DOCK, a.h - 28 - a.side_y()) } else { Rect {} } }
+
+/// Collections that fit between the first icon and the ones at the bottom.
+priv fn App.dock_room(a: App) -> u64 { (std.num.max(a.dock().h - 6 * STEP, 0) / STEP).to_u64() }
+
+pub fn App.dock_from(a: App) -> u64 {
+    let n = a.collections().len()
+    std.num.min(a.dock_top, n - std.num.min(n, a.dock_room()))
+}
+
+/// Where an icon is; empty when it's scrolled away.
+pub fn App.dock_icon(a: App, which: u64) -> Rect {
+    let d = a.dock()
+    if d.is_empty() { return d }
+    let shown = std.num.min(a.collections().len(), a.dock_room())
+    let y = match which {
+        DOCK_ALL => d.y,
+        DOCK_LOG => d.y + d.h - 3 * STEP,
+        DOCK_VARS => d.y + d.h - 2 * STEP,
+        DOCK_SET => d.y + d.h - STEP,
+        DOCK_ADD => d.y + (shown.to_i64() + 1) * STEP,
+        _ => {
+            let i = which - DOCK_FIRST
+            if i < a.dock_from() || i >= a.dock_from() + shown { return Rect {} }
+            d.y + ((i - a.dock_from()).to_i64() + 1) * STEP
+        }
+    }
+    rect(d.x + 8, y + 4, 32, 32)
+}
+
+pub fn App.dock_all(a: App) -> Vec<u64> {
+    let out: Vec<u64> = [DOCK_ALL, DOCK_LOG, DOCK_VARS, DOCK_SET, DOCK_ADD]
+    for i in 0..a.collections().len() { out.push(DOCK_FIRST + i) }
+    out
+}
+
+pub fn App.dock_zone(a: App, x: i64, y: i64) -> Zone {
+    // The room between two icons belongs to them
+    for n in a.dock_all() { if a.dock_icon(n).inset(-4).has(x, y) && !a.dock_icon(n).is_empty() { return .Dock(n) } }
+    .None
+}
+
+/// What the footer says about an icon.
+pub fn App.dock_word(a: App, n: u64) -> str {
+    match n {
+        DOCK_ALL => "All requests",
+        DOCK_LOG => "History",
+        DOCK_VARS => "Variables",
+        DOCK_SET => "Settings",
+        DOCK_ADD => "New collection",
+        _ => {
+            let all = a.collections()
+            if n - DOCK_FIRST >= all.len() { return "" }
+            let name = all[n - DOCK_FIRST].clone()
+            let many = curlew.batch.names_in([one.0.clone() for one in a.names], name).len()
+            "$name, $many request${if many == 1 { "" } else { "s" }}"
+        }
+    }
+}
+
+/// Shows only what is in one collection, or everything.
+pub fn App.show_only(mut a: App, folder: str) {
+    a.only = folder.clone()
+    a.log = false
+    a.names_top = 0
+    a.grow()
+    a.effects.push(.Settings)
+    a.touch_all()
+}
+
+pub fn App.dock_pressed(mut a: App, n: u64) {
+    if n == DOCK_VARS { return a.run(.EditEnv) }
+    if n == DOCK_SET { return a.run(.Settings) }
+    // A second press on what shows hides the list
+    let all = a.collections()
+    let to = if n >= DOCK_FIRST && n - DOCK_FIRST < all.len() { all[n - DOCK_FIRST].clone() } else { "" }
+    let same = if n == DOCK_LOG { a.log } else { n != DOCK_ADD && !a.log && a.only == to }
+    if a.layout().rail.is_empty() { a.run(.Rail) } else if same && !a.over { return a.run(.Rail) }
+    if n == DOCK_LOG {
+        a.log = true
+        return a.touch_all()
+    }
+    a.show_only(to)
+    if n == DOCK_ADD { a.run(.NewFolder) }
+}
+
+/// Two letters that tell collections apart: the first ones of two words, or of one.
+pub fn letters(name: str) -> str {
+    let out = ""
+    let words = [w.clone() for w in name.replace("-", " ").replace("_", " ").replace(".", " ").split(" ") if !w.is_empty()]
+    if words.is_empty() { return "?" }
+    let first = words[0].clone()
+    let one = std.text.scalar_len(first.byte(0))
+    out.push(first[..one])
+    if words.len() > 1 { out.push(words[1][..std.text.scalar_len(words[1].byte(0))]) } else if one < first.len() { out.push(first[one..one + std.text.scalar_len(first.byte(one))]) }
+    curlew.request.upper(out)
+}
+
+/// In the order of `paints`; the first one leaves it to the name.
+pub const COLORS: [str; 7] = ["Automatic", "Blue", "Green", "Violet", "Orange", "Yellow", "Red"]
+fn paints(t: Theme) -> [u32; 6] { [t.sky, t.green, t.violet, t.orange, t.accent_text, t.red] }
+
+/// A collection keeps its colour, whatever comes beside it.
+pub fn App.color_of(a: App, name: str, t: Theme) -> u32 {
+    if a.colors.find_index({ one => one.0 == name }) is .Some(i) { return paints(t)[a.colors[i].1 % 6] }
+    let sum: u64 = 7
+    for b in std.bytes.of_str(name) { sum = (sum * 31 + b.to_u64()) % 65_521 }
+    paints(t)[sum % 6]
+}
+
+/// Chosen colours as the settings keep them, like `2 orders|0 users`.
+pub fn App.colors_text(a: App) -> str { std.text.join(["${one.1} ${one.0}" for one in a.colors], "|") }
+
+pub fn colors_from(text: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for one in text.split("|") {
+        let at = one.find(" ") catch { std.NotFound {} => continue }
+        let n = std.text.parse_i64(one[..at]) ?? -1
+        if n >= 0 && n < 6 { out.push((one[at + 1..].clone(), n.to_u64())) }
+    }
+    out
+}
+
+priv fn press(mut a: App, n: u64) {
+    let r = a.dock_icon(n)
+    a.pressed(r.x + 5, r.y + 5, 1, Mods {})
+    a.released()
+}
+
+test "the icons choose what the list shows" {
+    let a = App { w: 1200, h: 760, names: [("login", "POST", ""), ("orders/add", "POST", ""), ("orders/old/x", "GET", ""), ("user-data/list", "GET", "")] }
+    a.grow()
+    press(mut a, DOCK_FIRST)
+    assert a.only == "orders" && [b.name.clone() for b in a.branches] == ["orders/old", "orders/old/x", "orders/add"]
+    // Opening something else brings its collection
+    a.unfold("user-data/list")
+    assert a.only == "user-data" && a.branches.len() == 1
+    a.unfold("login")
+    assert a.only.is_empty() && a.branches.len() == 7
+    press(mut a, DOCK_LOG)
+    assert a.log
+    press(mut a, DOCK_LOG)
+    assert !a.rail && !a.dock().is_empty()
+    press(mut a, DOCK_FIRST + 1)
+    assert a.rail && !a.log && a.only == "user-data"
+    // A colour of its own, which goes along when the name changes
+    a.run(.Rail)
+    a.folder = "orders"
+    a.ask(.Color)
+    a.key(.Text("r"), Mods {})
+    a.key(.Text("e"), Mods {})
+    a.key(.Text("d"), Mods {})
+    a.key(.Enter, Mods {})
+    assert a.colors_text() == "5 orders" && colors_from("5 orders|x|9 y|0 a b") == [("orders", 5), ("a b", 0)]
+    a.renamed("orders", "sales")
+    assert a.colors_text() == "5 sales"
+    assert letters("user-data") == "UD" && letters("orders") == "OR" && letters("ş") != "?"
+}
+
+test "ages are short" {
+    let at = "2026-12-28T10:00:00Z"
+    let then = std.time.parse_rfc3339(at) catch { std.Malformed { .. } => { assert false; return } }
+    let minute = 60_000_000_000i64
+    assert [age(at, then.ns + n * minute) for n in [0i64, 59, 60, 1439, 1440, 10_080]] == ["now", "59m", "1h", "23h", "1d", "28 Dec"]
+    assert age(at, 0) == "now" && age("", 5) == ""
+}

@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc/malloc.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -19,6 +20,11 @@ enum { SHIFT = 1, CTRL = 2, ALT = 4 };
 enum { TEXT, ENTER, TAB, ESCAPE, BACK, DELETE, LEFT, RIGHT, UP, DOWN, HOME, END, PAGE_UP, PAGE_DOWN, FUNCTION = 100 };
 
 static int wire = -1;
+
+// What Curlew said and nobody did yet: kind and data, in pairs
+static NSMutableArray *heard;
+static NSCondition *arrived;
+static void hear(void);
 
 static void put(const void *data, size_t n) {
     for (const char *p = data; n > 0;) {
@@ -54,7 +60,7 @@ static void key(int code, int mods, NSString *text) { tell(KEY, (int32_t[]){mods
     NSString *marked;
     NSCursor *cursor;
 @public
-    int tabs[2];  // From where to where the title bar has tabs
+    int tabs[4];  // From where to where the title bar has tabs, and the environment
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -70,9 +76,22 @@ static void key(int code, int mods, NSString *text) { tell(KEY, (int32_t[]){mods
     tell(SIZE, (int32_t[]){(int)s.width * k, (int)s.height * k, k}, 3, nil);
 }
 
+/// While AppKit animates or drags the window's edge it leaves no time for the main queue, so the picture for each step
+/// is waited for here. One that takes too long comes later, as always.
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
     [self tellSize];
+    if (!shown || !self.window) return;
+    long w = (long)size.width * self.scale, h = (long)size.height * self.scale;
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:0.04];
+    while (shown.width != w || shown.height != h) {
+        [arrived lock];
+        while (!heard.count && [arrived waitUntilDate:limit]) {}
+        BOOL any = heard.count > 0;
+        [arrived unlock];
+        if (!any) return;
+        hear();
+    }
 }
 
 - (void)viewDidChangeBackingProperties {
@@ -158,7 +177,7 @@ static void copy(IOSurface *to, const char *from, size_t stride, int x, int y, i
 // ---------------------------------------------------------------- the mouse
 
 - (void)point:(int)look {
-    cursor = look == 1 ? NSCursor.IBeamCursor : look == 2 ? NSCursor.pointingHandCursor : look == 3 ? NSCursor.resizeLeftRightCursor : NSCursor.arrowCursor;
+    cursor = look == 1 ? NSCursor.IBeamCursor : look == 2 ? NSCursor.pointingHandCursor : look == 3 ? NSCursor.resizeLeftRightCursor : look == 4 ? NSCursor.resizeUpDownCursor : NSCursor.arrowCursor;
     [self.window invalidateCursorRectsForView:self];
     [cursor set];
 }
@@ -206,7 +225,7 @@ static int mods_of(NSEvent *e) {
 - (void)mouseDown:(NSEvent *)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     double x = p.x * self.scale, bar = self.bounds.size.height - self.window.contentLayoutRect.size.height;
-    if (p.y >= bar || (x >= tabs[0] && x < tabs[1])) return [self mouse:e as:PRESS];
+    if (p.y >= bar || (x >= tabs[0] && x < tabs[1]) || (x >= tabs[2] && x < tabs[3])) return [self mouse:e as:PRESS];
     if (e.clickCount == 2) return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"] isEqual:@"Minimize"] ? [self.window miniaturize:nil] : [self.window zoom:nil];
     [self.window performWindowDragWithEvent:e];
 }
@@ -341,6 +360,8 @@ static NSMenu *menu(NSString *title) {
     NSMenu *m = menu(@"Curlew");
     [m addItemWithTitle:@"About Curlew" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
     [m addItem:NSMenuItem.separatorItem];
+    row(m, @"Settings…", @",", cmd, TEXT, CTRL, @",");
+    [m addItem:NSMenuItem.separatorItem];
     [m addItemWithTitle:@"Hide Curlew" action:@selector(hide:) keyEquivalent:@"h"];
     [m addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"].keyEquivalentModifierMask = opt;
     [m addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
@@ -359,6 +380,7 @@ static NSMenu *menu(NSString *title) {
     row(m, @"Export All…", @"o", more, TEXT, CTRL | SHIFT, @"o");
     [m addItem:NSMenuItem.separatorItem];
     row(m, @"Send", @"\r", cmd, ENTER, CTRL, @"");
+    row(m, @"Send All in Folder…", @"s", opt, TEXT, ALT, @"s");
     row(m, @"Choose Method…", @"m", opt, TEXT, ALT, @"m");
     row(m, @"Choose Environment…", @"e", cmd, TEXT, CTRL, @"e");
     row(m, @"Edit Variables…", @"e", more, TEXT, CTRL | SHIFT, @"e");
@@ -366,7 +388,10 @@ static NSMenu *menu(NSString *title) {
     row(m, @"Insert Variable", @"v", opt, TEXT, ALT, @"v");
     row(m, @"Add Header", @"a", opt, TEXT, ALT, @"a");
     row(m, @"Add Query Parameter", @"p", opt, TEXT, ALT, @"p");
+    row(m, @"Authorization…", @"l", opt, TEXT, ALT, @"l");
     row(m, @"Type of the Body…", @"t", opt, TEXT, ALT, @"t");
+    row(m, @"Format the Body", @"j", opt, TEXT, ALT, @"j");
+    row(m, @"Turn Header Off or On", @"/", cmd, TEXT, CTRL, @"/");
     row(m, @"Copy Request As…", @"c", opt, TEXT, ALT, @"c");
     [m addItem:NSMenuItem.separatorItem];
     row(m, @"History…", @"h", more, TEXT, CTRL, @"h");
@@ -397,7 +422,7 @@ static NSMenu *menu(NSString *title) {
     m = menu(@"View");
     row(m, @"All Commands…", @"k", cmd, TEXT, CTRL, @"k");
     row(m, @"Show or Hide the List", @"b", cmd, TEXT, CTRL, @"b");
-    row(m, @"Request as Table or Text", @"g", opt, TEXT, ALT, @"g");
+    row(m, @"Edit as Text or in Parts", @"g", opt, TEXT, ALT, @"g");
     row(m, @"Show or Hide the Answer", @"r", opt, TEXT, ALT, @"r");
     row(m, @"Answer Headers", @"i", cmd, TEXT, CTRL, @"i");
     row(m, @"Answer as Received", @"r", cmd, TEXT, CTRL, @"r");
@@ -415,6 +440,8 @@ static NSMenu *menu(NSString *title) {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    heard = [NSMutableArray new];
+    arrived = [NSCondition new];
     [self menus];
     tell(HELLO, (int32_t[]){NSScreen.mainScreen.backingScaleFactor >= 1.5 ? 2 : 1}, 1, nil);
     [NSThread detachNewThreadWithBlock:^{ [self listen]; }];
@@ -431,15 +458,33 @@ static BOOL get(void *to, size_t n) {
     return YES;
 }
 
+/// Does the next thing Curlew said, if it isn't done yet.
+static void hear(void) {
+    // A picture goes as soon as it's shown, not with the next event
+    @autoreleasepool {
+        [arrived lock];
+        NSArray *next = heard.firstObject;
+        if (next) [heard removeObjectAtIndex:0];
+        [arrived unlock];
+        if (next) [(id)NSApp.delegate obey:[next[0] unsignedIntValue] with:next[1]];
+    }
+}
+
 /// Reads on its own thread, so neither side ever waits for the other to read.
 - (void)listen {
     uint32_t head[2];
     while (get(head, sizeof head)) {
         @autoreleasepool {
             uint32_t kind = head[0];
-            NSMutableData *data = [NSMutableData dataWithLength:head[1]];
-            if (!get(data.mutableBytes, head[1])) break;
-            dispatch_async(dispatch_get_main_queue(), ^{ [self obey:kind with:data]; });
+            // Its own pages, not malloc's: malloc keeps every picture's room, and that adds up to a gigabyte
+            void *room = head[1] ? mmap(NULL, head[1], PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0) : NULL;
+            if (room == MAP_FAILED || !get(room, head[1])) break;
+            NSData *data = room ? [[NSData alloc] initWithBytesNoCopy:room length:head[1] deallocator:^(void *p, NSUInteger n) { munmap(p, n); }] : [NSData data];
+            [arrived lock];
+            [heard addObject:@[@(kind), data]];
+            [arrived signal];
+            [arrived unlock];
+            dispatch_async(dispatch_get_main_queue(), ^{ hear(); });
         }
         // malloc likes to keep the room of a whole picture for the next one
         if (head[1] > 1 << 20) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{ malloc_zone_pressure_relief(NULL, 0); });
@@ -458,7 +503,7 @@ static BOOL get(void *to, size_t n) {
             [NSPasteboard.generalPasteboard setString:text ?: @"" forType:NSPasteboardTypeString];
             break;
         case CURSOR: if (data.length >= 4) [view point:*(const int32_t *)data.bytes]; break;
-        case TABS: if (data.length >= 8) memcpy(view->tabs, data.bytes, 8); break;
+        case TABS: if (data.length >= 16) memcpy(view->tabs, data.bytes, 16); break;
         case MENU: [view performSelector:@selector(menu:) withObject:text ?: @"" afterDelay:0]; break;  // Its own loop would hold up this queue
         case ASK_FILE: {
             BOOL save = [text hasPrefix:@"s"];
@@ -580,6 +625,8 @@ int inotify_init1(int flags) {
         fcntl(ends[i], F_SETFL, O_NONBLOCK);
         fcntl(ends[i], F_SETFD, FD_CLOEXEC);
     }
+    // A file can still change while the window goes away
+    fcntl(ends[1], F_SETNOSIGPIPE, 1);
     news = ends[1];
     return ends[0];
 }

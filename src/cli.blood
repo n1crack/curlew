@@ -7,10 +7,11 @@ pub const HELP: str = """
     Usage
       curlew [METHOD] URL [ITEM...]     send a request
       curlew run NAME [ITEM...]         send a saved request
+      curlew run FOLDER/                send all requests in a folder at once
       curlew list                       saved requests and environments
       curlew show NAME                  print a saved request
       curlew import NAME 'curl ...'     save a cURL command
-      curlew import FILE                bring in a Postman collection or environment
+      curlew import FILE                bring in a Postman or OpenAPI file
       curlew export [FOLDER]            print saved requests as a Postman collection
       curlew history                    recent requests
       curlew mcp [--write]              serve AI agents over MCP

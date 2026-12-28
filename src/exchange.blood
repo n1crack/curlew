@@ -57,7 +57,7 @@ priv fn switched_off(c: std.json.Cursor, key: str) -> Vec<(str, str)> {
     out
 }
 
-priv fn one_line(s: str) -> str { s.replace("\r", "").replace("\n", " ").trim().clone() }
+fn one_line(s: str) -> str { s.replace("\r", "").replace("\n", " ").trim().clone() }
 
 /// One part of a name in the store.
 fn part(raw: str) -> str {
@@ -134,7 +134,7 @@ priv fn body_of(c: std.json.Cursor, mut r: curlew.request.Request, mut lost: Vec
 }
 
 /// Percent-encoded, but `{{variables}}` stay.
-priv fn encoded(s: str) -> str {
+fn encoded(s: str) -> str {
     let out = ""
     let i: u64 = 0
     while i < s.len() {
@@ -203,13 +203,24 @@ priv fn items_from(c: std.json.Cursor, prefix: str, depth: u64, above: (str, str
     }
 }
 
-/// Reads a Postman collection or environment.
+priv const WANTED: str = "This isn't a Postman or OpenAPI file"
+
+/// The text looks like something that `read` knows.
+pub fn known(text: str) -> bool {
+    text.trim().starts_with("{") && (text.contains("\"openapi\"") || text.contains("\"swagger\"") || text.contains("getpostman.com") || text.contains("_postman_"))
+}
+
+/// Reads a Postman collection or environment, or an API's description.
 pub fn read(text: str) -> Bundle fails { curlew.request.Problem } {
     let clean = if text.starts_with("\u{feff}") { text[3..].clone() } else { text.clone() }
-    let _ = std.json.Doc.parse(clean) catch { std.json.Bad { .. } => fail curlew.request.problem("This isn't a Postman collection or environment: it isn't valid JSON") }
+    let _ = std.json.Doc.parse(clean) catch { std.json.Bad { .. } => fail curlew.request.problem(if clean.contains("openapi:") || clean.contains("swagger:") { "This description is YAML. Curlew reads it as JSON; editor.swagger.io can convert it" } else { "$WANTED: it isn't valid JSON" }) }
     let bytes = std.bytes.of_str(clean)
     let whole = std.json.Cursor.new(bytes)
     let c = if at(whole, "collection") is .Some(inner) { inner } else { whole }
+    if at(c, "openapi").is_some() || at(c, "swagger").is_some() {
+        let whole = std.json.decode<std.json.Value>(clean) catch { std.json.Bad { .. } => fail curlew.request.problem(WANTED) }
+        return read_openapi(whole)
+    }
     let b = Bundle {}
     if at(c, "item").is_some() {
         b.name = part(if at(c, "info") is .Some(info) { word(info, "name") } else { "" })
@@ -220,7 +231,7 @@ pub fn read(text: str) -> Bundle fails { curlew.request.Problem } {
         for p in pairs(c, "variable") { b.vars.push((p.0.clone(), one_line(p.1), false)) }
         return b
     }
-    let .Some(list) = at(c, "values") else { fail curlew.request.problem("This isn't a Postman collection or environment. In Postman, export it as Collection v2.1") }
+    let .Some(list) = at(c, "values") else { fail curlew.request.problem("$WANTED. In Postman, export as Collection v2.1") }
     b.name = part(word(c, "name"))
     while true {
         let one = list.next_elem() catch { std.json.Bad { .. } => { break } }
