@@ -146,6 +146,21 @@ pub fn Edit.line_end(e: Edit) -> u64 {
 
 priv fn in_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128 }
 
+/// Selects the word around the caret.
+pub fn Edit.take_word(mut e: Edit) {
+    let (from, to) = word_around(e.text, e.caret)
+    e.go(from, false)
+    e.go(to, true)
+}
+
+pub fn word_around(text: str, at: u64) -> (u64, u64) {
+    let from = at
+    let to = at
+    while from > 0 && in_word(text.byte(from - 1)) { from -= 1 }
+    while to < text.len() && in_word(text.byte(to)) { to += 1 }
+    (from, to)
+}
+
 priv fn Edit.word_left(e: Edit) -> u64 {
     let i = e.caret
     while i > 0 && !in_word(e.text.byte(i - 1)) { i -= 1 }
@@ -166,7 +181,7 @@ priv fn Edit.word_right(e: Edit) -> u64 {
 @derive(Copy)
 pub struct Row { from: u64, to: u64, number: u64, first: bool }
 
-/// Breaks `text` into rows of at most `cols` characters.
+/// Breaks `text` into rows of at most `cols` characters, after a space when there's one near the end.
 pub fn rows_of(text: str, cols: u64) -> Vec<Row> {
     let out: Vec<Row> = []
     let from: u64 = 0
@@ -174,6 +189,7 @@ pub fn rows_of(text: str, cols: u64) -> Vec<Row> {
     let used: u64 = 0
     let number: u64 = 0
     let first = true
+    let gap: u64 = 0
     while i < text.len() {
         if text.byte(i) == '\n' {
             out.push(Row { from, to: i, number, first })
@@ -185,11 +201,13 @@ pub fn rows_of(text: str, cols: u64) -> Vec<Row> {
             continue
         }
         if used == cols {
-            out.push(Row { from, to: i, number, first })
-            from = i
-            used = 0
+            let to = if gap > from + cols * 2 / 3 { gap } else { i }
+            out.push(Row { from, to, number, first })
+            from = to
+            used = std.text.char_count(text[to..i])
             first = false
         }
+        if text.byte(i) == ' ' { gap = i + 1 }
         i += std.text.scalar_len(text.byte(i))
         used += 1
     }
@@ -255,4 +273,8 @@ test "long lines wrap and keep their number" {
     assert at_column("şğ", 0, 4, 1) == 2
     assert at_column("şğ", 0, 4, 9) == 4
     assert rows_of("", 4).len() == 1
+    let r = rows_of("one two three", 9)
+    assert r[0].to == 8
+    assert r[1].from == 8
+    assert r[1].to == 13
 }

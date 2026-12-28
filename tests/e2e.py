@@ -33,6 +33,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/gzip": return self.reply(200, gzip.compress(b"unpacked"), Content_Encoding="gzip")
         if path == "/moved": return self.reply(302, Location="/echo")
         if path.startswith("/status/"): return self.reply(int(path[8:]), b"oops")
+        if path == "/long": return self.reply(200, b"first\n" + b"word " * 400 + b"\nlast\n" + b"x\n" * 200, Content_Type="text/plain")
         if path == "/escape": return self.reply(200, b"a\x1b[2Jb", Content_Type="text/plain")
         if path == "/chunked":
             self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
@@ -262,7 +263,7 @@ class Window(Base):
             pick, (w, h) = r.random(), s.size
             if pick < 0.5: s.key(r.choice(["a", "ş", "İ", " ", "=", ":", "{", '"', "{", "}", "?", "&", "1", "/"]))
             elif pick < 0.8: s.key(r.choice(names), r.choice([0, 0, 1, 4, 5]))
-            elif pick < 0.88: s.key(r.choice("nphikebrazycxvlf+-"), r.choice([4, 4, 5]))
+            elif pick < 0.88: s.key(r.choice("nphikebrazycxvlf+-zz"), r.choice([4, 4, 5]))
             else:
                 x, y = r.randrange(w), r.randrange(h)
                 for kind in r.choice([(4, 5), (4,), (5,), (6,)]): s.point(kind, x, y, r.choice([1, 1, 1, 4, 5]))
@@ -284,6 +285,27 @@ class Window(Base):
         s.press("Ctrl", "f")
         s.type("not there")
         s.press("Escape")
+        self.assertIsNone(s.program.poll())
+
+    def test_window_wraps_scrolls_and_takes_words(self):
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/long\n")
+        self.wait_for(lambda: b"/long" in self.run_it("history").stdout, "the request")
+        s.settle()
+        x, y = 680, 160  # In the second line, which is wrapped over many rows
+        s.click(x, y + 44)
+        s.click(x, y + 44)
+        s.press("Ctrl", "c")
+        self.assertEqual(s.copied(), "word")
+        # A selection over wrapped rows has no line breaks of its own
+        s.press("Ctrl", "a")
+        s.press("Ctrl", "c")
+        self.assertEqual(s.copied(), "first\n" + "word " * 400 + "\nlast\n" + "x\n" * 200)
+        top = bytes(s.pixels)
+        s.click(1183, 700)  # Low on the scroll bar
+        self.assertNotEqual(top, bytes(s.pixels))
+        s.press("Alt", "z")
+        s.press("Home")
         self.assertIsNone(s.program.poll())
 
     def test_window_hears_from_the_disk(self):

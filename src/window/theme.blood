@@ -59,6 +59,13 @@ pub fn json_spans(line: str, t: Theme) -> Vec<Span> {
     out
 }
 
+/// The colours of a whole line, for one row of it that starts `by` bytes in.
+pub fn moved(spans: Vec<Span>, by: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for s in spans { if s.to > by { out.push(Span { from: s.from - std.num.min(s.from, by), to: s.to - by, color: s.color }) } }
+    out
+}
+
 /// Colours the `{{variables}}` in a line.
 pub fn var_spans(line: str, t: Theme) -> Vec<Span> {
     let out: Vec<Span> = []

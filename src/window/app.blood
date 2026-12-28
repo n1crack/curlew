@@ -9,14 +9,14 @@ pub enum Part { Line, Sheet, Body, Rail }
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Quit }
+pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, Quit }
 
 @derive(Copy, Eq)
 pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, Headers, Raw, Body, Commands, Choice(u64) }
+pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, Headers, Raw, Body, Thumb, Commands, Latest, Choice(u64) }
 
 /// Work for the loop around the window.
 pub enum Effect {
@@ -71,7 +71,11 @@ pub struct App {
     /// Sending for more than 300 ms; before that nothing changes on screen.
     slow: bool = false
     shown: str = ""
+    /// Where each row of the answer starts.
     starts: Vec<u32> = []
+    /// The line each row belongs to. Empty while every row is a whole line.
+    numbers: Vec<u32> = []
+    wrap: bool = true
     plain: bool = true
     head_rows: u64 = 0
     headers: bool = false
@@ -87,6 +91,9 @@ pub struct App {
     problem: str = ""
     hover: Zone = Zone.None
     drag: Zone = Zone.None
+    /// When and where the button last went down, to tell a double click.
+    pressed_at: u64 = 0
+    pressed_spot: Rect = Rect {}
     leaving: bool = false
     effects: Vec<Effect> = []
     dirty: Vec<Rect> = []
@@ -111,7 +118,9 @@ pub fn App.layout(a: App) -> Layout {
     let env_w = std.num.max(std.num.min(74 + a.env_label().len().to_i64() * CELL, 200), 88)
     let send = rect(w - 108, 8, 96, 40)
     let env = rect(send.x - 8 - env_w, 8, env_w, 40)
-    let field = rect(x0, 8, env.x - 8 - x0, 40)
+    // A list takes the whole bar
+    let asking = a.list.is_some()
+    let field = rect(x0, 8, if asking { w - 12 - x0 } else { env.x - 8 - x0 }, 40)
     let footer = rect(0, h - 28, w, 28)
     let wide = w >= 960
     let card_w = if wide { std.num.max(360, std.num.min((w - r) * 39 / 100, 560)) } else { w - 24 }
@@ -123,7 +132,7 @@ pub fn App.layout(a: App) -> Layout {
     Layout {
         rail: if docked { rect(0, 56, r - 8, h - 84) } else { Rect {} },
         rail_button: rect(if docked { r - 40 } else { 12 }, 12, 32, 32),
-        field, method: rect(field.x, 8, 68, 40), env, send, card,
+        field, method: rect(field.x, 8, 68, 40), env: if asking { Rect {} } else { env }, send: if asking { Rect {} } else { send }, card,
         sheet: rect(card.x, card.y + 37, card.w, card.h - 38),
         status: rect(ax, ay, w - ax, 56),
         body: rect(ax, ay + 60, w - ax - 8, h - 36 - ay - 60),
@@ -146,7 +155,7 @@ pub fn App.body_room(a: App) -> u64 { std.num.max((a.layout().body.h - 12) / ROW
 /// Width of the numbers left of the answer.
 pub fn App.gutter(a: App) -> i64 {
     let digits: i64 = 1
-    let n = a.starts.len()
+    let n = if a.starts.is_empty() { 0 } else { a.number(a.starts.len() - 1) + 1 }
     while n >= 10 {
         n /= 10
         digits += 1
@@ -231,7 +240,10 @@ pub fn App.submit(mut a: App) {
 }
 
 pub fn App.not_sent(mut a: App, text: str) {
-    a.state = .NotSent(text.clone())
+    // The command line's advice doesn't help here
+    let tail = text.find(". Set it in an environment") ?? text.len()
+    let file = if a.env.is_empty() { "Choose an environment that has it with Ctrl E." } else { "Add it to env/${a.env}.env in the store, as name = value." }
+    a.state = .NotSent(if tail < text.len() { "${text[..tail]}. $file" } else { text.clone() })
     a.clear_answer()
 }
 
@@ -290,23 +302,75 @@ priv fn App.rebuild(mut a: App) {
         }
     }
     a.shown = out.into_str_lossy()
-    a.starts.clear()
-    if a.shown.is_empty() { return }
-    a.starts.push(0)
-    let bytes = std.bytes.of_str(a.shown)
-    let at = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
-    while at < bytes.len() {
-        a.starts.push((at + 1).to_u32())
-        at = std.bytes.find_byte(bytes, at + 1, bytes.len(), '\n')
-    }
-    if a.starts[a.starts.len() - 1].to_u64() == a.shown.len() && a.starts.len() > 1 { let _ = a.starts.pop() catch { std.NotFound {} => 0 } }
+    a.lay_out()
 }
 
-/// Byte offsets of one line of the answer, without its line break.
+/// Splits the answer into rows, for the width it has now.
+pub fn App.lay_out(mut a: App) {
+    let kept = if a.top < a.starts.len() { a.starts[a.top].to_u64() } else { 0 }
+    a.starts.clear()
+    a.numbers.clear()
+    if a.shown.is_empty() { return }
+    let bytes = std.bytes.of_str(a.shown)
+    let from: u64 = 0
+    while from < bytes.len() {
+        a.starts.push(from.to_u32())
+        from = std.bytes.find_byte(bytes, from, bytes.len(), '\n') + 1
+    }
+    let cols = a.body_cols()
+    if a.wrap {
+        let whole: Vec<u32> = std.mem.take(mut a.starts)
+        for n in 0..whole.len() {
+            let from = whole[n].to_u64()
+            let to = if n + 1 < whole.len() { whole[n + 1].to_u64() - 1 } else { a.shown.len() }
+            a.starts.push(whole[n])
+            if to > from + cols {
+                // Rows before this one get their numbers now that they are needed
+                while a.numbers.len() < a.starts.len() { a.numbers.push(a.numbers.len().to_u32()) }
+                while std.text.char_count(a.shown[from..std.num.min(char_edge(a.shown, from + cols * 4), to)]) > cols {
+                    from = break_near(a.shown, from, at_column(a.shown, from, to, cols))
+                    a.starts.push(from.to_u32())
+                    a.numbers.push(n.to_u32())
+                }
+            } else if !a.numbers.is_empty() { a.numbers.push(n.to_u32()) }
+        }
+        a.side = 0
+    }
+    a.top = 0
+    a.scroll(a.line_at(kept).to_i64())
+}
+
+priv fn char_edge(text: str, at: u64) -> u64 {
+    let i = std.num.min(at, text.len())
+    while !text.is_char_boundary(i) { i -= 1 }
+    i
+}
+
+/// The best place to break before `to`: after a space or a mark, when one is near.
+priv fn break_near(text: str, from: u64, to: u64) -> u64 {
+    let i = to
+    while i > from + (to - from) * 2 / 3 {
+        if " ,;&>/".contains(text[char_edge(text, i - 1)..i]) { return i }
+        i = char_edge(text, i - 1)
+    }
+    to
+}
+
+/// Characters of the answer that fit in one row.
+pub fn App.body_cols(a: App) -> u64 { std.num.max((a.layout().body.w - a.gutter() - 18) / CELL, 8).to_u64() }
+
+/// The line a row belongs to, counted from 0.
+pub fn App.number(a: App, i: u64) -> u64 { if a.numbers.is_empty() { i } else { a.numbers[i].to_u64() } }
+
+/// Whether row `i` is the start of its line.
+pub fn App.is_first(a: App, i: u64) -> bool { i == 0 || a.number(i) != a.number(i - 1) }
+
+/// Byte offsets of one row of the answer, without its line break.
 pub fn App.row(a: App, i: u64) -> (u64, u64) {
     let from = a.starts[i].to_u64()
-    let to = if i + 1 < a.starts.len() { a.starts[i + 1].to_u64() - 1 } else { a.shown.len() }
-    (from, std.num.max(from, to))
+    if i + 1 >= a.starts.len() { return (from, if a.shown.ends_with("\n") { a.shown.len() - 1 } else { a.shown.len() }) }
+    let next = a.starts[i + 1].to_u64()
+    (from, if a.is_first(i + 1) { next - 1 } else { next })
 }
 
 /// Moves time on. While a request runs, the loop calls this so the counter can move.
@@ -388,6 +452,7 @@ priv fn App.save(mut a: App) {
 pub fn App.ask(mut a: App, ask: Ask) {
     a.list = .Some(List { ask })
     a.refill()
+    if ask == .Env && a.list is .Some(l) { a.pick(l.rows.find_index({ row => row.name == a.env }) ?? 0) }
     a.touch_all()
 }
 
@@ -397,7 +462,7 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
         ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("History", "Ctrl H", Cmd.History),
         ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
         ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
-        ("Find in the answer", "Ctrl F", Cmd.Find), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
+        ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
         ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
 }
@@ -417,7 +482,7 @@ priv fn App.refill(mut a: App) {
         }
         .History => for i in 0..a.history.len() {
             let e = a.history[i].clone()
-            if hit(e.url, q) { rows.push(Choice { left: e.method.clone(), name: e.url.clone(), note: "${e.status}  ${curlew.paint.time(e.ms)}  ${who(e.by)}", at: i }) }
+            if hit(e.url, q) { rows.push(Choice { left: e.method.clone(), name: e.url.clone(), note: "${e.status}  ${quick(e.ms)}  ${who(e.by)}", at: i }) }
         },
         .Commands => {
             let all = commands()
@@ -436,7 +501,7 @@ priv fn App.refill(mut a: App) {
                 while !a.shown.is_char_boundary(first) { first -= 1 }
                 let last = std.num.min(to, first + 300)
                 while last > first && !a.shown.is_char_boundary(last) { last -= 1 }
-                rows.push(Choice { left: "${i + 1}", name: a.shown[first..last].trim().clone(), at })
+                rows.push(Choice { left: "${a.number(i) + 1 - std.num.min(a.head_rows, a.number(i))}", name: a.shown[first..last].trim().clone(), at })
                 at = to
             }
         }
@@ -447,7 +512,8 @@ priv fn App.refill(mut a: App) {
 
 pub fn who(by: str) -> str { match by { "mcp" => "agent", "window" => "you", _ => "terminal" } }
 
-priv const LIST_ROWS: u64 = 12
+/// Rows a list shows at once; fewer in a low window.
+pub fn App.list_rows(a: App) -> u64 { std.num.max(std.num.min((a.h - 105) / 30, 12), 1).to_u64() }
 
 priv fn App.choose(mut a: App, send: bool) {
     let .Some(l) = a.list else { return }
@@ -519,7 +585,10 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.follow = !a.follow
             a.say(if a.follow { "Redirects are followed" } else { "Redirects are shown, not followed" })
         }
-        .Rail => a.rail = !a.rail,
+        .Rail => {
+            a.rail = !a.rail
+            a.lay_out()
+        }
         .Theme => {
             a.dark = !a.dark
             a.effects.push(.Settings)
@@ -529,6 +598,11 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.effects.push(.Settings)
         }
         .Find => a.ask(.Find),
+        .Wrap => {
+            a.wrap = !a.wrap
+            a.lay_out()
+            a.say(if a.wrap { "Long lines are wrapped" } else { "Long lines run on. Left and Right move sideways" })
+        }
         .Next => a.next_match(),
         .Before => a.match_before(),
         .Quit => {
@@ -545,7 +619,7 @@ pub fn App.run(mut a: App, c: Cmd) {
 // ---------------------------------------------------------------- keys
 
 priv fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
-    if m.alt && !m.ctrl { return if letter == "m" { .Some(.Method) } else { .None } }
+    if m.alt && !m.ctrl { return match letter { "m" => .Some(.Method), "z" => .Some(.Wrap), _ => .None } }
     if !m.ctrl { return .None }
     if m.shift {
         return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "+" => .Some(.Larger), "v" => .Some(.Paste), _ => .None }
@@ -736,7 +810,7 @@ priv fn App.body_key(mut a: App, k: Key, m: Mods) {
         .Home => a.scroll(-1_000_000_000),
         .End => a.scroll(1_000_000_000),
         .Left => a.side -= std.num.min(a.side, 8),
-        .Right => a.side += 8,
+        .Right => if !a.wrap { a.side += 8 },
         .Text(t) => {
             if m.ctrl && t == "c" && a.mark != a.mark_end { a.effects.push(.Clip(a.marked())) }
             if m.ctrl && t == "a" {
@@ -772,7 +846,7 @@ priv fn App.reveal(mut a: App, at: u64) {
         a.scroll(i.to_i64() - room.to_i64() / 3)
     }
     let col = std.text.char_count(a.shown[a.row(i).0..at])
-    let cols = std.num.max((a.layout().body.w - a.gutter() - 16) / CELL, 1).to_u64()
+    let cols = a.body_cols()
     if col < a.side || col + a.needle.len() > a.side + cols { a.side = if col + a.needle.len() <= cols { 0 } else { col - std.num.min(col, 10) } }
     a.touch_all()
 }
@@ -836,8 +910,8 @@ priv fn App.list_key(mut a: App, k: Key, m: Mods) {
         .Enter => return a.choose(m.ctrl),
         .Up => a.pick(at - std.num.min(at, 1)),
         .Down => a.pick(at + 1),
-        .PageUp => a.pick(at - std.num.min(at, LIST_ROWS)),
-        .PageDown => a.pick(at + LIST_ROWS),
+        .PageUp => a.pick(at - std.num.min(at, a.list_rows())),
+        .PageDown => a.pick(at + a.list_rows()),
         .Tab => {
             if at < count {
                 let name = l.rows[at].name.clone()
@@ -859,7 +933,7 @@ priv fn App.pick(mut a: App, to: u64) {
     let .Some(l) = a.list else { return }
     if l.rows.is_empty() { return }
     let at = std.num.min(to, l.rows.len() - 1)
-    let top = if at < l.top { at } else if at >= l.top + LIST_ROWS { at + 1 - LIST_ROWS } else { l.top }
+    let top = if at < l.top { at } else if at >= l.top + a.list_rows() { at + 1 - a.list_rows() } else { l.top }
     a.list = .Some(List { ask: l.ask, query: l.query.clone(), rows: l.rows.clone(), at, top })
 }
 
@@ -893,8 +967,8 @@ pub fn App.pasted(mut a: App, raw: str) {
 pub fn App.list_box(a: App) -> Rect {
     let l = a.layout().list
     if a.list is .Some(list) {
-        let narrow = list.ask == .Commands || list.ask == .Method
-        return rect(l.x, l.y, if narrow { std.num.min(560, l.w) } else { l.w }, std.num.min(std.num.max(list.rows.len(), 1), LIST_ROWS).to_i64() * 30 + 41)
+        let narrow = list.ask == .Commands || list.ask == .Method || list.ask == .Env
+        return rect(l.x, l.y, if narrow { std.num.min(560, l.w) } else { l.w }, std.num.min(std.num.max(list.rows.len(), 1), a.list_rows()).to_i64() * 30 + 41)
     }
     if a.item().is_empty() || a.part != .Line { Rect {} } else { rect(l.x, l.y, l.w, 36) }
 }
@@ -915,7 +989,7 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
         let .Some(list) = a.list else { return .None }
         if y < box.y + 4 { return .None }
         let i = list.top + ((y - box.y - 4) / 30).to_u64()
-        return if i < list.rows.len() && i < list.top + LIST_ROWS { .Choice(i) } else { .None }
+        return if i < list.rows.len() && i < list.top + a.list_rows() { .Choice(i) } else { .None }
     }
     if l.send.has(x, y) { return .Send }
     if l.env.has(x, y) { return .Env }
@@ -939,7 +1013,8 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
         if rect(a.w - 58, l.status.y + 16, 46, 24).has(x, y) { return .Raw }
         if rect(a.w - 158, l.status.y + 16, 92, 24).has(x, y) { return .Headers }
     }
-    if l.body.has(x, y) { return .Body }
+    if l.body.has(x, y) { return if a.starts.len() > a.body_room() && x >= l.body.x + l.body.w - 16 { .Thumb } else { .Body } }
+    if l.footer.has(x, y) && l.rail.is_empty() && !a.history.is_empty() { return .Latest }
     .None
 }
 
@@ -948,6 +1023,7 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
         .Line => return a.point_line(x, true),
         .Sheet => return a.point_sheet(x, y, true),
         .Body => return a.point_body(x, y, true),
+        .Thumb => return a.point_thumb(y),
         _ => {}
     }
     let z = a.zone(x, y)
@@ -963,6 +1039,7 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
     let l = a.layout()
     match z {
         .None | .Line | .Sheet | .Body => Rect {},
+        .Thumb => l.body,
         .Send => l.send,
         .Env => l.env,
         .Method => l.method,
@@ -970,7 +1047,7 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .New | .Saved(_) | .Past(_) => l.rail,
         .SaveButton => rect(l.card.x, l.card.y, l.card.w, 38),
         .Headers | .Raw => l.status,
-        .Commands => l.footer,
+        .Commands | .Latest => l.footer,
         .Choice(_) => a.list_box(),
     }
 }
@@ -987,6 +1064,9 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         return if a.list.is_some() { a.touch(a.list_box()) }
     }
     if button != 1 { return }
+    let again = a.now < a.pressed_at + 400_000_000 && a.pressed_spot == rect(x, y, 1, 1)
+    a.pressed_at = if again { 0 } else { a.now }
+    a.pressed_spot = rect(x, y, 1, 1)
     let z = a.zone(x, y)
     if a.list.is_some() && !(z is .Choice(_)) && !a.list_box().has(x, y) {
         a.list = .None
@@ -1004,6 +1084,12 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .Headers => a.run(.Headers),
         .Raw => a.run(.Raw),
         .Commands => a.ask(.Commands),
+        .Latest => a.ask(.History),
+        .Thumb => {
+            a.focus(.Body)
+            a.drag = z
+            a.point_thumb(y)
+        }
         .Choice(i) => {
             a.pick(i)
             a.choose(m.ctrl)
@@ -1027,9 +1113,45 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         }
         .None => {}
     }
+    if again { a.take_word() }
 }
 
 pub fn App.released(mut a: App) { a.drag = .None }
+
+/// Size and place of the scroll thumb, as height and top.
+pub fn App.thumb(a: App) -> (i64, i64) {
+    let track = a.layout().body.h - 12
+    let rows = a.starts.len()
+    let room = std.num.min(a.body_room(), rows - 1)
+    let size = std.num.max(track * room.to_i64() / rows.to_i64(), 24)
+    (size, a.layout().body.y + 6 + (track - size) * a.top.to_i64() / (rows - room).to_i64())
+}
+
+priv fn App.point_thumb(mut a: App, y: i64) {
+    let b = a.layout().body
+    if a.starts.len() <= a.body_room() { return }
+    let (size, _) = a.thumb()
+    let free = std.num.max(b.h - 12 - size, 1)
+    let last = (a.starts.len() - a.body_room()).to_i64()
+    let to = std.num.max(0, std.num.min(y - b.y - 6 - size / 2, free)) * last / free
+    a.scroll(to - a.top.to_i64())
+}
+
+/// A double click takes the whole word.
+priv fn App.take_word(mut a: App) {
+    match a.drag {
+        .Line => a.line.take_word(),
+        .Sheet => a.sheet.take_word(),
+        .Body => {
+            let (from, to) = word_around(a.shown, a.mark_end)
+            a.mark = from
+            a.mark_end = to
+        }
+        _ => return,
+    }
+    a.drag = .None
+    a.touch_all()
+}
 
 /// The first column of the line that shows, so the caret is always in view.
 pub fn App.line_left(a: App) -> u64 {

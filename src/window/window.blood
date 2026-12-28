@@ -133,6 +133,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     a.h = h
                     if d.scale != c.scale || c.w == 1 { c = Canvas.new(w, h, d.scale) } else { c.resize(w, h) }
                     a.keep_caret()
+                    a.lay_out()
                     a.touch_all()
                 },
             }
@@ -161,6 +162,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         a.h = high
                         c = Canvas.new(wide, high, d.scale)
                         a.keep_caret()
+                        a.lay_out()
                         a.touch_all()
                     }
                     let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}"

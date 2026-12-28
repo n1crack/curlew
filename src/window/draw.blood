@@ -298,12 +298,17 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
             c.fill(rect(x0, ry, wide + if to > row.to { 4 } else { 0 }, ROW), t.marked)
         }
         let line = text[row.from..row.to].clone()
-        let colors = if row.from < gap { if row.first { head_spans(line, t) } else { var_spans(line, t) } } else if json {
-            let all = json_spans(line, t)
-            all.append_move(var_spans(line, t))
+        // Colours come from the whole line, which can be several rows
+        let above = i
+        while !rows[above].first { above -= 1 }
+        let start = rows[above].from
+        let whole = text[start..text.find_from("\n", row.from) ?? text.len()].clone()
+        let colors = if row.from < gap { head_spans(whole, t) } else if json {
+            let all = json_spans(whole, t)
+            all.append_move(var_spans(whole, t))
             all
-        } else { var_spans(line, t) }
-        spans(mut c, r.x + 44, ry, line, 0, line.len(), t.text, colors)
+        } else { var_spans(whole, t) }
+        spans(mut c, r.x + 44, ry, line, 0, line.len(), t.text, moved(colors, row.from - start))
         if focus && i == here {
             let col = std.text.char_count(text[row.from..a.sheet.caret]).to_i64()
             c.fill(rect(r.x + 43 + col * CELL, ry + 2, 2, 18), t.accent)
@@ -343,9 +348,9 @@ priv fn App.draw_status(a: App, mut c: Canvas, t: Theme, l: Layout) {
             } else { a.draw_result(mut c, t, s) }
         }
         .Answered => a.draw_result(mut c, t, s),
-        .Failed(_) => {
+        .Failed(text) => {
             let after = plate(mut c, x, y, "Failed", t.red, t.on_status)
-            let _ = c.text(.Large, after + 12, y + 6, c.cut(.Large, "No answer", s.x + s.w - after - 24), t.text)
+            let _ = c.text(.Large, after + 12, y + 6, c.cut(.Large, explain(text).0, s.x + s.w - after - 24), t.text)
         }
         .NotSent(_) => {
             let after = plate(mut c, x, y, "Not sent", t.orange, t.on_status)
@@ -365,7 +370,7 @@ priv fn App.draw_result(a: App, mut c: Canvas, t: Theme, s: Rect) {
     let x = plate(mut c, s.x + 8, y, "$r", t.status(r), t.on_status) + 12
     let end = a.w - 166
     let word = reason(r)
-    let time = curlew.paint.time(ms)
+    let time = quick(ms)
     let tint = if ms >= 10_000 { t.red } else if ms >= 1000 { t.orange } else { t.text }
     let tw = c.width(.Large, time)
     // What doesn't fit is left out: first the size, then the blocks, then the word is cut
@@ -387,16 +392,17 @@ priv fn App.draw_body(a: App, mut c: Canvas, t: Theme, l: Layout) {
     if b.meet(c.clip).is_empty() { return }
     let old = within(mut c, b.inset(2))
     let g = a.gutter()
-    let cols = std.num.max((b.w - g - 16) / CELL, 1).to_u64()
+    let cols = a.body_cols()
     let from = std.num.min(a.mark, a.mark_end)
     let to = std.num.max(a.mark, a.mark_end)
     for i in a.top..a.starts.len() {
         let y = b.y + 8 + (i - a.top).to_i64() * ROW
         if y > b.y + b.h { break }
         let (start, end) = a.row(i)
-        let is_head = i < a.head_rows
-        if !is_head {
-            let n = "${i - a.head_rows + 1}"
+        let number = a.number(i)
+        let is_head = number < a.head_rows
+        if !is_head && a.is_first(i) {
+            let n = "${number - a.head_rows + 1}"
             let _ = c.text(.Mono, b.x + g - 14 - n.len().to_i64() * CELL, y, n, t.muted)
         }
         // Only what can be seen is taken from a long line
@@ -409,22 +415,37 @@ priv fn App.draw_body(a: App, mut c: Canvas, t: Theme, l: Layout) {
             c.fill(rect(x0, y, std.text.char_count(a.shown[m0..m1]).to_i64() * CELL + if to > end { 4 } else { 0 }, ROW), t.marked)
         }
         let base = if a.slow { t.muted } else { t.text }
-        if a.slow || end - start > 4000 || (a.plain && !is_head) || (is_head && i == 0) {
+        // A wrapped row needs the start of its line to know what it's in
+        let above = i
+        while !a.is_first(above) && i - above < 60 { above -= 1 }
+        let line_from = a.starts[above].to_u64()
+        if a.slow || !a.is_first(above) || end - start > 4000 || (a.plain && !is_head) || (is_head && number == 0) {
             let _ = c.text(.Mono, b.x + g, y, a.shown[first..last], base)
         } else {
-            let line = a.shown[start..end].clone()
-            let colors = if is_head { head_spans(line, t) } else { json_spans(line, t) }
-            spans(mut c, b.x + g, y, line, a.side, cols + 1, base, colors)
+            let below = i + 1
+            while below < a.starts.len() && below - i < 2 && !a.is_first(below) { below += 1 }
+            let line = a.shown[line_from..a.row(below - 1).1].clone()
+            let colors = moved(if is_head { head_spans(line, t) } else { json_spans(line, t) }, start - line_from)
+            spans(mut c, b.x + g, y, a.shown[start..end], a.side, cols + 1, base, colors)
         }
     }
-    let room = a.body_room()
-    if a.starts.len() > room {
-        let track = b.h - 12
-        let size = std.num.max(track * room.to_i64() / a.starts.len().to_i64(), 24)
-        let y = b.y + 6 + (track - size) * a.top.to_i64() / (a.starts.len() - room).to_i64()
-        c.round(rect(b.x + b.w - 11, y, 6, size), 3, t.muted)
+    if a.starts.len() > a.body_room() {
+        let (size, y) = a.thumb()
+        c.round(rect(b.x + b.w - 11, y, 6, size), 3, if a.hover == .Thumb || a.drag == .Thumb { t.text } else { t.muted })
     }
     c.clip = old
+}
+
+pub fn quick(ms: u64) -> str { if ms == 0 { "<1 ms" } else { curlew.paint.time(ms) } }
+
+/// What went wrong in a few words, and what may help.
+priv fn explain(text: str) -> (str, str) {
+    if text.contains("onnection refused") { return ("Nothing is listening there", "The machine answered, but no server runs on that port. Is it started?") }
+    if text.contains("no address found") { return ("There is no such host", "Check the spelling, or whether you are online.") }
+    if text.contains("timed out") { return ("It took too long", "The server may be down, or something on the way drops the request.") }
+    if text.contains("ertificate") { return ("The certificate isn't trusted", "The server may not be the one it claims to be.") }
+    if text.contains("tls") { return ("No secure connection", "Curlew speaks TLS 1.3 only for now. This server may need an older version.") }
+    ("No answer", "The connection ended before an answer came.")
 }
 
 /// Splits text into lines that fit, at spaces.
@@ -451,14 +472,21 @@ priv fn App.draw_message(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let y = b.y + 20
     let room = std.num.min(b.w - 32, 560)
     match a.state {
-        .Failed(text) | .NotSent(text) => {
-            let _ = c.text(.Bold, x, y, if a.state is .Failed(_) { "The server didn't answer" } else { "The request was not sent" }, if a.state is .Failed(_) { t.red } else { t.orange })
-            let y = y + 28
-            for line in wrap(c, .Text, text, room) {
+        .Failed(text) => {
+            for line in wrap(c, .Text, explain(text).1, room) {
                 let _ = c.text(.Text, x, y, line, t.text)
                 y += 22
             }
+            y += 8
+            for line in wrap(c, .Small, text, room) {
+                let _ = c.text(.Small, x, y, line, t.muted)
+                y += 18
+            }
         }
+        .NotSent(text) => for line in wrap(c, .Text, text, room) {
+            let _ = c.text(.Text, x, y, line, t.text)
+            y += 22
+        },
         .Answered => {
             let text = if a.answer.body.is_empty() { "The answer has no body" } else { "Binary answer, ${curlew.paint.size(a.answer.size)}" }
             let _ = c.text(.Text, x, y, text, t.muted)
@@ -518,13 +546,13 @@ priv fn App.draw_footer(a: App, mut c: Canvas, t: Theme, l: Layout) {
     if !a.notice.is_empty() {
         let _ = c.text(.Small, 14, y, c.cut(.Small, a.notice, room), t.text)
     } else if a.part == .Body && a.starts.len() > a.body_room() {
-        let _ = c.text(.Small, 14, y, "Line ${a.top + 1} of ${a.starts.len()}", t.muted)
+        let _ = c.text(.Small, 14, y, "Line ${a.number(a.top) + 1} of ${a.number(a.starts.len() - 1) + 1}", t.muted)
     } else if l.rail.is_empty() && !a.history.is_empty() {
         let e = a.history[0].clone()
         a.draw_sender(mut c, t, 12, y, e.by)
         let x = c.text(.Small, 34, y, "${who(e.by)}  ${e.method}  ", if e.by == "mcp" { t.violet } else { t.muted })
         let x = c.text(.Small, x, y, c.cut(.Small, e.url, room - x - 80), t.text)
-        let _ = c.text(.Small, x + 8, y, "${e.status}  ${curlew.paint.time(e.ms)}", t.status(e.status))
+        let _ = c.text(.Small, x + 8, y, "${e.status}  ${quick(e.ms)}", t.status(e.status))
     }
 }
 
@@ -541,7 +569,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         let text = match l.ask { .SaveAs => "Enter saves it under this name", .History => "Nothing sent yet", .Find => if a.shown.is_empty() { "There is no answer to look in" } else if l.query.text.trim().is_empty() { "Capital letters don't matter" } else { "The answer doesn't have it" }, _ => "Nothing matches" }
         let _ = c.text(.Text, r.x + 16, r.y + 9, text, t.muted)
     }
-    for i in l.top..std.num.min(l.rows.len(), l.top + LIST_ROWS) {
+    for i in l.top..std.num.min(l.rows.len(), l.top + a.list_rows()) {
         let y = r.y + 4 + (i - l.top).to_i64() * 30
         let row = l.rows[i].clone()
         let on = i == l.at && l.ask != .SaveAs
