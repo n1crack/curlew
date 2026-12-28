@@ -23,7 +23,7 @@ pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar || ask == .
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, Headers, Raw, Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Sweep(u64), Leave(u64), CopyAnswer }
+pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Sweep(u64), Leave(u64), CopyAnswer }
 
 /// What a suggestion at the caret puts in the text.
 @derive(Copy, Eq)
@@ -235,7 +235,7 @@ pub struct App {
     /// Only the status of the answer on show is known.
     bare: bool = false
     last: str = "example.com"
-    follow: bool = false
+    follow: bool = true
 
     state: State = State.Nothing
     answer: curlew.send.Answer = curlew.send.Answer { status: 0, url: "" }
@@ -378,7 +378,7 @@ pub fn App.layout(a: App) -> Layout {
         grid: if text { Rect {} } else { edit }, sheet: if text { edit } else { Rect {} },
         made: if a.answer_off || !a.asks() { Rect {} } else { rect(ax, ay + 37, w - ax - 12, h - 38 - ay - 37) },
         status: if a.answer_off && wide { Rect {} } else { rect(ax, ay, w - ax - 12, 36) },
-        body: if a.answer_off { Rect {} } else { rect(ax, ay + 37 + RESULT, w - ax - 12, h - 36 - ay - 37 - RESULT) },
+        body: if a.answer_off { Rect {} } else { rect(ax, ay + 37 + RESULT + a.steps_h(), w - ax - 12, h - 36 - ay - 37 - RESULT - a.steps_h()) },
         footer, commands: rect(w - 80, h - 27, 68, 26),
         list: rect(x0, 52, w - x0 - 12, 0),
     }
@@ -388,8 +388,8 @@ pub fn App.asks_in_bar(a: App) -> bool { if a.list is .Some(l) { !is_small(l.ask
 
 /// Copies the answer; it's left out where there is no room for it.
 pub fn App.answer_copy(a: App) -> Rect {
-    let h = a.answer_tool(false)
-    if h.w == 0 || a.seen().status.w < 420 { Rect {} } else { rect(h.x - 56, h.y, 54, 24) }
+    let h = a.answer_views()
+    if h.is_empty() || a.seen().status.w < 420 { Rect {} } else { rect(h.x - 36, h.y, 28, 26) }
 }
 
 /// What the empty line at the top says.
@@ -427,12 +427,20 @@ pub fn App.tool_rect(a: App, i: u64) -> Rect {
     rect(x, r.y + 7, wide[i], 24)
 }
 
-/// Headers and Raw, beside the status.
-pub fn App.answer_tool(a: App, raw: bool) -> Rect {
+/// The switch beside the status: the body, with its headers, or as it came.
+pub fn App.answer_views(a: App) -> Rect {
     let s = a.seen().status
-    if a.answer_off || a.asks() || s.is_empty() || !(a.state is .Answered) { return Rect {} }
-    if raw { rect(s.x + s.w - 54, s.y + 42, 46, 24) } else { rect(s.x + s.w - 148, s.y + 42, 92, 24) }
+    if a.answer_off || a.asks() || s.is_empty() || !(a.state is .Answered) { Rect {} } else { rect(s.x + s.w - 200, s.y + 41, 192, 26) }
 }
+
+pub fn App.answer_view(a: App, i: u64) -> Rect {
+    let r = a.answer_views()
+    if r.is_empty() { return r }
+    match i { 0 => rect(r.x, r.y, 50, r.h), 1 => rect(r.x + 50, r.y, 96, r.h), _ => rect(r.x + 146, r.y, 46, r.h) }
+}
+
+/// Which of the three it is.
+pub fn App.view_now(a: App) -> u64 { if a.headers { 1 } else if a.raw { 2 } else { 0 } }
 
 pub fn between(from: i64, to: i64, left: i64) -> i64 { to + (from - to) * left / 1000 }
 
@@ -459,7 +467,7 @@ pub fn App.seen(a: App) -> Layout {
                 field: rect(field_x, l.field.y, l.field.x + l.field.w - field_x, l.field.h), method: rect(field_x, l.method.y, l.method.w, l.method.h),
         stacked: under,
         card: rect(left, l.card.y, card_w, card_h), grid: if l.grid.is_empty() { l.grid } else { rect(left, l.grid.y, card_w, l.grid.h) }, sheet: if l.sheet.is_empty() { l.sheet } else { rect(left, l.sheet.y, card_w, std.num.max(l.sheet.h + card_h - l.card.h, 0)) },
-        status: rect(edge, y, std.num.max(a.w - edge - 12, 340), status.h), body: rect(edge, y + 37 + RESULT, std.num.max(a.w - edge - 12, 340), body.h),
+        status: rect(edge, y, std.num.max(a.w - edge - 12, 340), status.h), body: rect(edge, y + 37 + RESULT + a.steps_h(), std.num.max(a.w - edge - 12, 340), body.h),
         made: if made.is_empty() { made } else { rect(edge, y + 37, std.num.max(a.w - edge - 12, 340), made.h) },
         ..l
     }
@@ -1090,6 +1098,9 @@ priv const ADDS: [(str, str); 4] = [("Header", "Alt A"), ("Query parameter", "Al
 priv const MORE: [(str, str); 4] = [("Send all", "Alt S"), ("New folder", "Ctrl Shift N"), ("Import", "Ctrl O"), ("Export all", "Ctrl Shift O")]
 
 /// After the word "Copy".
+/// In a menu's row: what is before it names a menu of its own, with what is after it inside. window.m knows it, too.
+priv const INSIDE: str = " ▸ "
+
 priv const COPIES: [str; 7] = ["Whole Request", "First Line", "Address", "Body", "as cURL", "as JavaScript (fetch)", "as Python (requests)"]
 
 /// The rows that match what is typed.
@@ -1156,6 +1167,21 @@ priv fn App.refill(mut a: App) {
         .Method => for m in METHODS { if hit(m, q) { rows.push(Choice { name: m.clone() }) } },
     }
     a.list = .Some(List { ask: l.ask, query: l.query.clone(), rows, at: 0, top: 0 })
+}
+
+test "the views of an answer are where they are drawn" {
+    let a = App { w: 1200, h: 760, half: .Some(false) }
+    a.answered(curlew.send.Answer { status: 200, url: "", headers: [("A", "b")], body: b"hi".to_vec() })
+    a.state = .Answered
+    for i in [1u64, 2, 1, 0, 2, 0] {
+        let r = a.answer_view(i)
+        assert a.zone(r.x + r.w / 2, r.y + 12) == .View(i)
+        a.pressed(r.x + r.w / 2, r.y + 12, 1, Mods {})
+        a.released()
+        assert a.view_now() == i
+    }
+    let c = a.answer_copy()
+    assert a.zone(c.x + 5, c.y + 5) == .CopyAnswer
 }
 
 pub fn who(by: str) -> str { match by { "mcp" => "agent", "window" => "you", _ => "terminal" } }
@@ -1378,10 +1404,12 @@ pub fn App.run(mut a: App, c: Cmd) {
         .CopyAnswer => a.effects.push(.Clip(a.shown.clone())),
         .Headers => {
             a.headers = !a.headers
+            a.raw = false
             a.rebuild()
         }
         .Raw => {
             a.raw = !a.raw
+            a.headers = false
             a.rebuild()
         }
         .Follow => {
@@ -2277,11 +2305,8 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     if l.made.has(x, y) { return .Made }
     if l.grid.has(x, y) { return a.grid_zone(x, y) }
     if l.card.has(x, y) { return if y >= l.sheet.y && !l.sheet.is_empty() { .Sheet } else { .None } }
-    if l.status.has(x, y) && a.state is .Answered {
-        if a.answer_tool(true).has(x, y) { return .Raw }
-        if a.answer_tool(false).has(x, y) { return .Headers }
-        if a.answer_copy().has(x, y) { return .CopyAnswer }
-    }
+    for i in 0u64..3 { if a.answer_view(i).has(x, y) { return .View(i) } }
+    if a.answer_copy().has(x, y) { return .CopyAnswer }
     if l.body.has(x, y) { return if a.starts.len() > a.body_room() && x >= l.body.x + l.body.w - 16 { .Thumb } else { .Body } }
     if l.footer.has(x, y) && !a.history.is_empty() { return .Latest }
     .None
@@ -2349,7 +2374,7 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .DiscardButton => l.field,
         .Half(_) => l.status,
         .GridButton | .Pane(_) => rect(l.card.x, l.card.y, l.card.w, 38),
-        .Headers | .Raw | .CopyAnswer => l.status,
+        .View(_) | .CopyAnswer => rect(l.status.x, l.status.y, l.status.w, 37 + RESULT),
         .Commands | .Latest => l.footer,
         .AnswerButton => a.answer_button(),
         .Tool(_) => l.card,
@@ -2509,8 +2534,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         }
         .Past(i) => a.again(i),
         .SaveButton => a.run(.Save),
-        .Headers => a.run(.Headers),
-        .Raw => a.run(.Raw),
+        .View(i) => if i != a.view_now() { a.run(if i == 1 || (i == 0 && a.headers) { .Headers } else { .Raw }) },
         .CopyAnswer => a.run(.CopyAnswer),
         .Commands => a.ask(.Commands),
         .AnswerButton => a.run(.Answer),
@@ -2655,7 +2679,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             }
             rows.push(("Save", .Run(.Save)))
             rows.push(("", .Line))
-            for i in 0..COPIES.len() { rows.push(("Copy ${COPIES[i]}", .CopyAs(i))) }
+            for i in 0..COPIES.len() { rows.push(("Copy Request$INSIDE${COPIES[i]}", .CopyAs(i))) }
         }
         .Made | .Half(true) | .Pane(_) | .GridButton | .GridCheck(_) | .GridDrop(_) => for i in 0..COPIES.len() { rows.push(("Copy ${COPIES[i]}", .CopyAs(i))) },
         .Body | .Thumb => {

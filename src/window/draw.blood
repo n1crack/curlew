@@ -687,7 +687,7 @@ priv fn plate(mut c: Canvas, x: i64, y: i64, text: str, fill: u32, ink: u32) -> 
 
 priv fn App.draw_status(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let s = l.status
-    if rect(s.x, s.y, s.w, 37 + RESULT).meet(c.clip).is_empty() { return }
+    if rect(s.x, s.y, s.w, 37 + RESULT + a.steps_h()).meet(c.clip).is_empty() { return }
     // Hidden under the request, all that is left says how it went
     if a.answer_off { return a.draw_state(mut c, t, s) }
     for asks in [true, false] {
@@ -698,11 +698,26 @@ priv fn App.draw_status(a: App, mut c: Canvas, t: Theme, l: Layout) {
     }
     if a.asks() { return }
     if a.state is .Answered {
-        flat(mut c, t, a.answer_tool(false), "Headers ${a.answer.headers.len()}", a.headers, a.hover == .Headers, false)
-        flat(mut c, t, a.answer_tool(true), "Raw", a.raw, a.hover == .Raw, false)
-        flat(mut c, t, a.answer_copy(), "Copy", false, a.hover == .CopyAnswer, false)
+        c.round(a.answer_views(), 5, t.side)
+        for i in 0u64..3 {
+            let r = a.answer_view(i)
+            let on = a.view_now() == i
+            if on { c.round(r.inset(2), 4, t.select) }
+            let word = match i { 0 => "Body", 1 => "Headers ${a.answer.headers.len()}", _ => "Raw" }
+            let _ = c.text(.Text, r.x + (r.w - c.width(.Text, word)) / 2, r.y + 3, word, if on || a.hover == .View(i) { t.text } else { t.muted })
+        }
+        let r = a.answer_copy()
+        if !r.is_empty() {
+            let over = a.hover == .CopyAnswer
+            let ink = if over { t.text } else { t.muted }
+            // Two sheets, the front one hides a corner of the other
+            c.outline(rect(r.x + 7, r.y + 5, 11, 12), 2, 1, ink)
+            c.round(rect(r.x + 10, r.y + 8, 13, 14), 2, t.paper)
+            c.outline(rect(r.x + 11, r.y + 9, 11, 12), 2, 1, ink)
+        }
     }
     a.draw_state(mut c, t, rect(s.x, s.y + 37, s.w, RESULT))
+    a.draw_steps(mut c, t, s)
 }
 
 /// How it went: the status, the time and the size, or what is in the way.
@@ -746,7 +761,7 @@ priv fn App.draw_result(a: App, mut c: Canvas, t: Theme, s: Rect) {
     let ms = a.answer.ms
     let y = s.y + 5
     let x = plate(mut c, s.x + 8, y, "$r", t.status(r), t.on_status) + 12
-    let first = if a.answer_copy().is_empty() { a.answer_tool(false) } else { a.answer_copy() }
+    let first = if a.answer_copy().is_empty() { a.answer_views() } else { a.answer_copy() }
     let end = if a.answer_off { s.x + s.w - 40 } else if first.is_empty() { s.x + s.w - 14 } else { first.x - 6 }
     let word = reason(r)
     let time = quick(ms)

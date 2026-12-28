@@ -23,7 +23,7 @@ priv fn cookie(number: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
 
 /// The window's contents as they are when it opens. `scale` is what CURLEW_SCALE says, if anything.
 priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options, home: str, scale: str) -> App needs { std.sys.Fs, std.sys.Clock } fails { curlew.request.Problem } {
-    let a = App { w: 1200, h: 760, env: env.clone(), now: std.sys.Clock.now(), follow: options.follow }
+    let a = App { w: 1200, h: 760, env: env.clone(), now: std.sys.Clock.now() }
     a.store = store_label(s.root)
     a.home = if std.sys.Fs.exists("$home/Downloads") ?? false { "$home/Downloads" } else { home.clone() }
     let kept = s.settings()
@@ -33,7 +33,7 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a.card_w = std.text.parse_i64(kept.get("card") ?? "") ?? 0
     a.grid = kept.get("view") != Option.Some("text")
     a.wrap = kept.get("wrap") != Option.Some("no")
-    if kept.get("follow") == Option.Some("yes") { a.follow = true }
+    a.follow = options.follow || kept.get("follow") != Option.Some("no")
     a.only = kept.get("only") ?? ""
     a.colors = colors_from(kept.get("colors") ?? "")
     a.shut = [f.clone() for f in (kept.get("shut") ?? "").split("|") if !f.is_empty()]
@@ -275,7 +275,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.touch_all()
                         }
                         let (open, at) = a.open_names()
-                        let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "follow = yes\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
+                        let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
                         s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
                     }
                     .Cancel => {

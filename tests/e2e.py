@@ -32,6 +32,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/slow": time.sleep(3)
         if path == "/gzip": return self.reply(200, gzip.compress(b"unpacked"), Content_Encoding="gzip")
         if path == "/moved": return self.reply(302, Location="/echo")
+        if path == "/round": return self.reply(302, Location="/round")
         if path.startswith("/status/"): return self.reply(int(path[8:]), b"oops")
         if path == "/long": return self.reply(200, b"first\n" + b"word " * 400 + b"\nlast\n" + b"x\n" * 200, Content_Type="text/plain")
         if path == "/escape": return self.reply(200, b"a\x1b[2Jb", Content_Type="text/plain")
@@ -147,6 +148,8 @@ class Commands(Base):
     def test_redirects_only_with_follow(self):
         self.assertTrue(self.run_it("-i", self.at + "/moved").stdout.startswith(b"HTTP 302"))
         self.assertEqual(self.echo("-L", self.at + "/moved")["path"], "/echo")
+        self.assertIn(b"302 http://localhost", self.in_terminal("-L", self.at + "/moved"))
+        self.assertIn(b"Too many redirects", self.run_it("-L", self.at + "/round", code=1).stderr)
 
     def test_exit_codes(self):
         self.run_it(self.at + "/status/404")

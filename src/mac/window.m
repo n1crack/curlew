@@ -197,7 +197,19 @@ static void copy(IOSurface *to, const char *from, size_t stride, int x, int y, i
         NSArray<NSString *> *keys = [parts.count > 1 ? parts[1] : @"" componentsSeparatedByString:@" "];
         NSString *last = keys.lastObject.lowercaseString;
         if ([last hasPrefix:@"f"] && last.length > 1) last = [NSString stringWithFormat:@"%C", (unichar)(NSF1FunctionKey + [last substringFromIndex:1].intValue - 1)];
-        NSMenuItem *item = [m addItemWithTitle:parts[0] action:@selector(pick:) keyEquivalent:[keys containsObject:@"Shift"] ? last.uppercaseString : last];
+        // "Copy Request ▸ Address" is the row Address of the menu Copy Request
+        NSArray<NSString *> *path = [parts[0] componentsSeparatedByString:@" ▸ "];
+        NSMenu *into = m;
+        if (path.count > 1) {
+            NSMenuItem *holder = m.itemArray.lastObject;
+            if (!holder.submenu || ![holder.title isEqualToString:path[0]]) {
+                holder = [m addItemWithTitle:path[0] action:nil keyEquivalent:@""];
+                holder.submenu = [[NSMenu alloc] initWithTitle:path[0]];
+                holder.submenu.autoenablesItems = NO;
+            }
+            into = holder.submenu;
+        }
+        NSMenuItem *item = [into addItemWithTitle:path.lastObject action:@selector(pick:) keyEquivalent:[keys containsObject:@"Shift"] ? last.uppercaseString : last];
         item.keyEquivalentModifierMask = ([keys containsObject:@"Cmd"] ? NSEventModifierFlagCommand : 0) | ([keys containsObject:@"Shift"] ? NSEventModifierFlagShift : 0) | ([keys containsObject:@"Alt"] ? NSEventModifierFlagOption : 0);
         item.target = self;
         item.tag = (NSInteger)i;

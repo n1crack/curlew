@@ -11,6 +11,9 @@ pub struct Options {
     max_bytes: u64 = 67_108_864
 }
 
+/// A redirect that was followed: its status, and the address that gave it.
+pub struct Hop { status: u64, url: str }
+
 pub struct Answer {
     status: u64
     url: str
@@ -18,6 +21,8 @@ pub struct Answer {
     body: Vec<u8> = []
     size: u64 = 0
     ms: u64 = 0
+    /// The way to this answer, the first redirect first.
+    hops: Vec<Hop> = []
 }
 
 pub fn Answer.header(a: Answer, name: str) -> str {
@@ -77,13 +82,52 @@ test "TLS trouble is explained" {
     assert plain("GET http://x/: connect: Connection refused") == "GET http://x/: connect: Connection refused"
 }
 
+priv const MOST_HOPS: u64 = 10
+
+/// Headers that say who you are. They aren't for another site, wherever the first one sends you.
+priv fn is_private(name: str) -> bool {
+    let low = curlew.request.lower(name)
+    ["auth", "cookie", "key", "token", "secret", "session", "password"].find_index({ w => low.contains(w) }).is_some()
+}
+
+/// The request that a redirect asks for, or nothing when it isn't one, or one from https to http.
+priv fn next_of(r: curlew.request.Request, status: u64, to: str) -> Option<curlew.request.Request> {
+    if to.is_empty() || !http.is_redirect(status.to_u16()) { return .None }
+    let .Ok(base) = try http.parse_url(r.url) else { return .None }
+    let .Ok(next) = try http.resolve_location(base, to) else { return .None }
+    if base.scheme is .Https && next.scheme is .Http { return .None }
+    let n = curlew.request.Request { url: http.url_text(next), ..r.clone() }
+    if !http.same_origin(base, next) { n.headers.retain { h => !is_private(h.0) } }
+    if http.redirects_to_get(status.to_u16(), method(r.method)) {
+        n.method = "GET"
+        n.body = ""
+        n.headers.retain { h => !curlew.request.lower(h.0).starts_with("content-") }
+    }
+    .Some(n)
+}
+
 /// `r` must already have its variables filled in.
 pub fn send(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
     let started = std.sys.Clock.now()
-    let resp = try {
-        let q = prepared(r, o)?
-        if o.follow { http.execute_with_redirects(q, http.RedirectConfig {})? } else { http.Client.execute(q)? }
-    } catch {
+    let at = r.clone()
+    let hops: Vec<Hop> = []
+    let a = once(at, o)?
+    if o.follow {
+        while next_of(at, a.status, a.header("location")) is .Some(next) {
+            if hops.len() == MOST_HOPS { fail curlew.request.Problem { text: "Too many redirects. The last one goes to ${next.url}" } }
+            hops.push(Hop { status: a.status, url: at.url.clone() })
+            at = next.clone()
+            a = once(at, o)?
+        }
+    }
+    a.ms = (std.sys.Clock.now() - started) / 1_000_000
+    a.hops = hops
+    a
+}
+
+priv fn once(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
+    let started = std.sys.Clock.now()
+    let resp = try { http.Client.execute(prepared(r, o)?)? } catch {
         http.InvalidHeader.EmptyName | http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => fail curlew.request.Problem { text: BAD_HEADER },
         e => fail curlew.request.Problem { text: plain(e.describe()) },
     }
@@ -124,6 +168,15 @@ test "the answer carries status, headers and body" {
         assert seen[0].headers.get("x-a") == Option.Some("1")
         assert seen[0].headers.get("user-agent") == Option.Some("curlew/${curlew.VERSION}")
     }
+}
+
+test "redirects are followed, remembered and don't carry secrets away" {
+    let r = curlew.request.Request { method: "POST", url: "https://x.dev/a/b", headers: [("X-Api-Key", "1"), ("Accept", "a/b"), ("Content-Type", "c/d"), ("Authorization", "z")], body: "{}" }
+    let same = next_of(r, 307, "../c?d=1") ?? curlew.request.Request {}
+    assert same.url == "https://x.dev/c?d=1" && same.method == "POST" && same.body == "{}" && same.headers.len() == 4
+    let other = next_of(r, 302, "https://y.dev/") ?? curlew.request.Request {}
+    assert other.method == "GET" && other.body.is_empty() && other.headers.len() == 1 && other.headers[0].0 == "Accept"
+    assert next_of(r, 301, "http://x.dev/").is_none() && next_of(r, 200, "/c").is_none() && next_of(r, 301, "").is_none()
 }
 
 test "a bad header is a problem, not a crash" {

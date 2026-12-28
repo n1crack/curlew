@@ -11,6 +11,9 @@ pub struct View {
 /// The status line and the headers, then a blank line.
 pub fn head(a: curlew.send.Answer, tty: bool) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
+    if tty {
+        for h in a.hops { out.push_bytes(curlew.paint.safe(std.bytes.of_str("${h.status} ${h.url}"))); out.push_str("\n") }
+    }
     if tty { out.push_str("${curlew.paint.status_color(a.status)}${curlew.paint.BOLD}") }
     out.push_str("HTTP ${a.status}")
     if tty { out.push_str("${curlew.paint.RESET}${curlew.paint.DIM}") }

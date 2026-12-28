@@ -113,6 +113,60 @@ pub fn App.turn_half(mut a: App, asks: bool) {
     a.touch_all()
 }
 
+pub const STEP_H: i64 = 20
+priv const MOST_STEPS: u64 = 4
+
+/// The way to the answer when there were redirects: each status with its address. A redirect that wasn't followed ends
+/// with where it points, without a status.
+pub fn App.steps(a: App) -> Vec<(u64, str)> {
+    if !(a.state is .Answered) { return [] }
+    let out: Vec<(u64, str)> = [(h.status, h.url.clone()) for h in a.answer.hops]
+    let to = if a.answer.status >= 300 && a.answer.status < 400 { a.answer.header("location") } else { "" }
+    if out.is_empty() && to.is_empty() { return out }
+    out.push((a.answer.status, a.answer.url.clone()))
+    if !to.is_empty() { out.push((0, to)) }
+    // The first ones and the last one say the most
+    while out.len() > MOST_STEPS { let _ = out.remove(MOST_STEPS - 2) catch { std.NotFound { .. } => return out } }
+    out
+}
+
+/// The room they take over the answer.
+pub fn App.steps_h(a: App) -> i64 {
+    let n = a.steps().len().to_i64()
+    if n == 0 { 0 } else { n * STEP_H + 8 }
+}
+
+pub fn App.draw_steps(a: App, mut c: Canvas, t: Theme, s: Rect) {
+    let top = s.y + 37 + RESULT
+    let all = a.steps()
+    for i in 0..all.len() {
+        let y = top + i.to_i64() * STEP_H
+        let (status, url) = all[i]
+        if status > 0 { let _ = c.text(.Mono, s.x + 14, y, "$status", t.status(status)) } else {
+            c.stroke(s.x + 18, y + 10, s.x + 30, y + 10, t.muted)
+            c.stroke(s.x + 26, y + 6, s.x + 30, y + 10, t.muted)
+            c.stroke(s.x + 26, y + 14, s.x + 30, y + 10, t.muted)
+        }
+        let note = if status > 0 { "" } else if a.follow { "not followed" } else { "Settings can follow it" }
+        let nw = if note.is_empty() { 0 } else { c.width(.Small, note) + 12 }
+        let end = c.text(.Mono, s.x + 48, y, c.cut(.Mono, url, s.w - 62 - nw), if i + 1 == all.len() { t.text } else { t.muted })
+        let _ = c.text(.Small, end + 12, y + 3, note, t.muted)
+    }
+    if !all.is_empty() { c.fill(rect(s.x + 14, top + all.len().to_i64() * STEP_H + 3, s.w - 28, 1), t.line) }
+}
+
+test "the way through redirects stands over the answer" {
+    let a = App { w: 1200, h: 760, state: .Answered, answer: curlew.send.Answer { status: 200, url: "https://b/" } }
+    let y = a.layout().body.y
+    assert a.steps().is_empty()
+    a.answer.hops = [curlew.send.Hop { status: 301, url: "http://a/$i" } for i in 0u64..6]
+    let s = a.steps()
+    assert s.len() == 4 && s[0].0 == 301 && s[3] == (200, "https://b/")
+    assert a.layout().body.y == y + 4 * STEP_H + 8
+    a.answer = curlew.send.Answer { status: 302, url: "http://a/", headers: [("Location", "/x")] }
+    assert a.steps() == [(302, "http://a/"), (0, "/x")]
+}
+
 /// The names of the halves, at the left over them.
 pub fn App.half_tab(a: App, asks: bool) -> Rect {
     let s = a.seen().status
