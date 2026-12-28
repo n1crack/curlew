@@ -55,7 +55,7 @@ def fill(folder):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         home, _ = fill(folder)
-        s = Screen(os.path.abspath(sys.argv[1]), "orders/add", "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 700))
+        s = Screen(os.path.abspath(sys.argv[1]), "orders/add", "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 760))
         s.settle()
         s.press("Enter")
         time.sleep(0.4)

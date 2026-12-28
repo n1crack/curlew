@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Films the window for the README: tools/demo.py ./curlew. Needs Pillow.
+"""Films the window for the README: tools/demo.py ./curlew. Needs ffmpeg.
 
 The real program on the tests' pretend display. Keys are pressed at a person's pace; the answers' speed is the program's own.
 """
-import os, runpy, sys, tempfile, time
-from PIL import Image
+import os, runpy, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT + "/tests")
@@ -13,12 +12,12 @@ shop = runpy.run_path(ROOT + "/tools/screenshot.py", run_name="shop")
 
 with tempfile.TemporaryDirectory() as folder:
     home, host = shop["fill"](folder)
-    s = Screen(os.path.abspath(sys.argv[1]), "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 700))
+    s = Screen(os.path.abspath(sys.argv[1]), "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 760))
     film = []
 
     def shot(ms):
         s.settle()
-        film.append((Image.frombuffer("RGB", s.size, bytes(s.pixels), "raw", "BGRX", 0, 1), ms))
+        film.append((bytes(s.pixels), ms))
 
     def type(text, ms=70):
         for c in text:
@@ -47,11 +46,9 @@ with tempfile.TemporaryDirectory() as folder:
     press("Escape", ms=500)
     print("closed with", s.close(), s.errors)
 
-# One palette for all frames, so nothing flickers
-sheet = Image.new("RGB", (1200, 700 * 4))
-for i, at in enumerate((0, len(film) // 3, len(film) * 2 // 3, len(film) - 2)): sheet.paste(film[at][0], (0, 700 * i))
-palette = sheet.quantize(128, dither=Image.Dither.NONE)
-frames = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f, _ in film]
+# Every frame is held for a number of 50ths of a second; one palette for all of them, so nothing flickers
 out = ROOT + "/docs/assets/demo.gif"
-frames[0].save(out, save_all=True, append_images=frames[1:], duration=[ms for _, ms in film], loop=0, optimize=False, disposal=1)
+raw = b"".join(pixels * max(ms // 20, 1) for pixels, ms in film)
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr0", "-s", "%dx%d" % s.size, "-r", "50", "-i", "-",
+                "-vf", "mpdecimate=hi=1:lo=1:frac=0,split[a][b];[a]palettegen=128:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle", "-fps_mode", "vfr", out], input=raw, check=True)
 print(os.path.getsize(out), "bytes,", sum(ms for _, ms in film) / 1000, "seconds")

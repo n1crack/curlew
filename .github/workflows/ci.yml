@@ -45,7 +45,7 @@ jobs:
       BLOOD_VERSION: 0.0.25
       DEBIAN_FRONTEND: noninteractive
     steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl clang lld xz-utils git
+      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl clang lld xz-utils git python3 procps
       - uses: actions/checkout@v4
       - name: Install Blood
         env:
@@ -57,6 +57,7 @@ jobs:
       - run: blood pkg fetch
       - run: tools/release.sh out
       - run: tar -xzf out/curlew-linux-x86_64.tar.gz -C /tmp && /tmp/curlew-linux-x86_64/curlew --version && ls -l /tmp/curlew-linux-x86_64/curlew
+      - run: python3 tools/window.py /tmp/curlew-linux-x86_64/curlew
       - uses: actions/upload-artifact@v4
         with:
           name: release
