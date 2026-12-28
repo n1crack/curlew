@@ -1,0 +1,258 @@
+/// A piece of text being edited: the caret, the selection and undo. The line and the sheet both use it.
+namespace curlew.window
+
+@derive(Copy, Eq)
+priv enum Did { Nothing, Typed, Erased }
+
+/// `caret` and `anchor` are byte offsets; the text between them is selected.
+pub struct Edit {
+    text: str = ""
+    caret: u64 = 0
+    anchor: u64 = 0
+    priv past: Vec<(str, u64)> = []
+    priv next: Vec<(str, u64)> = []
+    priv did: Did = Did.Nothing
+}
+
+priv const MOST_UNDO: u64 = 200
+
+pub fn Edit.of(text: str) -> Edit { Edit { text: text.clone(), caret: text.len(), anchor: text.len() } }
+
+/// The selection's ends in order.
+pub fn Edit.span(e: Edit) -> (u64, u64) { (std.num.min(e.caret, e.anchor), std.num.max(e.caret, e.anchor)) }
+
+pub fn Edit.selected(e: Edit) -> str {
+    let (from, to) = e.span()
+    e.text[from..to].clone()
+}
+
+/// For short lists: it moves everything.
+pub fn drop_first<T>(mut v: Vec<T>) {
+    v.reverse()
+    v.truncate(v.len() - std.num.min(v.len(), 1))
+    v.reverse()
+}
+
+/// Keeps the text as it was, unless this continues the same run of typing.
+priv fn Edit.keep(mut e: Edit, did: Did) {
+    if did == .Nothing || did != e.did {
+        if e.past.len() >= MOST_UNDO { drop_first(mut e.past) }
+        e.past.push((e.text.clone(), e.caret))
+        e.next.clear()
+    }
+    e.did = did
+}
+
+priv fn Edit.put(mut e: Edit, s: str) {
+    let (from, to) = e.span()
+    e.text = "${e.text[..from]}$s${e.text[to..]}"
+    e.caret = from + s.len()
+    e.anchor = e.caret
+}
+
+/// Types or pastes `s` in place of the selection.
+pub fn Edit.insert(mut e: Edit, s: str) {
+    e.keep(if s.len() <= 4 && e.caret == e.anchor { .Typed } else { .Nothing })
+    e.put(s)
+}
+
+/// Replaces everything as one step that can be undone.
+pub fn Edit.replace(mut e: Edit, text: str) {
+    e.keep(.Nothing)
+    e.text = text.clone()
+    e.caret = text.len()
+    e.anchor = e.caret
+}
+
+pub fn Edit.back(mut e: Edit, word: bool) {
+    if e.caret == e.anchor {
+        if e.caret == 0 { return }
+        e.anchor = if word { e.word_left() } else { std.text.prev_grapheme(e.text, e.caret) }
+    }
+    e.keep(.Erased)
+    e.put("")
+}
+
+pub fn Edit.forward(mut e: Edit, word: bool) {
+    if e.caret == e.anchor {
+        if e.caret == e.text.len() { return }
+        e.anchor = if word { e.word_right() } else { std.text.next_grapheme(e.text, e.caret) }
+    }
+    e.keep(.Erased)
+    e.put("")
+}
+
+pub fn Edit.undo(mut e: Edit) {
+    if (try e.past.pop()) is .Ok(p) {
+        e.next.push((e.text.clone(), e.caret))
+        e.text = p.0.clone()
+        e.caret = p.1
+        e.anchor = p.1
+    }
+    e.did = .Nothing
+}
+
+pub fn Edit.redo(mut e: Edit) {
+    if (try e.next.pop()) is .Ok(p) {
+        e.past.push((e.text.clone(), e.caret))
+        e.text = p.0.clone()
+        e.caret = p.1
+        e.anchor = p.1
+    }
+    e.did = .Nothing
+}
+
+pub fn Edit.go(mut e: Edit, to: u64, select: bool) {
+    e.caret = std.text.floor_char_boundary(e.text, std.num.min(to, e.text.len()))
+    if !select { e.anchor = e.caret }
+    e.did = .Nothing
+}
+
+pub fn Edit.all(mut e: Edit) {
+    e.anchor = 0
+    e.caret = e.text.len()
+    e.did = .Nothing
+}
+
+pub fn Edit.left(mut e: Edit, m: Mods) {
+    let (from, to) = e.span()
+    if from != to && !m.shift {
+        e.go(from, false)
+    } else if e.caret > 0 {
+        e.go(if m.ctrl { e.word_left() } else { std.text.prev_grapheme(e.text, e.caret) }, m.shift)
+    }
+}
+
+pub fn Edit.right(mut e: Edit, m: Mods) {
+    let (from, to) = e.span()
+    if from != to && !m.shift {
+        e.go(to, false)
+    } else if e.caret < e.text.len() {
+        e.go(if m.ctrl { e.word_right() } else { std.text.next_grapheme(e.text, e.caret) }, m.shift)
+    }
+}
+
+pub fn Edit.line_start(e: Edit) -> u64 {
+    let i = e.caret
+    while i > 0 && e.text.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+pub fn Edit.line_end(e: Edit) -> u64 {
+    let i = e.caret
+    while i < e.text.len() && e.text.byte(i) != '\n' { i += 1 }
+    i
+}
+
+priv fn in_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128 }
+
+priv fn Edit.word_left(e: Edit) -> u64 {
+    let i = e.caret
+    while i > 0 && !in_word(e.text.byte(i - 1)) { i -= 1 }
+    while i > 0 && in_word(e.text.byte(i - 1)) { i -= 1 }
+    i
+}
+
+priv fn Edit.word_right(e: Edit) -> u64 {
+    let i = e.caret
+    while i < e.text.len() && in_word(e.text.byte(i)) { i += 1 }
+    while i < e.text.len() && !in_word(e.text.byte(i)) { i += 1 }
+    i
+}
+
+// ---------------------------------------------------------------- rows
+
+/// One drawn row of a wrapped text. `number` counts the text's lines from 0.
+@derive(Copy)
+pub struct Row { from: u64, to: u64, number: u64, first: bool }
+
+/// Breaks `text` into rows of at most `cols` characters.
+pub fn rows_of(text: str, cols: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    let used: u64 = 0
+    let number: u64 = 0
+    let first = true
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            out.push(Row { from, to: i, number, first })
+            i += 1
+            from = i
+            used = 0
+            number += 1
+            first = true
+            continue
+        }
+        if used == cols {
+            out.push(Row { from, to: i, number, first })
+            from = i
+            used = 0
+            first = false
+        }
+        i += std.text.scalar_len(text.byte(i))
+        used += 1
+    }
+    out.push(Row { from, to: i, number, first })
+    out
+}
+
+/// The byte offset of column `col` in `text[from..to]`, or `to` when the row is shorter.
+pub fn at_column(text: str, from: u64, to: u64, col: u64) -> u64 {
+    let i = from
+    for _ in 0..col {
+        if i >= to { break }
+        i += std.text.scalar_len(text.byte(i))
+    }
+    std.num.min(i, to)
+}
+
+// ---------------------------------------------------------------- tests
+
+test "typing, selecting and erasing" {
+    let e = Edit.of("héllo wörld")
+    e.back(true)
+    assert e.text == "héllo "
+    e.insert("x")
+    e.left(Mods { shift: true })
+    assert e.selected() == "x"
+    e.insert("dünya")
+    assert e.text == "héllo dünya"
+    e.go(0, false)
+    e.forward(false)
+    e.right(Mods {})
+    assert e.caret == 2
+    e.all()
+    e.back(false)
+    assert e.text == ""
+    e.back(false)
+    e.forward(true)
+}
+
+test "undo joins typing into one step" {
+    let e = Edit.of("a")
+    for c in ["b", "c", "d"] { e.insert(c) }
+    e.back(false)
+    assert e.text == "abc"
+    e.undo()
+    assert e.text == "abcd"
+    e.undo()
+    assert e.text == "a"
+    e.redo()
+    assert e.text == "abcd"
+    e.insert("!")
+    e.redo()
+    assert e.text == "abcd!"
+}
+
+test "long lines wrap and keep their number" {
+    let r = rows_of("abcdef\n\nşğ", 4)
+    assert r.len() == 4
+    assert !r[1].first
+    assert r[1].number == 0
+    assert r[2].from == r[2].to
+    assert r[3].number == 2
+    assert at_column("şğ", 0, 4, 1) == 2
+    assert at_column("şğ", 0, 4, 9) == 4
+    assert rows_of("", 4).len() == 1
+}

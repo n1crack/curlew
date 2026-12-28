@@ -1,0 +1,434 @@
+/// A small X11 client, so no library is needed: bytes from the display go in, events and bytes come out.
+///
+/// Only what one window uses: the window itself, pictures, keys, the pointer and the clipboard.
+/// It never waits. Requests that need an answer note what they asked, and answers come in that order.
+/// https://www.x.org/releases/X11R7.7/doc/xproto/x11protocol.html
+namespace curlew.window
+
+@derive(Copy, Eq)
+pub struct Mods { shift: bool = false, ctrl: bool = false, alt: bool = false }
+
+@derive(Eq)
+pub enum Key { Text(str), Enter, Tab, Escape, Back, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Function(u64), Other }
+
+pub enum Event {
+    Key { key: Key, mods: Mods },
+    Press { x: i64, y: i64, button: u64, mods: Mods },
+    Release { x: i64, y: i64 },
+    Move { x: i64, y: i64 },
+    Leave,
+    Resize { w: i64, h: i64 },
+    Expose { area: Rect },
+    Focus,
+    Paste(str),
+    Close,
+}
+
+priv const ATOMS: [str; 9] = ["WM_PROTOCOLS", "WM_DELETE_WINDOW", "CLIPBOARD", "UTF8_STRING", "TARGETS", "CURLEW", "_NET_WM_NAME", "_NET_WM_ICON", "INCR"]
+priv const PROTOCOLS: u64 = 0
+priv const DELETE: u64 = 1
+priv const CLIPBOARD: u64 = 2
+priv const UTF8: u64 = 3
+priv const TARGETS: u64 = 4
+priv const LANDING: u64 = 5
+priv const NAME: u64 = 6
+priv const ICON: u64 = 7
+priv const INCR: u64 = 8
+
+/// Keys, buttons, the pointer, uncovering, size and focus.
+priv const EVENTS: u32 = 0x22_807d
+
+@derive(Copy)
+priv enum Asked { Atom, Keys, Clip }
+
+pub struct Display {
+    /// Bytes from the display, not read yet.
+    pub inbox: std.bytes.Bytes
+    /// Bytes for the display, not sent yet.
+    pub outbox: std.bytes.Bytes
+    pub ready: bool = false
+    priv title: str
+    priv w: i64
+    priv h: i64
+    priv asked: Vec<Asked> = []
+    priv atoms: Vec<u32> = []
+    priv window: u32 = 0
+    priv gc: u32 = 0
+    priv depth: u8 = 24
+    priv most: u64 = 262_140
+    priv keys: Vec<u32> = []
+    priv first_key: u64 = 8
+    priv per_key: u64 = 1
+    priv time: u32 = 0
+    priv copied: str = ""
+}
+
+priv fn u16_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }
+priv fn u32_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+priv fn i16_at(b: [u8], at: u64) -> i64 { u16_at(b, at).to_i16().to_i64() }
+priv fn padded(n: u64) -> u64 { (n + 3) / 4 * 4 }
+
+/// The socket for `DISPLAY`: `:0`, `:1.0` or `unix:0`. Displays on other machines aren't supported.
+pub fn display_number(display: str) -> Option<str> {
+    let colon = display.rfind(":") catch { std.NotFound {} => return .None }
+    if colon > 0 && display[..colon] != "unix" { return .None }
+    let rest = display[colon + 1..].clone()
+    let end = rest.find(".") ?? rest.len()
+    if end == 0 { return .None }
+    for i in 0..end { if rest.byte(i) < '0' || rest.byte(i) > '9' { return .None } }
+    .Some(rest[..end].clone())
+}
+
+/// The key for this display from the bytes of ~/.Xauthority; empty when there's none.
+pub fn cookie_in(data: [u8], number: str) -> Vec<u8> {
+    let r = std.bytes.Reader.new(data)
+    while r.u16_be() is .Some(_) {
+        let parts: Vec<Vec<u8>> = []
+        for _ in 0..4 {
+            let n = (r.u16_be() ?? 0).to_u64()
+            let .Some(part) = r.take(n) else { return [] }
+            let own: Vec<u8> = []
+            for b in part { own.push(b) }
+            parts.push(move own)
+        }
+        let here = std.text.from_utf8_lossy(parts[1])
+        if (here.is_empty() || here == number) && std.text.from_utf8_lossy(parts[2]) == "MIT-MAGIC-COOKIE-1" { return parts[3].clone() }
+    }
+    []
+}
+
+/// Starts the conversation. The window appears once the display has answered.
+pub fn Display.new(title: str, w: i64, h: i64, cookie: [u8]) -> Display {
+    let d = Display { inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), title: title.clone(), w, h }
+    let kind = if cookie.is_empty() { "" } else { "MIT-MAGIC-COOKIE-1" }
+    d.outbox.push_byte('l')
+    d.outbox.push_byte(0)
+    for v in [11u16, 0, kind.len().to_u16(), cookie.len().to_u16(), 0] { d.outbox.push_u16_le(v) }
+    d.outbox.push_str(kind)
+    d.pad()
+    d.outbox.push_bytes(cookie)
+    d.pad()
+    d
+}
+
+priv fn Display.pad(mut d: Display) { while d.outbox.len() % 4 != 0 { d.outbox.push_byte(0) } }
+
+priv fn Display.ask(mut d: Display, op: u8, small: u8, words: u64) {
+    d.outbox.push_byte(op)
+    d.outbox.push_byte(small)
+    d.outbox.push_u16_le(words.to_u16())
+}
+
+priv fn Display.put(mut d: Display, values: Vec<u32>) { for v in values { d.outbox.push_u32_le(v) } }
+
+/// Whether the display let us in. `None` until its whole answer is here.
+pub fn Display.greeting(mut d: Display) -> Option<bool> {
+    if d.inbox.len() < 8 { return .None }
+    let size = 8 + u16_at(d.inbox, 6) * 4
+    if d.inbox.len() < size { return .None }
+    if d.inbox.byte(0) != 1 { return .Some(false) }
+    let b = d.inbox.view_of()
+    let base = u32_at(b, 12)
+    d.most = std.num.min(u16_at(b, 26) * 4, 262_140)
+    let low = b[34].to_u64()
+    let high = b[35].to_u64()
+    let screen = 40 + padded(u16_at(b, 24)) + b[29].to_u64() * 8
+    let root = u32_at(b, screen)
+    let visual = u32_at(b, screen + 32)
+    d.depth = b[screen + 38]
+    d.inbox.consume(size)
+    d.window = base
+    d.gc = base + 1
+    d.first_key = low
+    // The window keeps its picture at the top left while its size changes
+    d.ask(1, d.depth, 10)
+    d.put([d.window, root])
+    for v in [0u16, 0, d.w.to_u16(), d.h.to_u16(), 0, 1] { d.outbox.push_u16_le(v) }
+    d.put([visual, 0x810, 1, EVENTS])
+    d.ask(55, 0, 4)
+    d.put([d.gc, d.window, 0])
+    for name in ATOMS {
+        d.ask(16, 0, 2 + padded(name.len()) / 4)
+        d.outbox.push_u16_le(name.len().to_u16())
+        d.outbox.push_u16_le(0)
+        d.outbox.push_str(name)
+        d.pad()
+        d.asked.push(.Atom)
+    }
+    d.ask_keys(high)
+    .Some(true)
+}
+
+priv fn Display.ask_keys(mut d: Display, last: u64) {
+    d.ask(101, 0, 2)
+    d.outbox.push_byte(d.first_key.to_u8())
+    d.outbox.push_byte((last - d.first_key + 1).to_u8())
+    d.outbox.push_u16_le(0)
+    d.asked.push(.Keys)
+}
+
+priv fn Display.property(mut d: Display, window: u32, name: u32, kind: u32, format: u8, count: u64, data: [u8]) {
+    d.ask(18, 0, 6 + padded(data.len()) / 4)
+    d.put([window, name, kind])
+    d.outbox.push_byte(format)
+    d.outbox.push_byte(0)
+    d.outbox.push_u16_le(0)
+    d.outbox.push_u32_le(count.to_u32())
+    d.outbox.push_bytes(data)
+    d.pad()
+}
+
+pub fn Display.set_title(mut d: Display, title: str) {
+    d.title = title.clone()
+    if d.atoms.len() < ATOMS.len() { return }
+    let name = d.atoms[NAME]
+    let utf8 = d.atoms[UTF8]
+    let bytes = std.bytes.of_str(title)
+    d.property(d.window, name, utf8, 8, title.len(), bytes)
+    d.property(d.window, 39, 31, 8, title.len(), bytes)
+}
+
+/// Everything the window manager wants to know, then the window itself.
+priv fn Display.show(mut d: Display) {
+    let title = d.title.clone()
+    d.set_title(title)
+    d.property(d.window, 67, 31, 8, 14, b"curlew\0Curlew\0")
+    let close = std.bytes.Bytes.new()
+    close.push_u32_le(d.atoms[DELETE])
+    let protocols = d.atoms[PROTOCOLS]
+    d.property(d.window, protocols, 4, 32, 1, close)
+    // Smallest size
+    let hints = std.bytes.Bytes.zeroed(72)
+    hints.put_u32_le(0, 16)
+    hints.put_u32_le(20, 560)
+    hints.put_u32_le(24, 420)
+    d.property(d.window, 40, 41, 32, 18, hints)
+    let icon = icon_pixels()
+    let name = d.atoms[ICON]
+    d.property(d.window, name, 6, 32, icon.len() / 4, icon)
+    d.ask(8, 0, 2)
+    d.put([d.window])
+    d.ready = true
+}
+
+/// The logo on its dark tile, 48 pixels wide.
+priv fn icon_pixels() -> std.bytes.Bytes {
+    let c = Canvas.new(48, 48)
+    c.round(rect(0, 0, 48, 48), 10, 0x13201d)
+    let _ = c.text(.Mark, 5, 5, "c", 0xf1e7d3)
+    let _ = c.text(.Mark, 5, 5, "d", 0xe9a932)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(48)
+    out.push_u32_le(48)
+    for y in 0i64..48 { for x in 0i64..48 { out.push_u32_le(c.pixel(x, y) | if c.pixel(x, y) == 0 { 0 } else { 0xff00_0000 }) } }
+    out
+}
+
+/// Sends part of the picture. Large parts go in several strips, because one request has a size limit.
+pub fn Display.draw(mut d: Display, c: Canvas, area: Rect) {
+    let r = area.meet(rect(0, 0, c.w, c.h))
+    if r.is_empty() || !d.ready { return }
+    let most = std.num.max((d.most - 24) / (r.w.to_u64() * 4), 1).to_i64()
+    let y = r.y
+    while y < r.y + r.h {
+        let h = std.num.min(most, r.y + r.h - y)
+        d.ask(72, 2, 6 + (r.w * h).to_u64())
+        d.put([d.window, d.gc])
+        for v in [r.w, h, r.x, y] { d.outbox.push_u16_le(v.to_u16()) }
+        d.outbox.push_byte(0)
+        d.outbox.push_byte(d.depth)
+        d.outbox.push_u16_le(0)
+        for i in 0i64..h { d.outbox.push_bytes(c.row(r.x, y + i, r.w)) }
+        y += h
+    }
+}
+
+/// Offers `text` to other programs. False when it's more than one request can carry.
+pub fn Display.offer(mut d: Display, text: str) -> bool {
+    if !d.ready || text.len() + 64 > d.most { return false }
+    d.copied = text.clone()
+    d.ask(22, 0, 4)
+    d.put([d.window, d.atoms[CLIPBOARD], d.time])
+    true
+}
+
+/// Asks for the clipboard; it comes back as `Event.Paste`.
+pub fn Display.paste(mut d: Display) {
+    if !d.ready { return }
+    d.ask(24, 0, 6)
+    d.put([d.window, d.atoms[CLIPBOARD], d.atoms[UTF8], d.atoms[LANDING], d.time])
+}
+
+/// Another program wants what we copied.
+priv fn Display.hand_over(mut d: Display, asker: u32, selection: u32, target: u32, property: u32, time: u32) {
+    let place = if property == 0 { target } else { property }
+    let given = true
+    if target == d.atoms[UTF8] || target == 31 {
+        let text = d.copied.clone()
+        d.property(asker, place, target, 8, text.len(), std.bytes.of_str(text))
+    } else if target == d.atoms[TARGETS] {
+        let list = std.bytes.Bytes.new()
+        for a in [d.atoms[TARGETS], d.atoms[UTF8], 31u32] { list.push_u32_le(a) }
+        d.property(asker, place, 4, 32, 3, list)
+    } else {
+        given = false
+    }
+    d.ask(25, 0, 11)
+    d.put([asker, 0, 31, time, asker, selection, target, if given { place } else { 0 }, 0, 0])
+}
+
+/// The next event, or `None` when there's no whole message left.
+pub fn Display.next(mut d: Display) -> Option<Event> {
+    while d.inbox.len() >= 32 {
+        let kind = d.inbox.byte(0) & 127
+        let size: u64 = if kind == 1 || kind == 35 { 32 + u32_at(d.inbox, 4).to_u64() * 4 } else { 32 }
+        if d.inbox.len() < size { return .None }
+        let m = std.bytes.Bytes.new()
+        m.push_bytes(d.inbox.view_range(0, size))
+        d.inbox.consume(size)
+        let found = if kind == 1 { d.replied(m) } else { d.happened(kind, m) }
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+priv fn Display.replied(mut d: Display, m: std.bytes.Bytes) -> Option<Event> {
+    let asked = d.asked.remove(0) catch { std.NotFound {} => return .None }
+    match asked {
+        .Atom => {
+            d.atoms.push(u32_at(m, 8))
+            if d.atoms.len() == ATOMS.len() { d.show() }
+        }
+        .Keys => {
+            d.per_key = m.byte(1).to_u64()
+            d.keys.clear()
+            for i in 0..(m.len() - 32) / 4 { d.keys.push(u32_at(m, 32 + i * 4)) }
+        }
+        .Clip => {
+            let count = u32_at(m, 16).to_u64()
+            if m.byte(1) == 8 && 32 + count <= m.len() { return .Some(.Paste(std.text.from_utf8_lossy(m.view_range(32, 32 + count)))) }
+        }
+    }
+    .None
+}
+
+priv fn mods_of(state: u64) -> Mods { Mods { shift: state & 1 != 0, ctrl: state & 4 != 0, alt: state & 8 != 0 } }
+
+priv fn Display.happened(mut d: Display, kind: u8, m: std.bytes.Bytes) -> Option<Event> {
+    match kind {
+        // An error: a request that needed an answer won't get one, so don't wait for it
+        0 => {
+            let op = m.byte(10)
+            if (op == 16 || op == 101 || op == 20) { drop_first(mut d.asked) }
+            .None
+        }
+        2 => {
+            d.time = u32_at(m, 4)
+            let state = u16_at(m, 28)
+            .Some(.Key { key: d.key_of(m.byte(1).to_u64(), state), mods: mods_of(state) })
+        }
+        4 => {
+            d.time = u32_at(m, 4)
+            .Some(.Press { x: i16_at(m, 24), y: i16_at(m, 26), button: m.byte(1).to_u64(), mods: mods_of(u16_at(m, 28)) })
+        }
+        5 => .Some(.Release { x: i16_at(m, 24), y: i16_at(m, 26) }),
+        6 => .Some(.Move { x: i16_at(m, 24), y: i16_at(m, 26) }),
+        8 => .Some(.Leave),
+        9 => .Some(.Focus),
+        12 => .Some(.Expose { area: rect(i16_at(m, 8), i16_at(m, 10), u16_at(m, 12).to_i64(), u16_at(m, 14).to_i64()) }),
+        22 => .Some(.Resize { w: u16_at(m, 20).to_i64(), h: u16_at(m, 22).to_i64() }),
+        30 => {
+            d.hand_over(u32_at(m, 12), u32_at(m, 16), u32_at(m, 20), u32_at(m, 24), u32_at(m, 4))
+            .None
+        }
+        31 => {
+            if u32_at(m, 20) != 0 {
+                d.ask(20, 1, 6)
+                d.put([d.window, d.atoms[LANDING], 0, 0, 1_048_576])
+                d.asked.push(.Clip)
+            }
+            .None
+        }
+        33 => if u32_at(m, 12) == d.atoms[DELETE] { .Some(.Close) } else { .None },
+        // The keyboard layout changed
+        34 => {
+            d.ask_keys(d.first_key + d.keys.len() / d.per_key - 1)
+            .None
+        }
+        _ => .None,
+    }
+}
+
+// ---------------------------------------------------------------- keys
+
+/// What a key means with this layout, Shift, AltGr and Caps Lock.
+priv fn Display.key_of(d: Display, code: u64, state: u64) -> Key {
+    if code < d.first_key { return .Other }
+    let from = (code - d.first_key) * d.per_key
+    let group = (state >> 13) & 1
+    let shift = state & 1
+    let plain = d.sym(from, group * 2)
+    // The number pad gives digits while Num Lock is on
+    if state & 16 != 0 && shift == 0 && d.sym(from, 1) >= 0xffaa && d.sym(from, 1) <= 0xffb9 { return meaning(d.sym(from, 1)) }
+    let at = if state & 0x80 != 0 && d.per_key > 4 { 4 + shift } else { group * 2 + shift }
+    let sym = d.sym(from, at)
+    if sym == 0 { sym = plain }
+    if state & 2 != 0 && shift == 0 && state & 0x80 == 0 {
+        let upper = d.sym(from, group * 2 + 1)
+        let c = char_of(plain)
+        if c > 64 && std.text.lower_char(std.text.scalar_char(1, 1, char_of(upper), true)) == std.text.scalar_char(1, 1, c, true) { sym = upper }
+    }
+    meaning(sym)
+}
+
+priv fn Display.sym(d: Display, from: u64, at: u64) -> u32 { if at < d.per_key && from + at < d.keys.len() { d.keys[from + at] } else { 0 } }
+
+priv fn meaning(sym: u32) -> Key {
+    match sym {
+        0xff0d | 0xff8d => .Enter,
+        0xff09 | 0xfe20 => .Tab,
+        0xff1b => .Escape,
+        0xff08 => .Back,
+        0xffff | 0xff9f => .Delete,
+        0xff51 | 0xff96 => .Left,
+        0xff52 | 0xff97 => .Up,
+        0xff53 | 0xff98 => .Right,
+        0xff54 | 0xff99 => .Down,
+        0xff50 | 0xff95 => .Home,
+        0xff57 | 0xff9c => .End,
+        0xff55 | 0xff9a => .PageUp,
+        0xff56 | 0xff9b => .PageDown,
+        _ => {
+            if sym >= 0xffbe && sym <= 0xffc9 { return .Function((sym - 0xffbe + 1).to_u64()) }
+            let c = char_of(sym)
+            if c < 32 || c == 127 { .Other } else { .Text(std.text.from_scalar(c)) }
+        }
+    }
+}
+
+/// The character of a key symbol, or 0. Most are Unicode already; a few older sets have their own numbers.
+priv fn char_of(sym: u32) -> u32 {
+    if sym < 0x100 { return sym }
+    if sym >= 0x0100_0100 && sym <= 0x0110_ffff { return sym - 0x0100_0000 }
+    if sym >= 0xffaa && sym <= 0xffb9 { return sym - 0xff80 }
+    match sym {
+        // Turkish
+        0x2b9 => 'ı',
+        0x2a9 => 'İ',
+        0x2bb => 'ğ',
+        0x2ab => 'Ğ',
+        0x1ba => 'ş',
+        0x1aa => 'Ş',
+        0x20ac => '€',
+        // Central European
+        0x1b1 => 'ą', 0x1a1 => 'Ą', 0x1b3 => 'ł', 0x1a3 => 'Ł', 0x1b6 => 'ś', 0x1a6 => 'Ś',
+        0x1b9 => 'š', 0x1a9 => 'Š', 0x1bb => 'ť', 0x1ab => 'Ť', 0x1bc => 'ź', 0x1ac => 'Ź',
+        0x1be => 'ž', 0x1ae => 'Ž', 0x1bf => 'ż', 0x1af => 'Ż', 0x1e3 => 'ă', 0x1c3 => 'Ă',
+        0x1e6 => 'ć', 0x1c6 => 'Ć', 0x1e8 => 'č', 0x1c8 => 'Č', 0x1ea => 'ę', 0x1ca => 'Ę',
+        0x1ec => 'ě', 0x1cc => 'Ě', 0x1ef => 'ď', 0x1cf => 'Ď', 0x1f0 => 'đ', 0x1d0 => 'Đ',
+        0x1f1 => 'ń', 0x1d1 => 'Ń', 0x1f2 => 'ň', 0x1d2 => 'Ň', 0x1f5 => 'ő', 0x1d5 => 'Ő',
+        0x1f8 => 'ř', 0x1d8 => 'Ř', 0x1f9 => 'ů', 0x1d9 => 'Ů', 0x1fb => 'ű', 0x1db => 'Ű',
+        0x1fe => 'ţ', 0x1de => 'Ţ',
+        _ => 0,
+    }
+}

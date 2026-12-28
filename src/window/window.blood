@@ -1,0 +1,224 @@
+/// Joins the window to the world: the display's socket, the disk, the clock and the network.
+///
+/// The loop sleeps until the display or a finished request wakes it, so an idle window uses no CPU.
+namespace curlew.window
+
+priv struct Job { id: u64, request: curlew.request.Request, options: curlew.send.Options }
+priv struct Done { id: u64, answer: Option<curlew.send.Answer>, problem: str = "" }
+
+priv const DISPLAY: std.sys.Token = std.sys.Token { raw: 1 }
+priv const ANSWER: std.sys.Token = std.sys.Token { raw: 2 }
+
+priv fn trouble(text: str) -> curlew.request.Problem { curlew.request.problem("Can't open the window: $text") }
+priv fn lost(e: std.sys.IoError) -> curlew.request.Problem { trouble("the display closed the connection (${e.kind.message()})") }
+
+/// The key that lets us in; empty when the display doesn't ask for one.
+priv fn cookie(number: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var_non_empty("XAUTHORITY") ?? "$home/.Xauthority"
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return [] }
+    cookie_in(data, number)
+}
+
+pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll } fails { curlew.request.Problem } {
+    let a = App { w: 1200, h: 760, env: env.clone(), now: std.sys.Clock.now(), follow: options.follow }
+    a.store = store_label(s.root)
+    a.refresh(s)
+    if !name.is_empty() { a.show(name, s.load(name)?) }
+    let show = std.sys.Env.var_non_empty("DISPLAY") ?? ""
+    if show.is_empty() { fail trouble("DISPLAY isn't set. It needs X11, or a Wayland desktop with XWayland") }
+    // Like other programs, take a socket's path too: XQuartz on a Mac gives one
+    let number = ""
+    let path = show.clone()
+    if !show.starts_with("/") {
+        number = display_number(show) ?? ""
+        if number.is_empty() { fail trouble("DISPLAY=$show isn't on this machine") }
+        path = "/tmp/.X11-unix/X$number"
+    }
+    let d = Display.new(title_of(a), a.w, a.h, cookie(number))
+    let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { kind, .. } => fail trouble("display $show: ${kind.message()}") }
+    defer std.sys.Net.close_quiet(move fd)
+
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move jobs)
+    let done: std.sync.Channel<Done> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move done)
+    let poller = std.sys.Poll.open() catch { e => fail lost(e) }
+    defer { let _ = (try std.sys.Poll.close(mut poller)).is_ok() }
+    let waker = poller.waker(ANSWER) catch { e => fail lost(e) }
+    defer std.sys.Waker.release(move waker)
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), DISPLAY, std.sys.Interest.of(.Readable)) catch { e => fail lost(e) }
+
+    let ended = scope {
+        let worker = fork { work(jobs, done, waker) }
+        let ended = try { run(mut a, mut d, s, fd, mut poller, jobs, done, options)? }
+        std.sync.Channel.close(jobs)
+        http.ClientReactorCtrl.cancel_all()
+        std.tasks.Task.join_ok(move worker)
+        ended
+    }
+    ended?
+}
+
+/// Sends requests one at a time, away from the window, so the window never waits.
+priv fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker) needs { http.Client, std.sys.Clock } {
+    while true {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let id = job.id
+        let result = try { Done { id, answer: .Some(curlew.send.send(job.request, job.options)?) } } catch {
+            curlew.request.Problem { text } => Done { id, answer: .None, problem: text.clone() }
+        }
+        let _ = done.try_send(move result)
+        waker.wake()
+    }
+}
+
+priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, mut poller: std.sys.Poller, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { curlew.request.Problem } {
+    let c = Canvas.new(a.w, a.h)
+    let events: Vec<std.sys.PollEvent> = []
+    let greeted = false
+    let id: u64 = 0
+    let title = title_of(a)
+    let sent = curlew.request.Request {}
+    a.touch_all()
+    while true {
+        if !d.outbox.is_empty() {
+            std.sys.Net.send(fd, d.outbox) catch { e => fail lost(e) }
+            d.outbox.clear()
+            // One big picture shouldn't keep its memory
+            if d.outbox.cap() > 1_048_576 { d.outbox = std.bytes.Bytes.new() }
+        }
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, a.wait()) catch { e => fail lost(e) }
+        a.tick(std.sys.Clock.now())
+        for e in events {
+            if e.token.raw == DISPLAY.raw {
+                let got = std.sys.Net.recv_upto(fd, mut d.inbox, 65_536) catch { e => fail lost(e) }
+                if got == 0 { return }
+            }
+        }
+        if !greeted {
+            let .Some(welcome) = d.greeting() else { continue }
+            if !welcome { fail trouble("the display refused the connection") }
+            greeted = true
+        }
+        while d.next() is .Some(e) {
+            match e {
+                .Key { key, mods } => a.key(key, mods),
+                .Press { x, y, button, mods } => a.pressed(x, y, button, mods),
+                .Release { .. } => a.released(),
+                .Move { x, y } => a.moved(x, y),
+                .Leave => a.moved(-1, -1),
+                .Focus => {
+                    a.refresh(s)
+                    a.touch(a.layout().rail)
+                    a.touch(a.layout().footer)
+                }
+                .Paste(text) => a.pasted(text),
+                .Close => a.run(.Quit),
+                .Expose { area } => d.draw(c, area),
+                .Resize { w, h } => if w != a.w || h != a.h {
+                    a.w = w
+                    a.h = h
+                    c.resize(w, h)
+                    a.keep_caret()
+                    a.touch_all()
+                },
+            }
+        }
+        while done.try_recv() is .Ok(r) {
+            if r.id != id || !(a.state is .Sending) { continue }
+            match move r.answer {
+                .Some(answer) => {
+                    s.note(sent, answer, "window")
+                    a.refresh(s)
+                    a.answered(move answer)
+                }
+                .None => a.failed(r.problem),
+            }
+        }
+        let work: Vec<Effect> = std.mem.take(mut a.effects)
+        for e in move work {
+            match move e {
+                .Quit => return,
+                .Cancel => {
+                    id += 1
+                    http.ClientReactorCtrl.cancel_all()
+                }
+                .Clip(text) => a.say(if d.offer(text) { "Copied" } else { "That's too much for the clipboard" }),
+                .Paste => d.paste(),
+                .Load(name) => {
+                    let r = s.load(name) catch { curlew.request.Problem { text } => {
+                        a.say(text)
+                        continue
+                    } }
+                    let send = a.leaving
+                    a.show(name, r)
+                    if send { a.submit() }
+                }
+                .Save { name, text } => {
+                    let r = curlew.request.parse(text) catch { curlew.request.Problem { text } => {
+                        a.say(text)
+                        continue
+                    } }
+                    s.save(name, r) catch { curlew.request.Problem { text } => {
+                        a.say(text)
+                        continue
+                    } }
+                    a.refresh(s)
+                    a.saved_as(name, text)
+                }
+                .Curl(r) => {
+                    let text = try { curlew.curl.write(r.filled(s.vars(a.env)?)?) } catch { curlew.request.Problem { text } => {
+                        a.say(text)
+                        continue
+                    } }
+                    a.say(if d.offer(text) { "Copied as cURL. It contains the values of your variables" } else { "That's too much for the clipboard" })
+                }
+                .Send(r) => {
+                    let ready = try { r.filled(s.vars(a.env)?)? } catch { curlew.request.Problem { text } => {
+                        a.not_sent(text)
+                        continue
+                    } }
+                    id += 1
+                    sent = r
+                    let job = Job { id, request: ready, options: curlew.send.Options { follow: a.follow, ..options } }
+                    let _ = jobs.try_send(move job)
+                }
+            }
+        }
+        let now = title_of(a)
+        if now != title {
+            d.set_title(now)
+            title = now
+        }
+        if d.ready {
+            for r in std.mem.take(mut a.dirty) {
+                c.clip = r.meet(rect(0, 0, c.w, c.h))
+                a.draw(mut c)
+                d.draw(c, c.clip)
+            }
+        }
+    }
+}
+
+priv fn title_of(a: App) -> str { if a.name.is_empty() { "Curlew" } else { "${a.name} - Curlew" } }
+
+/// `shop` for ~/shop/.curlew, and `curlew` for the user's own store.
+priv fn store_label(root: str) -> str {
+    if !root.ends_with("/.curlew") { return "curlew" }
+    let up = root[..root.len() - 8].clone()
+    let slash = up.rfind("/") catch { std.NotFound {} => return up }
+    up[slash + 1..].clone()
+}
+
+/// Reads what the rail and the lists show.
+priv fn App.refresh(mut a: App, s: curlew.store.Store) needs { std.sys.Fs } {
+    a.names.clear()
+    for n in s.names() {
+        let method = try { s.load(n)?.method.clone() } catch { curlew.request.Problem { .. } => "?" }
+        a.names.push((n.clone(), method))
+    }
+    a.envs = s.envs()
+    a.history = s.history(100)
+}

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Curlew: a small, fast API client</title>
-<meta name="description" content="An API client for your terminal and your AI agents. One 2.7 MB file, no account.">
+<meta name="description" content="An API client with a desktop window, a command line and an MCP server. One 3.2 MB file, no account.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="assets/icon-small.svg">
 <style>
@@ -19,11 +19,15 @@ code,pre{font-family:ui-monospace,"Cascadia Mono","SF Mono",Menlo,monospace}
 .wrap{max-width:68rem;margin:0 auto;padding:0 clamp(1.25rem,5vw,3rem)}
 nav{display:flex;align-items:center;justify-content:space-between;padding-block:1.25rem}
 nav b{font-size:1.2rem;letter-spacing:-.02em}
-.hero{position:relative;padding-block:clamp(2.5rem,7vw,5.5rem) clamp(3rem,8vw,6rem)}
-.bird{position:absolute;right:clamp(0rem,3vw,2rem);top:clamp(1rem,4vw,3.5rem);width:42%}
-.bird .h{fill:var(--head)}.bird .b{fill:var(--bill)}
-h1{font-size:clamp(2.6rem,7.5vw,5rem);line-height:1.02;letter-spacing:-.045em;font-weight:750;max-width:min(6.4em,54%);text-wrap:balance}
-.hero p{max-width:min(29rem,54%);margin-top:1.4rem;font-size:1.2rem;color:var(--mute)}
+nav a.home{display:flex;align-items:center;gap:.5rem;color:var(--text);text-decoration:none}
+nav svg{width:1.75rem;height:1.75rem;flex:none}
+nav .h{fill:var(--head)}nav .b{fill:var(--bill)}
+.top{max-width:84rem}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:clamp(1.5rem,4vw,3.5rem);align-items:center;padding-block:clamp(1.5rem,4vw,3.5rem) clamp(3rem,7vw,5rem)}
+.shot{display:block;border:1px solid var(--line);border-radius:.6rem;overflow:hidden;box-shadow:0 1.25rem 3rem -1.25rem rgb(19 32 29/.35)}
+.shot img{display:block;width:100%;height:auto}
+h1{font-size:clamp(2.5rem,5vw,4.1rem);line-height:1.04;letter-spacing:-.04em;font-weight:750;text-wrap:balance}
+.hero p{max-width:29rem;margin-top:1.4rem;font-size:1.2rem;color:var(--mute)}
 .go{display:inline-block;margin-top:2rem;padding:.75rem 1.3rem;border-radius:.5rem;background:#e9a932;color:#13201d;font-weight:650;text-decoration:none}
 .go:hover{background:#f3ba4e}
 .term{background:#13201d;color:#ede6d6;border:1px solid #2c3d38;border-radius:.75rem;padding:clamp(1rem,3vw,1.75rem);overflow-x:auto;font-size:.95rem;line-height:1.65}
@@ -43,18 +47,22 @@ tbody th{font-weight:400}
 .sunk{background:var(--sunk)}
 ul{padding-left:1.1rem;margin-top:1rem;max-width:36rem}li{margin-top:.4rem}
 footer{padding-block:2.5rem;color:var(--mute);border-top:1px solid var(--line)}
-@media (max-width:48rem){.two{grid-template-columns:1fr}.bird{position:static;display:block;width:10rem;margin:0 0 1.5rem -.2rem}h1,.hero p{max-width:none}.hero{padding-top:.5rem}.term{font-size:.85rem}}
+@media (max-width:56rem){.two,.hero{grid-template-columns:minmax(0,1fr)}.hero{padding-top:1rem}.term{font-size:.85rem}}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <nav><b>curlew</b><a href="https://github.com/n1crack/curlew">GitHub</a></nav>
+<div class="wrap top">
+  <nav><a class="home" href="./"><svg viewBox="50 34 440 440" aria-hidden="true"><path class="b" d="M278.3 80.9 C315.2 111.9 450.7 261.1 473.8 361 A9 9 0 0 1 457 367.2 C422 299.9 366.5 254.7 318.4 216.4Z"/><path class="h" fill-rule="evenodd" d="M83 118.9 A128 128 0 1 1 178.1 305.7 A20 20 0 0 0 155.4 327.4 A300 300 0 0 0 201.4 461 L73.8 461 A384 384 0 0 1 83 118.9Z M220 141 a20 20 0 1 0 40 0 a20 20 0 1 0 -40 0Z"/></svg><b>curlew</b></a><a href="https://github.com/n1crack/curlew">GitHub</a></nav>
   <header class="hero">
-    <svg class="bird" viewBox="32 48 452 422" aria-hidden="true"><path class="b" d="M278.3 80.9 C315.2 111.9 450.7 261.1 473.8 361 A9 9 0 0 1 457 367.2 C422 299.9 366.5 254.7 318.4 216.4Z"/><path class="h" fill-rule="evenodd" d="M83 118.9 A128 128 0 1 1 178.1 305.7 A20 20 0 0 0 155.4 327.4 A300 300 0 0 0 201.4 461 L73.8 461 A384 384 0 0 1 83 118.9Z M220 141 a20 20 0 1 0 40 0 a20 20 0 1 0 -40 0Z"/></svg>
+    <div>
     <h1>API requests, without the weight</h1>
-    <p>Curlew is an API client for your terminal and your AI agents. It's one 2.7 MB file, and you don't need an account.</p>
+    <p>Curlew is an API client with a desktop window, a command line and an MCP server for AI agents. All of it is one 3.2 MB file, and you don't need an account.</p>
     <a class="go" href="https://github.com/n1crack/curlew#install">Build it from source</a>
+    </div>
+    <a class="shot" href="assets/window-dark.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png"><img src="assets/window-light.png" width="1200" height="700" alt="The Curlew window: saved requests and history on the left, a POST request in the middle, and its coloured JSON answer on the right."></picture></a>
   </header>
+</div>
+<div class="wrap">
 <pre class="term" tabindex="0" aria-label="Example: sending a request"><span class="p">$</span> curlew :3000/users name=Ada age:=36
 
 <span class="g">HTTP 201</span><span class="d">  4 ms  30 B
@@ -70,14 +78,14 @@ Content-Type: application/json</span>
     <table>
       <thead><tr><th scope="col">One local GET</th><th scope="col">Time</th><th scope="col">Peak memory</th></tr></thead>
       <tbody>
-        <tr class=own><th scope="row">Curlew</th><td>3.5 ms</td><td>4.0 MB</td></tr>
-        <tr><th scope="row">wget</th><td>5.7 ms</td><td>6.0 MB</td></tr>
-        <tr><th scope="row">curl</th><td>8.9 ms</td><td>12.5 MB</td></tr>
-        <tr><th scope="row">xh</th><td>11.3 ms</td><td>6.7 MB</td></tr>
-        <tr><th scope="row">Restish</th><td>44.4 ms</td><td>27.9 MB</td></tr>
-        <tr><th scope="row">HTTPie</th><td>302 ms</td><td>43.2 MB</td></tr>
-        <tr><th scope="row">Newman (Postman)</th><td>778 ms</td><td>150 MB</td></tr>
-        <tr><th scope="row">Bruno CLI</th><td>1,460 ms</td><td>248 MB</td></tr>
+        <tr class=own><th scope="row">Curlew</th><td>2.0 ms</td><td>4.5 MB</td></tr>
+        <tr><th scope="row">wget</th><td>3.2 ms</td><td>6.1 MB</td></tr>
+        <tr><th scope="row">curl</th><td>6.0 ms</td><td>12.5 MB</td></tr>
+        <tr><th scope="row">xh</th><td>6.9 ms</td><td>6.7 MB</td></tr>
+        <tr><th scope="row">Restish</th><td>28.5 ms</td><td>27.8 MB</td></tr>
+        <tr><th scope="row">HTTPie</th><td>234 ms</td><td>43.3 MB</td></tr>
+        <tr><th scope="row">Newman (Postman)</th><td>637 ms</td><td>150 MB</td></tr>
+        <tr><th scope="row">Bruno CLI</th><td>1,050 ms</td><td>248 MB</td></tr>
       </tbody>
     </table>
     <p class="note">Medians on Linux x86-64 under WSL2, with the server on the same machine. <a href="https://github.com/n1crack/curlew/blob/main/docs/BENCHMARKS.md">Method and all results</a></p>
@@ -96,6 +104,11 @@ Content-Type: application/json</span>
 {"name": "Ada"}</pre>
 </section></div>
 <div class="wrap">
+  <section>
+    <h2>A window that opens in a blink</h2>
+    <p><code>curlew window</code> shows its first picture in about 11 ms and rests at 11 MB of memory and no CPU. It has no browser engine inside and doesn't use the graphics card: Curlew draws every pixel itself, and only the ones that changed.</p>
+    <p>Everything has a key, and <code>Ctrl K</code> finds the rest. The history shows what you sent, what your terminal sent and what your agent sent.</p>
+  </section>
   <section class="two">
 <pre class="term" tabindex="0" aria-label="Example: adding Curlew to Claude Code"><span class="p">$</span> claude mcp add curlew -- \
     /path/to/curlew mcp --env dev</pre>
@@ -111,7 +124,7 @@ Content-Type: application/json</span>
       <li>Linux x86-64 only for now, including WSL2.</li>
       <li>HTTPS works with TLS 1.3 servers. TLS 1.2 is planned.</li>
       <li>The TLS code hasn't had an independent security audit, so keep production keys out of it.</li>
-      <li>A lightweight desktop window is next.</li>
+      <li>The window is new. It needs X11 or XWayland, and has no large-text mode yet.</li>
     </ul>
     <p><a href="https://github.com/n1crack/curlew/blob/main/docs/ROADMAP.md">See the roadmap</a></p>
   </section>

@@ -1,0 +1,975 @@
+/// The window's state and what keys and clicks do to it. Nothing here touches the screen, the disk or
+/// the network: work for the outside is left in `effects`, and `draw.blood` paints the state.
+namespace curlew.window
+
+@derive(Copy, Eq)
+pub enum Part { Line, Sheet, Body, Rail }
+
+/// What a request is doing, or how it ended.
+pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
+
+@derive(Copy, Eq)
+pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Quit }
+
+@derive(Copy, Eq)
+pub enum Ask { Open, SaveAs, Env, History, Commands, Method }
+
+/// What's under the pointer.
+@derive(Copy, Eq)
+pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, Headers, Raw, Body, Commands, Choice(u64) }
+
+/// Work for the loop around the window.
+pub enum Effect {
+    Send(curlew.request.Request),
+    Cancel,
+    Clip(str),
+    Paste,
+    Load(str),
+    Save { name: str, text: str },
+    Curl(curlew.request.Request),
+    Quit,
+}
+
+pub struct Choice { left: str = "", name: str, note: str = "", at: u64 = 0 }
+
+/// The list under the line: it answers whatever the line is asking.
+pub struct List { ask: Ask, query: Edit = Edit {}, rows: Vec<Choice> = [], at: u64 = 0, top: u64 = 0 }
+
+pub struct Draft { name: str, saved: str, method: str, line: str, sheet: str }
+
+pub struct App {
+    w: i64
+    h: i64
+    dark: bool = true
+    part: Part = Part.Line
+    rail: bool = true
+    line: Edit = Edit {}
+    /// Empty when the request never got a method: then the body decides.
+    method: str = ""
+    sheet: Edit = Edit {}
+    sheet_top: u64 = 0
+    /// Name in the store, and the text the file has.
+    name: str = ""
+    saved: str = ""
+    drafts: Vec<Draft> = []
+    store: str = "curlew"
+    env: str = ""
+    envs: Vec<str> = []
+    names: Vec<(str, str)> = []
+    history: Vec<curlew.store.Entry> = []
+    last: str = "example.com"
+    follow: bool = false
+
+    state: State = State.Nothing
+    answer: curlew.send.Answer = curlew.send.Answer { status: 0, url: "" }
+    started: u64 = 0
+    now: u64 = 0
+    /// Sending for more than 300 ms; before that nothing changes on screen.
+    slow: bool = false
+    shown: str = ""
+    starts: Vec<u32> = []
+    plain: bool = true
+    head_rows: u64 = 0
+    headers: bool = false
+    raw: bool = false
+    top: u64 = 0
+    side: u64 = 0
+    mark: u64 = 0
+    mark_end: u64 = 0
+
+    list: Option<List> = Option.None
+    notice: str = ""
+    problem: str = ""
+    hover: Zone = Zone.None
+    drag: Zone = Zone.None
+    leaving: bool = false
+    effects: Vec<Effect> = []
+    dirty: Vec<Rect> = []
+}
+
+// ---------------------------------------------------------------- layout
+
+pub const CELL: i64 = 8
+pub const ROW: i64 = 22
+
+pub struct Layout {
+    rail: Rect, rail_button: Rect, field: Rect, method: Rect, env: Rect, send: Rect,
+    card: Rect, sheet: Rect, status: Rect, body: Rect, footer: Rect, commands: Rect, list: Rect,
+}
+
+pub fn App.layout(a: App) -> Layout {
+    let (w, h) = (a.w, a.h)
+    let docked = a.rail && w >= 960
+    let r: i64 = if !docked { 0 } else if w < 1480 { 216 } else { 248 }
+    let x0: i64 = if docked { r } else { 52 }
+    let cx: i64 = if docked { r } else { 12 }
+    let env_w = std.num.max(std.num.min(74 + a.env_label().len().to_i64() * CELL, 200), 88)
+    let send = rect(w - 108, 8, 96, 40)
+    let env = rect(send.x - 8 - env_w, 8, env_w, 40)
+    let field = rect(x0, 8, env.x - 8 - x0, 40)
+    let footer = rect(0, h - 28, w, 28)
+    let wide = w >= 960
+    let card_w = if wide { std.num.max(360, std.num.min((w - r) * 39 / 100, 560)) } else { w - 24 }
+    let lines = std.num.min(std.num.max(a.sheet_rows((card_w - 56) / CELL).len(), 3), 8).to_i64()
+    let card_h = if wide { h - 92 } else { std.num.min(54 + ROW * lines, (h - 84) / 2) }
+    let card = rect(cx, 56, card_w, card_h)
+    let ax: i64 = if wide { cx + card_w + 8 } else { 12 }
+    let ay: i64 = if wide { 56 } else { 56 + card_h }
+    Layout {
+        rail: if docked { rect(0, 56, r - 8, h - 84) } else { Rect {} },
+        rail_button: rect(if docked { r - 40 } else { 12 }, 12, 32, 32),
+        field, method: rect(field.x, 8, 68, 40), env, send, card,
+        sheet: rect(card.x, card.y + 37, card.w, card.h - 38),
+        status: rect(ax, ay, w - ax, 56),
+        body: rect(ax, ay + 60, w - ax - 8, h - 36 - ay - 60),
+        footer, commands: rect(w - 148, h - 25, 140, 22),
+        list: rect(x0, 52, w - x0 - 12, 0),
+    }
+}
+
+pub fn App.env_label(a: App) -> str { if a.env.is_empty() { "none" } else { a.env.clone() } }
+
+/// Rows of the sheet that fit `cols` characters.
+pub fn App.sheet_rows(a: App, cols: i64) -> Vec<Row> { rows_of(a.sheet.text, std.num.max(cols, 8).to_u64()) }
+
+pub fn App.sheet_cols(a: App) -> i64 { (a.layout().card.w - 56) / CELL }
+
+pub fn App.sheet_room(a: App) -> u64 { std.num.max((a.layout().sheet.h - 12) / ROW, 1).to_u64() }
+
+pub fn App.body_room(a: App) -> u64 { std.num.max((a.layout().body.h - 12) / ROW, 1).to_u64() }
+
+/// Width of the numbers left of the answer.
+pub fn App.gutter(a: App) -> i64 {
+    let digits: i64 = 1
+    let n = a.starts.len()
+    while n >= 10 {
+        n /= 10
+        digits += 1
+    }
+    std.num.max(52, 26 + 8 * digits)
+}
+
+pub fn App.touch(mut a: App, r: Rect) { if !r.is_empty() { a.dirty.push(r) } }
+
+pub fn App.touch_all(mut a: App) {
+    a.dirty.clear()
+    a.dirty.push(rect(0, 0, a.w, a.h))
+}
+
+// ---------------------------------------------------------------- the request
+
+pub fn App.address(a: App) -> str {
+    let t = a.line.text
+    let end = t.find(" ") ?? t.len()
+    t[..end].clone()
+}
+
+/// What is typed after the address.
+pub fn App.item(a: App) -> str {
+    let gap = a.line.text.find(" ") catch { std.NotFound {} => return "" }
+    std.text.trim_start(a.line.text[gap..]).clone()
+}
+
+pub fn App.word(a: App) -> str {
+    if !a.method.is_empty() { return a.method.clone() }
+    let (_, body) = parts_of(a.sheet.text)
+    if body.trim().is_empty() { "GET" } else { "POST" }
+}
+
+/// The text the file would have if it were saved now.
+pub fn App.file_text(a: App) -> str {
+    let r = request_of(a.method, a.address(), a.sheet.text) catch { curlew.request.Problem { .. } => return "${a.word()} ${a.address()}\n${a.sheet.text}" }
+    r.to_text()
+}
+
+pub fn App.edited(a: App) -> bool { if a.name.is_empty() { !a.line.text.is_empty() || !a.sheet.text.is_empty() } else { a.file_text() != a.saved } }
+
+pub fn App.say(mut a: App, text: str) {
+    a.notice = text.clone()
+    a.touch(a.layout().footer)
+}
+
+/// Moves the typed item into the request. True when there's nothing left to add.
+priv fn App.add_item(mut a: App) -> bool {
+    let text = a.item()
+    if text.is_empty() { return true }
+    let (address, sheet) = try { place(curlew.items.read(text)?, a.address(), a.sheet.text)? } catch {
+        curlew.request.Problem { text } => {
+            a.problem = text.clone()
+            a.touch_all()
+            return false
+        }
+    }
+    a.line.replace(address)
+    if sheet != a.sheet.text { a.sheet.replace(sheet) }
+    a.problem = ""
+    a.touch_all()
+    true
+}
+
+pub fn App.submit(mut a: App) {
+    if a.state is .Sending { return }
+    if a.line.text.trim().is_empty() { a.line.replace(a.last.clone()) }
+    if !a.add_item() { return }
+    let r = request_of(a.method, a.address(), a.sheet.text) catch {
+        curlew.request.Problem { text } => {
+            a.not_sent(text)
+            return
+        }
+    }
+    a.last = a.address()
+    a.notice = ""
+    a.state = .Sending
+    a.started = a.now
+    a.slow = false
+    a.effects.push(.Send(r))
+}
+
+pub fn App.not_sent(mut a: App, text: str) {
+    a.state = .NotSent(text.clone())
+    a.clear_answer()
+}
+
+pub fn App.failed(mut a: App, text: str) {
+    a.state = .Failed(text.clone())
+    a.clear_answer()
+}
+
+priv fn App.clear_answer(mut a: App) {
+    a.answer = curlew.send.Answer { status: 0, url: "", ms: (a.now - std.num.min(a.started, a.now)) / 1_000_000 }
+    a.slow = false
+    a.rebuild()
+    a.touch_all()
+}
+
+pub fn App.answered(mut a: App, move r: curlew.send.Answer) {
+    a.answer = r
+    a.state = .Answered
+    a.slow = false
+    a.rebuild()
+    a.touch_all()
+}
+
+pub fn App.cancel(mut a: App) {
+    if !(a.state is .Sending) { return }
+    a.state = .Cancelled
+    a.effects.push(.Cancel)
+    a.slow = false
+    a.touch_all()
+}
+
+/// Lays the answer out as the text that is shown.
+priv fn App.rebuild(mut a: App) {
+    a.top = 0
+    a.side = 0
+    a.mark = 0
+    a.mark_end = 0
+    a.head_rows = 0
+    a.plain = true
+    let out = std.bytes.Bytes.new()
+    if a.headers && a.answer.status > 0 {
+        out.push_str("HTTP ${a.answer.status} ${reason(a.answer.status)}\n")
+        for h in a.answer.headers { out.push_bytes(curlew.paint.safe(std.bytes.of_str("${h.0}: ${h.1}\n"))) }
+        out.push_str("\n")
+        a.head_rows = a.answer.headers.len() + 2
+    }
+    if !curlew.paint.is_binary(a.answer.body) {
+        let pretty = std.bytes.Bytes.new()
+        let nice = !a.raw && a.answer.is_json() && a.answer.body.len() <= 4_194_304
+        if nice { std.json.format_pretty_into(a.answer.body, std.json.PrettyOptions {}, mut pretty) catch { std.json.Bad { .. } => nice = false } }
+        if nice {
+            out.push_bytes(pretty)
+            a.plain = false
+        } else {
+            out.push_bytes(curlew.paint.safe(a.answer.body))
+        }
+    }
+    a.shown = out.into_str_lossy()
+    a.starts.clear()
+    if a.shown.is_empty() { return }
+    a.starts.push(0)
+    let bytes = std.bytes.of_str(a.shown)
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+    while at < bytes.len() {
+        a.starts.push((at + 1).to_u32())
+        at = std.bytes.find_byte(bytes, at + 1, bytes.len(), '\n')
+    }
+    if a.starts[a.starts.len() - 1].to_u64() == a.shown.len() && a.starts.len() > 1 { let _ = a.starts.pop() catch { std.NotFound {} => 0 } }
+}
+
+/// Byte offsets of one line of the answer, without its line break.
+pub fn App.row(a: App, i: u64) -> (u64, u64) {
+    let from = a.starts[i].to_u64()
+    let to = if i + 1 < a.starts.len() { a.starts[i + 1].to_u64() - 1 } else { a.shown.len() }
+    (from, std.num.max(from, to))
+}
+
+/// Moves time on. While a request runs, the loop calls this so the counter can move.
+pub fn App.tick(mut a: App, now: u64) {
+    a.now = now
+    if !(a.state is .Sending) || now < a.started + 300_000_000 { return }
+    let l = a.layout()
+    if a.slow { a.touch(l.status) } else {
+        a.slow = true
+        a.touch(l.send)
+        a.touch(rect(l.status.x, l.status.y, l.status.w, a.h - l.status.y - 28))
+    }
+}
+
+/// How long the loop may sleep, or `None` for until something happens.
+pub fn App.wait(a: App) -> Option<u64> {
+    if !(a.state is .Sending) { .None } else if a.slow { .Some(100_000_000) } else { .Some(a.started + 300_000_000 - std.num.min(a.now, a.started + 299_000_000)) }
+}
+
+// ---------------------------------------------------------------- opening and saving
+
+/// Remembers unsaved work before another request takes its place.
+priv fn App.leave(mut a: App) {
+    let name = a.name.clone()
+    a.drafts.retain { d => d.name != name }
+    if a.edited() {
+        if a.drafts.len() >= 16 { drop_first(mut a.drafts) }
+        a.drafts.push(Draft { name, saved: a.saved.clone(), method: a.method.clone(), line: a.line.text.clone(), sheet: a.sheet.text.clone() })
+    }
+}
+
+/// Shows a request. With `name`, `r` is what the file has.
+pub fn App.show(mut a: App, name: str, r: curlew.request.Request) {
+    a.leave()
+    a.cancel()
+    a.state = .Nothing
+    a.answer = curlew.send.Answer { status: 0, url: "" }
+    a.rebuild()
+    a.name = name.clone()
+    a.saved = if name.is_empty() { "" } else { r.to_text() }
+    a.set(r.method, r.url, sheet_of(r))
+    if a.drafts.find_index({ d => d.name == name && !name.is_empty() }) is .Some(i) {
+        let d = Draft { ..a.drafts[i].clone() }
+        a.saved = d.saved.clone()
+        a.set(d.method, d.line, d.sheet)
+        a.say("Your unsaved changes are back")
+    }
+}
+
+priv fn App.set(mut a: App, method: str, line: str, sheet: str) {
+    a.method = method.clone()
+    a.line = Edit.of(line)
+    a.sheet = Edit.of(sheet)
+    a.sheet.go(0, false)
+    a.sheet_top = 0
+    a.part = .Line
+    a.list = .None
+    a.problem = ""
+    a.leaving = false
+    a.touch_all()
+}
+
+pub fn App.saved_as(mut a: App, name: str, text: str) {
+    a.name = name.clone()
+    a.saved = text.clone()
+    a.drafts.retain { d => d.name != name }
+    a.say("Saved $name")
+    a.touch_all()
+}
+
+priv fn App.save(mut a: App) {
+    if a.name.is_empty() { return a.ask(.SaveAs) }
+    if !a.add_item() { return }
+    a.effects.push(.Save { name: a.name.clone(), text: a.file_text() })
+}
+
+// ---------------------------------------------------------------- the list
+
+pub fn App.ask(mut a: App, ask: Ask) {
+    a.list = .Some(List { ask })
+    a.refill()
+    a.touch_all()
+}
+
+priv fn commands() -> Vec<(str, str, Cmd)> {
+    [
+        ("New request", "Ctrl N", Cmd.New), ("Open a saved request", "Ctrl P", Cmd.Open), ("Save", "Ctrl S", Cmd.Save),
+        ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("History", "Ctrl H", Cmd.History),
+        ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
+        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
+        ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
+        ("Quit", "Ctrl Q", Cmd.Quit),
+    ]
+}
+
+priv fn hit(s: str, q: str) -> bool { q.is_empty() || curlew.request.lower(s).contains(q) }
+
+/// The rows that match what is typed.
+priv fn App.refill(mut a: App) {
+    let .Some(l) = a.list else { return }
+    let q = curlew.request.lower(l.query.text.trim())
+    let rows: Vec<Choice> = []
+    match l.ask {
+        .Open | .SaveAs => for n in a.names { if hit(n.0, q) { rows.push(Choice { left: n.1.clone(), name: n.0.clone() }) } },
+        .Env => {
+            if hit("none", q) { rows.push(Choice { name: "none", note: "No environment" }) }
+            for e in a.envs { if hit(e, q) { rows.push(Choice { name: e.clone(), note: if e == a.env { "In use" } else { "" } }) } }
+        }
+        .History => for i in 0..a.history.len() {
+            let e = a.history[i].clone()
+            if hit(e.url, q) { rows.push(Choice { left: e.method.clone(), name: e.url.clone(), note: "${e.status}  ${curlew.paint.time(e.ms)}  ${who(e.by)}", at: i }) }
+        },
+        .Commands => {
+            let all = commands()
+            for i in 0..all.len() { if hit(all[i].0, q) { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) } }
+        }
+        .Method => for m in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] { if hit(m, q) { rows.push(Choice { name: m.clone() }) } },
+    }
+    a.list = .Some(List { ask: l.ask, query: l.query.clone(), rows, at: 0, top: 0 })
+}
+
+pub fn who(by: str) -> str { match by { "mcp" => "agent", "window" => "you", _ => "terminal" } }
+
+priv const LIST_ROWS: u64 = 12
+
+priv fn App.choose(mut a: App, send: bool) {
+    let .Some(l) = a.list else { return }
+    let ask = l.ask
+    let typed = l.query.text.trim().clone()
+    let row: Option<Choice> = if l.at < l.rows.len() { Option.Some(l.rows[l.at].clone()) } else { Option.None }
+    if ask == .SaveAs {
+        // Enter on a name that exists replaces that file, so it's only taken when it was typed or picked in full
+        curlew.store.check_name(typed) catch { curlew.request.Problem { text } => return a.say(text) }
+        a.list = .None
+        a.name = typed.clone()
+        a.save()
+        return a.touch_all()
+    }
+    let .Some(row) = row else { return }
+    a.list = .None
+    a.touch_all()
+    match ask {
+        .Open => {
+            a.effects.push(.Load(row.name.clone()))
+            a.leaving = send
+        }
+        .Env => a.env = if row.name == "none" { "" } else { row.name.clone() },
+        .Method => a.method = row.name.clone(),
+        .History => a.again(row.at),
+        .Commands => a.run(commands()[row.at].2),
+        .SaveAs => {}
+    }
+}
+
+/// Puts an old request's method and address in a new request.
+priv fn App.again(mut a: App, i: u64) {
+    if i >= a.history.len() { return }
+    let e = a.history[i].clone()
+    a.show("", curlew.request.Request { method: e.method.clone(), url: e.url.clone() })
+}
+
+pub fn App.run(mut a: App, c: Cmd) {
+    match c {
+        .New => {
+            a.show("", curlew.request.Request {})
+            a.method = ""
+        }
+        .Open => a.ask(.Open),
+        .Save => a.save(),
+        .SaveAs => a.ask(.SaveAs),
+        .Env => a.ask(.Env),
+        .History => a.ask(.History),
+        .Method => a.ask(.Method),
+        .Paste => a.effects.push(.Paste),
+        .Curl => {
+            let r = request_of(a.method, a.address(), a.sheet.text) catch { curlew.request.Problem { text } => return a.say(text) }
+            a.effects.push(.Curl(r))
+        }
+        .CopyAnswer => a.effects.push(.Clip(a.shown.clone())),
+        .Headers => {
+            a.headers = !a.headers
+            a.rebuild()
+        }
+        .Raw => {
+            a.raw = !a.raw
+            a.rebuild()
+        }
+        .Follow => {
+            a.follow = !a.follow
+            a.say(if a.follow { "Redirects are followed" } else { "Redirects are shown, not followed" })
+        }
+        .Rail => a.rail = !a.rail,
+        .Theme => a.dark = !a.dark,
+        .Quit => {
+            if a.edited() && !a.name.is_empty() && !a.leaving {
+                a.leaving = true
+                return a.say("${a.name} has unsaved changes. Quit again to lose them, or save with Ctrl S")
+            }
+            a.effects.push(.Quit)
+        }
+    }
+    a.touch_all()
+}
+
+// ---------------------------------------------------------------- keys
+
+priv fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
+    if m.alt && !m.ctrl { return if letter == "m" { .Some(.Method) } else { .None } }
+    if !m.ctrl { return .None }
+    if m.shift {
+        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "v" => .Some(.Paste), _ => .None }
+    }
+    match letter {
+        "n" => .Some(.New), "p" => .Some(.Open), "s" => .Some(.Save), "e" => .Some(.Env), "h" => .Some(.History), "i" => .Some(.Headers),
+        "r" => .Some(.Raw), "b" => .Some(.Rail), "q" | "w" => .Some(.Quit), "v" => .Some(.Paste), _ => .None,
+    }
+}
+
+pub fn App.key(mut a: App, k: Key, m: Mods) {
+    if !a.notice.is_empty() && !a.leaving { a.say("") }
+    if k is .Text(t) {
+        let letter = curlew.request.lower(t)
+        if shortcut(letter, m) is .Some(c) { return a.run(c) }
+        if m.ctrl && letter == "k" { return a.ask(.Commands) }
+        if m.ctrl && letter == "l" { return a.focus(.Line) }
+        if m.alt && !m.ctrl {
+            match letter { "1" => a.focus(.Line), "2" => a.focus(.Sheet), "3" => a.focus(.Body), _ => {} }
+            return
+        }
+    }
+    if k == .Function(1) { return a.ask(.Commands) }
+    if k == .Function(6) {
+        a.list = .None
+        return a.focus(match a.part { .Line => .Sheet, .Sheet => .Body, _ => .Line })
+    }
+    if a.list.is_some() { return a.list_key(k, m) }
+    if k == .Enter && m.ctrl { return a.submit() }
+    if k == .Escape {
+        if a.state is .Sending { return a.cancel() }
+        if a.part != .Line { return a.focus(.Line) }
+        if !a.item().is_empty() {
+            let keep = a.address()
+            a.line.replace(keep)
+            a.problem = ""
+            a.touch_all()
+        }
+        return
+    }
+    match a.part {
+        .Line => a.line_key(k, m),
+        .Sheet => a.sheet_key(k, m),
+        .Body | .Rail => a.body_key(k, m),
+    }
+}
+
+pub fn App.focus(mut a: App, p: Part) {
+    a.part = p
+    a.list = .None
+    a.touch_all()
+}
+
+/// Keys that mean the same in every piece of text. False when it wasn't one of them.
+priv fn edit_key(mut e: Edit, k: Key, m: Mods) -> bool {
+    match k {
+        .Left => e.left(m),
+        .Right => e.right(m),
+        .Home => e.go(if m.ctrl { 0 } else { e.line_start() }, m.shift),
+        .End => e.go(if m.ctrl { e.text.len() } else { e.line_end() }, m.shift),
+        .Back => e.back(m.ctrl),
+        .Delete => e.forward(m.ctrl),
+        .Text(t) => {
+            if !m.ctrl { e.insert(t) } else {
+                match curlew.request.lower(t) {
+                    "a" => e.all(),
+                    "z" => if m.shift { e.redo() } else { e.undo() },
+                    "y" => e.redo(),
+                    _ => return false,
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Copy and cut need the outside world.
+priv fn App.clip_key(mut a: App, k: Key, m: Mods) -> bool {
+    let .Text(t) = k else { return false }
+    let letter = curlew.request.lower(t)
+    if !m.ctrl || (letter != "c" && letter != "x") { return false }
+    let text = if a.part == .Sheet { a.sheet.selected() } else { a.line.selected() }
+    if text.is_empty() { return true }
+    a.effects.push(.Clip(text))
+    if letter == "x" { if a.part == .Sheet { a.sheet.back(false) } else { a.line.back(false) } }
+    a.touch_all()
+    true
+}
+
+/// The open request's row, where a dot says it has changes.
+priv fn App.touch_name(mut a: App) {
+    let r = a.layout().rail
+    let (first, shown, _) = a.rail_rows()
+    for i in 0..shown { if !r.is_empty() && a.names[i].0 == a.name { a.touch(rect(0, first + i.to_i64() * 26, r.w, 26)) } }
+}
+
+priv fn App.line_key(mut a: App, k: Key, m: Mods) {
+    if a.clip_key(k, m) { return }
+    match k {
+        .Enter => return a.submit(),
+        .Tab => {
+            if a.item().is_empty() { return a.focus(.Sheet) }
+            if a.add_item() {
+                a.line.insert(" ")
+                a.touch_all()
+            }
+            return
+        }
+        .Down => return a.focus(.Sheet),
+        _ => {}
+    }
+    let had = !a.item().is_empty()
+    if !edit_key(mut a.line, k, m) { return }
+    a.problem = ""
+    // "post " at the start sets the method
+    if k == .Text(" ") {
+        let first = a.address()
+        if a.line.text.len() == first.len() + 1 && curlew.request.method_of(first) is .Some(word) {
+            a.method = word.clone()
+            a.line = Edit {}
+        }
+    }
+    let l = a.layout()
+    if had || !a.item().is_empty() { a.touch_all() } else {
+        a.touch(l.field)
+        a.touch(rect(l.card.x, l.card.y, l.card.w, 38))
+        if a.state is .Nothing { a.touch(l.status) }
+        a.touch_name()
+    }
+}
+
+priv fn App.sheet_key(mut a: App, k: Key, m: Mods) {
+    if a.clip_key(k, m) { return }
+    let cols = a.sheet_cols()
+    match k {
+        .Up | .Down | .PageUp | .PageDown => {
+            let rows = a.sheet_rows(cols)
+            let here = row_of(rows, a.sheet.caret)
+            if k == .Up && here == 0 { return a.focus(.Line) }
+            let step: u64 = if k == .Up || k == .Down { 1 } else { a.sheet_room() }
+            let to = if k == .Up || k == .PageUp { here - std.num.min(step, here) } else { std.num.min(here + step, rows.len() - 1) }
+            let col = std.text.char_count(a.sheet.text[rows[here].from..a.sheet.caret])
+            a.sheet.go(at_column(a.sheet.text, rows[to].from, rows[to].to, col), m.shift)
+        }
+        .Enter => {
+            // The new line keeps the indent
+            let from = a.sheet.line_start()
+            let i = from
+            while i < a.sheet.caret && a.sheet.text.byte(i) == ' ' { i += 1 }
+            a.sheet.insert("\n${a.sheet.text[from..i]}")
+        }
+        .Tab => a.sheet.insert("  "),
+        _ => if !edit_key(mut a.sheet, k, m) { return },
+    }
+    a.keep_caret()
+    let l = a.layout()
+    a.touch(l.card)
+    a.touch(l.method)
+    a.touch_name()
+    if a.w < 960 { a.touch_all() }
+}
+
+pub fn row_of(rows: Vec<Row>, caret: u64) -> u64 {
+    for i in 0..rows.len() {
+        // At a wrap, the caret belongs to the row that starts there
+        if caret >= rows[i].from && (caret < rows[i].to || (caret == rows[i].to && (i + 1 == rows.len() || rows[i + 1].first))) { return i }
+    }
+    rows.len() - 1
+}
+
+pub fn App.keep_caret(mut a: App) {
+    let here = row_of(a.sheet_rows(a.sheet_cols()), a.sheet.caret)
+    let room = a.sheet_room()
+    if here < a.sheet_top { a.sheet_top = here }
+    if here >= a.sheet_top + room { a.sheet_top = here + 1 - room }
+}
+
+priv fn App.body_key(mut a: App, k: Key, m: Mods) {
+    let page = a.body_room().to_i64()
+    match k {
+        .Up => a.scroll(-1),
+        .Down => a.scroll(1),
+        .PageUp => a.scroll(1 - page),
+        .PageDown => a.scroll(page - 1),
+        .Home => a.scroll(-1_000_000_000),
+        .End => a.scroll(1_000_000_000),
+        .Left => a.side -= std.num.min(a.side, 8),
+        .Right => a.side += 8,
+        .Text(t) => {
+            if m.ctrl && t == "c" && a.mark != a.mark_end { a.effects.push(.Clip(a.marked())) }
+            if m.ctrl && t == "a" {
+                a.mark = 0
+                a.mark_end = a.shown.len()
+            }
+        }
+        _ => return,
+    }
+    a.touch(a.layout().body)
+}
+
+pub fn App.marked(a: App) -> str { a.shown[std.num.min(a.mark, a.mark_end)..std.num.max(a.mark, a.mark_end)].clone() }
+
+priv fn App.scroll(mut a: App, by: i64) {
+    let last = a.starts.len() - std.num.min(a.starts.len(), a.body_room())
+    a.top = std.num.max(0, std.num.min(a.top.to_i64() + by, last.to_i64())).to_u64()
+    a.touch(a.layout().body)
+    a.touch(a.layout().footer)
+}
+
+priv fn App.list_key(mut a: App, k: Key, m: Mods) {
+    let .Some(l) = a.list else { return }
+    let at = l.at
+    let count = l.rows.len()
+    let ask = l.ask
+    match k {
+        .Escape => a.list = .None,
+        .Enter => return a.choose(m.ctrl),
+        .Up => a.pick(at - std.num.min(at, 1)),
+        .Down => a.pick(at + 1),
+        .PageUp => a.pick(at - std.num.min(at, LIST_ROWS)),
+        .PageDown => a.pick(at + LIST_ROWS),
+        .Tab => {
+            if at < count {
+                let name = l.rows[at].name.clone()
+                a.list = .Some(List { ask, query: Edit.of(name) })
+                a.refill()
+            }
+        }
+        _ => {
+            let query = l.query.clone()
+            if !edit_key(mut query, k, m) { return }
+            a.list = .Some(List { ask, query })
+            a.refill()
+        }
+    }
+    a.touch_all()
+}
+
+priv fn App.pick(mut a: App, to: u64) {
+    let .Some(l) = a.list else { return }
+    if l.rows.is_empty() { return }
+    let at = std.num.min(to, l.rows.len() - 1)
+    let top = if at < l.top { at } else if at >= l.top + LIST_ROWS { at + 1 - LIST_ROWS } else { l.top }
+    a.list = .Some(List { ask: l.ask, query: l.query.clone(), rows: l.rows.clone(), at, top })
+}
+
+/// Text from the clipboard. A cURL command becomes the request.
+pub fn App.pasted(mut a: App, raw: str) {
+    let text = std.text.from_utf8_lossy(curlew.paint.safe(std.bytes.of_str(raw)))
+    if a.list is .Some(l) {
+        let query = l.query.clone()
+        query.insert(text.replace("\n", " "))
+        a.list = .Some(List { ask: l.ask, query })
+        a.refill()
+        return a.touch_all()
+    }
+    let first = std.text.trim_start(text)
+    if a.part != .Sheet && (first.starts_with("curl ") || first.starts_with("curl.exe ")) {
+        let r = curlew.curl.read(text) catch { curlew.request.Problem { text } => return a.say("Nothing was imported. $text") }
+        a.show("", r)
+        return a.say("Read a cURL command")
+    }
+    if a.part == .Sheet {
+        a.sheet.insert(text)
+        a.keep_caret()
+    } else if a.part == .Line {
+        a.line.insert(text.trim().replace("\n", " "))
+    }
+    a.touch_all()
+}
+
+// ---------------------------------------------------------------- the pointer
+
+pub fn App.list_box(a: App) -> Rect {
+    let l = a.layout().list
+    if a.list is .Some(list) {
+        let narrow = list.ask == .Commands || list.ask == .Method
+        return rect(l.x, l.y, if narrow { std.num.min(560, l.w) } else { l.w }, std.num.min(std.num.max(list.rows.len(), 1), LIST_ROWS).to_i64() * 30 + 41)
+    }
+    if a.item().is_empty() || a.part != .Line { Rect {} } else { rect(l.x, l.y, l.w, 36) }
+}
+
+/// Where the rail's rows start: the first saved request, how many fit, and the first history row.
+pub fn App.rail_rows(a: App) -> (i64, u64, i64) {
+    let r = a.layout().rail
+    let most = std.num.max((r.h * 6 / 10 - 28) / 26, 1).to_u64()
+    let shown = std.num.min(a.names.len(), most)
+    let past = r.y + 28 + (if shown == 0 { 56 } else { shown.to_i64() * 26 }) + 10
+    (r.y + 28, shown, past + 28)
+}
+
+pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
+    let l = a.layout()
+    let box = a.list_box()
+    if box.has(x, y) {
+        let .Some(list) = a.list else { return .None }
+        if y < box.y + 4 { return .None }
+        let i = list.top + ((y - box.y - 4) / 30).to_u64()
+        return if i < list.rows.len() && i < list.top + LIST_ROWS { .Choice(i) } else { .None }
+    }
+    if l.send.has(x, y) { return .Send }
+    if l.env.has(x, y) { return .Env }
+    if l.method.has(x, y) { return .Method }
+    if l.field.has(x, y) { return .Line }
+    if l.rail_button.has(x, y) { return .RailButton }
+    if l.commands.has(x, y) { return .Commands }
+    if l.rail.has(x, y) {
+        let (first, shown, past) = a.rail_rows()
+        if y < first { return if x > l.rail.w - 40 { .New } else { .None } }
+        let i = ((y - first) / 26).to_u64()
+        if i < shown { return .Saved(i) }
+        if y >= past {
+            let i = ((y - past) / 26).to_u64()
+            if i < a.history.len() && past + (i.to_i64() + 1) * 26 <= l.rail.y + l.rail.h { return .Past(i) }
+        }
+        return .None
+    }
+    if l.card.has(x, y) { return if y >= l.sheet.y { .Sheet } else if x > l.card.x + l.card.w - 66 { .SaveButton } else { .None } }
+    if l.status.has(x, y) && a.state is .Answered {
+        if rect(a.w - 58, l.status.y + 16, 46, 24).has(x, y) { return .Raw }
+        if rect(a.w - 158, l.status.y + 16, 92, 24).has(x, y) { return .Headers }
+    }
+    if l.body.has(x, y) { return .Body }
+    .None
+}
+
+pub fn App.moved(mut a: App, x: i64, y: i64) {
+    match a.drag {
+        .Line => return a.point_line(x, true),
+        .Sheet => return a.point_sheet(x, y, true),
+        .Body => return a.point_body(x, y, true),
+        _ => {}
+    }
+    let z = a.zone(x, y)
+    if z == a.hover { return }
+    let old = a.hover
+    a.hover = z
+    if z is .Choice(i) { a.pick(i) }
+    for one in [old, z] { a.touch(a.area_of(one)) }
+}
+
+/// What to redraw when a part starts or stops being pointed at.
+priv fn App.area_of(a: App, z: Zone) -> Rect {
+    let l = a.layout()
+    match z {
+        .None | .Line | .Sheet | .Body => Rect {},
+        .Send => l.send,
+        .Env => l.env,
+        .Method => l.method,
+        .RailButton => l.rail_button,
+        .New | .Saved(_) | .Past(_) => l.rail,
+        .SaveButton => rect(l.card.x, l.card.y, l.card.w, 38),
+        .Headers | .Raw => l.status,
+        .Commands => l.footer,
+        .Choice(_) => a.list_box(),
+    }
+}
+
+pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
+    if button == 4 || button == 5 {
+        let by: i64 = if button == 4 { -3 } else { 3 }
+        if a.list is .Some(l) { a.pick(if by < 0 { l.at - std.num.min(l.at, 3) } else { l.at + 3 }) } else if a.layout().sheet.has(x, y) {
+            let last = a.sheet_rows(a.sheet_cols()).len()
+            let last = last - std.num.min(last, a.sheet_room())
+            a.sheet_top = std.num.max(0, std.num.min(a.sheet_top.to_i64() + by, last.to_i64())).to_u64()
+            a.touch(a.layout().card)
+        } else { a.scroll(by) }
+        return if a.list.is_some() { a.touch(a.list_box()) }
+    }
+    if button != 1 { return }
+    let z = a.zone(x, y)
+    if a.list.is_some() && !(z is .Choice(_)) && !a.list_box().has(x, y) {
+        a.list = .None
+        a.touch_all()
+    }
+    match z {
+        .Send => if a.state is .Sending { a.cancel() } else { a.submit() },
+        .Env => a.ask(.Env),
+        .Method => a.ask(.Method),
+        .RailButton => a.run(.Rail),
+        .New => a.run(.New),
+        .Saved(i) => a.effects.push(.Load(a.names[i].0.clone())),
+        .Past(i) => a.again(i),
+        .SaveButton => if a.edited() { a.run(.Save) },
+        .Headers => a.run(.Headers),
+        .Raw => a.run(.Raw),
+        .Commands => a.ask(.Commands),
+        .Choice(i) => {
+            a.pick(i)
+            a.choose(m.ctrl)
+        }
+        .Line => {
+            a.focus(.Line)
+            a.drag = z
+            a.point_line(x, m.shift)
+        }
+        .Sheet => {
+            a.focus(.Sheet)
+            a.drag = z
+            a.point_sheet(x, y, m.shift)
+        }
+        .Body => {
+            a.focus(.Body)
+            if !a.shown.is_empty() {
+                a.drag = z
+                a.point_body(x, y, m.shift)
+            }
+        }
+        .None => {}
+    }
+}
+
+pub fn App.released(mut a: App) { a.drag = .None }
+
+/// The first column of the line that shows, so the caret is always in view.
+pub fn App.line_left(a: App) -> u64 {
+    if a.part != .Line { return 0 }
+    let room = std.num.max((a.layout().field.w - 92) / CELL, 1).to_u64()
+    let col = std.text.char_count(a.line.text[..a.line.caret])
+    if col > room { col - room } else { 0 }
+}
+
+priv fn App.point_line(mut a: App, x: i64, select: bool) {
+    let from = a.layout().field.x + 78
+    let col = std.num.max((x - from + 4) / CELL, 0).to_u64() + a.line_left()
+    let to = at_column(a.line.text, 0, a.line.text.len(), col)
+    a.line.go(to, select)
+    a.touch(a.layout().field)
+}
+
+priv fn App.point_sheet(mut a: App, x: i64, y: i64, select: bool) {
+    let l = a.layout()
+    let rows = a.sheet_rows(a.sheet_cols())
+    let i = std.num.min(a.sheet_top + std.num.max((y - l.sheet.y - 8) / ROW, 0).to_u64(), rows.len() - 1)
+    let col = std.num.max((x - l.sheet.x - 44 + 4) / CELL, 0).to_u64()
+    let to = at_column(a.sheet.text, rows[i].from, rows[i].to, col)
+    a.sheet.go(to, select)
+    a.touch(l.card)
+}
+
+priv fn App.point_body(mut a: App, x: i64, y: i64, select: bool) {
+    if a.starts.is_empty() { return }
+    let b = a.layout().body
+    if y < b.y { a.scroll(-1) } else if y > b.y + b.h { a.scroll(1) }
+    let i = std.num.min(a.top + std.num.max((y - b.y - 8) / ROW, 0).to_u64(), a.starts.len() - 1)
+    let (from, to) = a.row(i)
+    let col = std.num.max((x - b.x - a.gutter() + 4) / CELL, 0).to_u64() + a.side
+    a.mark_end = at_column(a.shown, from, to, col)
+    if !select { a.mark = a.mark_end }
+    a.touch(b)
+}
+
+pub fn reason(status: u64) -> str {
+    match status {
+        100 => "Continue", 101 => "Switching", 200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No content", 206 => "Partial content",
+        301 => "Moved", 302 => "Found", 303 => "See other", 304 => "Not modified", 307 | 308 => "Redirect",
+        400 => "Bad request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not found", 405 => "Wrong method", 408 => "Timed out", 409 => "Conflict",
+        410 => "Gone", 413 => "Too large", 415 => "Wrong type", 418 => "Teapot", 422 => "Invalid", 429 => "Too many",
+        500 => "Server error", 502 => "Bad gateway", 503 => "Unavailable", 504 => "Gateway timeout",
+        _ => if status < 300 { "Success" } else if status < 400 { "Redirect" } else if status < 500 { "Refused" } else { "Server error" },
+    }
+}

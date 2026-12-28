@@ -3,3 +3,4 @@
 /curlew.exe
 /dist/
 .curlew/env/*.secret.env
+__pycache__/

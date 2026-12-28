@@ -5,17 +5,22 @@
   </picture>
 </p>
 
-<p align="center">A small, fast API client for your terminal and your AI agents. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
+<p align="center">A small, fast API client: a desktop window, a command line and an MCP server in one file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
 ```sh
 curlew api.example.com/users name=Ada age:=36
 ```
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/window-dark.png">
+  <img src="docs/assets/window-light.png" alt="The Curlew window: saved requests and history on the left, a POST request in the middle, and its coloured JSON answer on the right.">
+</picture>
+
 > **Early software.** Curlew's TLS comes from Blood's own library, which has had no independent security audit. Don't send production keys through it yet.
 
 ## Why Curlew
 
-- **Light.** One 2.7 MB file that needs only the C library. No browser engine, runtime or background service.
+- **Light.** One 3.2 MB file that needs only the C library. No browser engine, runtime or background service.
 - **Quick.** It starts in about a millisecond and was faster than curl in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API without ever being told your keys.
@@ -37,20 +42,20 @@ Nine command-line API clients, one machine, the same requests. Lower is better e
 
 | | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
 |---|---:|---:|---:|---:|---:|---:|
-| **Curlew** | **3.5 ms** | **1.9 ms** | **17.7 ms** | **49.8 ms** | **4.0 MB** | **4.5 MB** |
-| wget | 5.7 ms | 3.2 ms | 20.0 ms | n/a | 6.0 MB | 6.0 MB |
-| curl | 8.9 ms | 5.8 ms | 22.1 ms | n/a | 12.5 MB | 12.7 MB |
-| xh | 11.3 ms | 6.9 ms | 67.7 ms | 563 ms | 6.7 MB | 57.2 MB |
-| curlie | 12.4 ms | 7.7 ms | 23.3 ms | 59.3 ms | 12.5 MB | 12.6 MB |
-| Restish | 44.4 ms | 27.5 ms | 703 ms | 4,327 ms | 27.9 MB | 608 MB |
-| HTTPie | 302 ms | 234 ms | 285 ms | 768 ms | 43.2 MB | 43.7 MB |
-| Newman (Postman) | 778 ms | 655 ms | n/a | n/a | 150 MB | n/a |
-| Bruno CLI | 1,460 ms | 1,129 ms | n/a | n/a | 248 MB | n/a |
+| **Curlew** | **2.0 ms** | **2.2 ms** | **13.8 ms** | **50.0 ms** | **4.5 MB** | **5.1 MB** |
+| wget | 3.2 ms | 3.4 ms | 17.3 ms | n/a | 6.1 MB | 6.0 MB |
+| curl | 6.0 ms | 6.0 ms | 17.6 ms | n/a | 12.5 MB | 12.6 MB |
+| xh | 6.9 ms | 7.2 ms | 56.8 ms | 537 ms | 6.7 MB | 57.1 MB |
+| curlie | 7.7 ms | 7.9 ms | 19.7 ms | 57.2 ms | 12.5 MB | 12.7 MB |
+| Restish | 28.5 ms | 28.2 ms | 666 ms | 4,249 ms | 27.8 MB | 558 MB |
+| HTTPie | 234 ms | 232 ms | 248 ms | 747 ms | 43.3 MB | 43.7 MB |
+| Newman (Postman) | 637 ms | 640 ms | n/a | n/a | 150 MB | n/a |
+| Bruno CLI | 1,050 ms | 1,061 ms | n/a | n/a | 248 MB | n/a |
 
-- **A small GET takes 3.5 ms**, start to finish: 2.6 times faster than curl, 87 times faster than HTTPie and 224 times faster than Newman.
-- **A 50 MB download needs 4.5 MB of memory**, because Curlew passes the data on as it arrives.
-- **1 MB of JSON is formatted and coloured in 49.8 ms**; HTTPie takes 768 ms.
-- **The MCP server sits at 3.9 MB** and answers a tool call, request included, in 0.5 ms.
+- **A small GET takes 2.0 ms**, start to finish: about 3 times faster than curl, 120 times faster than HTTPie and 320 times faster than Newman.
+- **A 50 MB download needs 5.1 MB of memory**, because Curlew passes the data on as it arrives.
+- **1 MB of JSON is formatted and coloured in 50 ms**; HTTPie takes 747 ms.
+- **The MCP server sits at 4.6 MB** and answers a tool call, request included, in 0.5 ms.
 
 These are medians on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
 
@@ -96,6 +101,29 @@ curlew api.github.com/repos/n1crack/curlew | jq .full_name
 ```
 
 `--fail` exits with 4 for a 4xx answer and 5 for a 5xx one, which is handy in scripts. `curlew --help` lists every option.
+
+## The window
+
+```sh
+curlew window                 # an empty request
+curlew window users/add       # a saved one
+```
+
+It shows its first picture in about 11 ms, uses 11 MB of memory and no CPU while it waits. There is no browser engine in it, and it doesn't need the graphics card.
+
+Type an address and press Enter. After the address you can add the same items as on the command line: Tab adds one, Enter adds it and sends.
+
+| Key | What it does |
+|---|---|
+| `Ctrl K` | every command |
+| `Ctrl P`, `Ctrl S`, `Ctrl N` | open, save, new |
+| `Ctrl E`, `Alt M` | environment, method |
+| `Ctrl V` | paste a cURL command into the address to read it |
+| `Ctrl Shift C` | copy the request as cURL |
+| `Ctrl I`, `Ctrl R` | answer headers, answer as received |
+| `F6`, `Esc` | next part, cancel or back to the address |
+
+The history on the left also lists what your terminal and your agent sent. The window is new: it needs Linux with X11 or XWayland, and has no large-text mode yet.
 
 ## Save requests
 
@@ -192,7 +220,10 @@ python3 bench/run.py ./curlew --quick
 | `src/store.blood` | Saved requests, environments, history |
 | `src/mcp.blood` | MCP server |
 | `src/paint.blood` | Colours, sizes, safe terminal text |
+| `src/window/` | The window: X11, drawing, text editing, and what keys and clicks do |
 | `tests/e2e.py` | The real program against a local server |
+| `tests/screen.py` | A pretend display, so the window is tested without a real one |
+| `tools/` | All checks, the font baker, the screenshots for the docs |
 | `bench/` | Benchmarks and their charts |
 
 ## The name
@@ -201,4 +232,4 @@ A curlew is a wading bird with a long, curved bill. It flies a long way and come
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The window contains letters drawn from [Inter](tools/fonts/Inter-OFL.txt) and [JetBrains Mono](tools/fonts/JetBrainsMono-OFL.txt), both under the SIL Open Font License 1.1.

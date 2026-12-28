@@ -15,7 +15,8 @@ Curlew grows in short sprints. Each one ends with something you can use, and has
 ## Sprints
 
 - [x] **1. Core.** Requests, saved files, environments, history, cURL import and export, MCP server.
-- [ ] **2. Window.** A desktop app for Linux with its own lightweight drawing: address bar, request editor, coloured response, saved requests. It redraws only what changed.
+- [x] **2. Window.** A desktop app for Linux with its own lightweight drawing: address bar, request editor, coloured answer, saved requests, history. It redraws only what changed.
+- [ ] **2b. Window, finished.** Large screens at 200%, the system's dark or light setting, search in the answer, and requests that reload when their file changes.
 - [ ] **3. Any server.** TLS 1.2, IPv6, connection reuse, file uploads, streaming answers.
 - [ ] **4. Windows.** The same app and command line on Windows 10 and 11.
 - [ ] **5. Move in.** Import from Postman, OpenAPI and HAR files.

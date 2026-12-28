@@ -130,6 +130,13 @@ fn act(l: curlew.cli.Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, s
     0
 }
 
+/// The window needs a display and tasks, which no other command does.
+fn start(l: curlew.cli.Line) -> u8 needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll } fails { curlew.request.Problem, std.sys.IoError } {
+    if l.help || l.version || l.words.is_empty() || l.words[0] != "window" { return act(l)? }
+    curlew.window.open(curlew.store.open(), l.env, if l.words.len() > 1 { l.words[1].clone() } else { "" }, options_of(l))?
+    0
+}
+
 pub fn main() -> u8 {
     provide {
         std.sys.Host,
@@ -138,7 +145,7 @@ pub fn main() -> u8 {
         http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 262_144 }),
         http.Client.Decompress(curlew.send.MOST_BYTES),
     } {
-        try { act(curlew.cli.read(std.os.args())?)? } catch {
+        try { start(curlew.cli.read(std.os.args())?)? } catch {
             curlew.request.Problem { text } => {
                 std.sys.Stdio.eprintln("curlew: $text")
                 1

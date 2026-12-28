@@ -1,0 +1,138 @@
+/// The request as the window shows it: the line is the first line of the file, the sheet is the rest.
+namespace curlew.window
+
+/// Splits a sheet into its header lines and its body, at the first empty line.
+pub fn parts_of(sheet: str) -> (str, str) {
+    if sheet.starts_with("\n") { return ("", sheet[1..].clone()) }
+    let gap = sheet.find("\n\n") catch { std.NotFound {} => return (std.text.trim_end(sheet).clone(), "") }
+    (sheet[..gap].clone(), sheet[gap + 2..].clone())
+}
+
+pub fn joined(heads: str, body: str) -> str {
+    if body.is_empty() { heads.clone() } else if heads.is_empty() { "\n$body" } else { "$heads\n\n$body" }
+}
+
+pub fn sheet_of(r: curlew.request.Request) -> str {
+    let heads = std.text.join(["${h.0}: ${h.1}" for h in r.headers], "\n")
+    joined(heads, r.body)
+}
+
+/// The request from the line and the sheet, read exactly as a saved file is.
+pub fn request_of(method: str, address: str, sheet: str) -> curlew.request.Request fails { curlew.request.Problem } {
+    let (_, body) = parts_of(sheet)
+    let word = if !method.is_empty() { method.clone() } else if body.trim().is_empty() { "GET" } else { "POST" }
+    curlew.request.parse("$word $address\n$sheet")?
+}
+
+/// Puts one item where it belongs. Gives the new address and the new sheet.
+pub fn place(item: curlew.items.Item, address: str, sheet: str) -> (str, str) fails { curlew.request.Problem } {
+    let (heads, body) = parts_of(sheet)
+    match item.kind {
+        .Query => {
+            let r = curlew.request.Request { url: address.clone() }
+            curlew.items.apply(mut r, [item.clone()], false)?
+            (r.url.clone(), sheet.clone())
+        }
+        .Header => (address.clone(), joined(with_header(heads, item.key, item.value, true), body)),
+        .Text | .Json => {
+            if is_form(heads) {
+                let out = body.trim().clone()
+                if !out.is_empty() { out.push("&") }
+                std.url.encode_form(mut out, item.key)
+                out.push("=")
+                std.url.encode_form(mut out, item.value)
+                return (address.clone(), joined(heads, out))
+            }
+            (address.clone(), joined(with_header(heads, "Content-Type", "application/json", false), with_field(body, item)?))
+        }
+    }
+}
+
+priv fn is_form(heads: str) -> bool {
+    for line in heads.lines() {
+        let l = curlew.request.lower(line)
+        if l.starts_with("content-type:") && l.contains("form-urlencoded") { return true }
+    }
+    false
+}
+
+priv fn with_header(heads: str, name: str, value: str, replace: bool) -> str {
+    let lines: Vec<str> = []
+    let found = false
+    for line in heads.lines() {
+        let colon = line.find(":") ?? 0
+        if colon > 0 && std.text.eq_ignore_ascii_case(line[..colon].trim(), name) {
+            if !found { lines.push(if replace { "$name: $value" } else { line.clone() }) }
+            found = true
+        } else if !line.is_empty() {
+            lines.push(line.clone())
+        }
+    }
+    if !found { lines.push("$name: $value") }
+    std.text.join(lines, "\n")
+}
+
+/// Sets a key of a JSON object and writes it one key per line. Other values stay as they were typed.
+priv fn with_field(body: str, item: curlew.items.Item) -> str fails { curlew.request.Problem } {
+    let value = item.value.clone()
+    if item.kind == .Text { value = std.json.encode(item.value) } else {
+        let _ = std.json.Doc.parse(value) catch { std.json.Bad { .. } => fail curlew.request.problem("The value of ${item.key} isn't valid JSON") }
+    }
+    let rows: Vec<str> = []
+    let found = false
+    let own = "${std.json.encode(item.key)}: $value"
+    if !body.trim().is_empty() {
+        let other = curlew.request.problem("The body isn't a JSON object. Edit it on the left")
+        if !body.trim().starts_with("{") { fail other }
+        let _ = std.json.Doc.parse(body) catch { std.json.Bad { .. } => fail other }
+        let bytes = std.bytes.of_str(body)
+        let c = std.json.Cursor.new(bytes)
+        try {
+            while c.next_field()? is .Some(f) {
+                let key = f.key_str()?
+                if key == item.key {
+                    if !found { rows.push(own.clone()) }
+                    found = true
+                } else {
+                    rows.push("${std.json.encode(key)}: ${std.text.from_utf8_lossy(f.value.raw()?).trim()}")
+                }
+            }
+        } catch { std.json.Bad { .. } => fail other }
+    }
+    if !found { rows.push(own) }
+    "{\n  ${std.text.join(rows, ",\n  ")}\n}"
+}
+
+// ---------------------------------------------------------------- tests
+
+priv fn placed(text: str, sheet: str) -> str fails { curlew.request.Problem } {
+    let (_, s) = place(curlew.items.read(text)?, "x.dev", sheet)?
+    s
+}
+
+test "items land where they belong" {
+    let s = placed("name=Ada Lovelace", "X-A: 1")?
+    assert s == "X-A: 1\nContent-Type: application/json\n\n{\n  \"name\": \"Ada Lovelace\"\n}"
+    let s = placed("tags:=[1, 2]", s)?
+    let s = placed("name=Grace", s)?
+    assert s.ends_with("{\n  \"name\": \"Grace\",\n  \"tags\": [1, 2]\n}")
+    assert placed("x-a:2", s)?.starts_with("x-a: 2\nContent-Type")
+    let (url, _) = place(curlew.items.read("q==a b")?, "x.dev/s?p=1", "")?
+    assert url == "x.dev/s?p=1&q=a+b"
+    assert placed("b=2 3", "Content-Type: application/x-www-form-urlencoded\n\na=1")?.ends_with("a=1&b=2+3")
+}
+
+test "a body that isn't an object is left alone" {
+    assert (try placed("a=1", "\n[1]")).is_err()
+    assert (try placed("a=1", "\nhello")).is_err()
+    assert (try placed("a:=nope", "")).is_err()
+}
+
+test "a request survives the window" {
+    let r = curlew.request.parse("PUT {{host}}/a\nX-A: 1\n\n{\"a\": 1}\n")?
+    let back = request_of(r.method, r.url, sheet_of(r))?
+    assert back.to_text() == r.to_text()
+    assert request_of("", "x.dev", "")?.method == "GET"
+    assert request_of("", "x.dev", "\nhi")?.method == "POST"
+    assert request_of("", "x.dev", "\nhi")?.body == "hi"
+}

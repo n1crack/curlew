@@ -12,6 +12,7 @@ pub const HELP: str = """
       curlew import NAME 'curl ...'     save a cURL command
       curlew history                    recent requests
       curlew mcp [--write]              serve AI agents over MCP
+      curlew window [NAME]              open the desktop window
 
     Items
       Name:value     header             key=text      JSON text, or a form field with -f

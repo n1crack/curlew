@@ -5,7 +5,9 @@
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
-import gzip, http.server, json, os, pty, signal, subprocess, sys, tempfile, threading, unittest
+import gzip, http.server, json, os, pty, random, signal, subprocess, sys, tempfile, threading, time, unittest
+
+from screen import Screen
 
 PROGRAM = os.path.abspath(sys.argv.pop(1)) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.abspath("curlew")
 BIG = bytes(range(256)) * 4096 * 20  # 20 MB
@@ -27,6 +29,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = self.path.split("?")[0]
         if path == "/big": return self.reply(200, BIG)
+        if path == "/slow": time.sleep(3)
         if path == "/gzip": return self.reply(200, gzip.compress(b"unpacked"), Content_Encoding="gzip")
         if path == "/moved": return self.reply(302, Location="/echo")
         if path.startswith("/status/"): return self.reply(int(path[8:]), b"oops")
@@ -160,6 +163,116 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("save_request", tools)
         self.assertEqual(tools["send_request"]["inputSchema"]["required"], ["url"])
         self.assertIn("HTTP 200", replies[2]["result"]["content"][0]["text"])
+
+    # ------------------------------------------------------------ the window
+
+    def window(self, *args, **more):
+        s = Screen(PROGRAM, *args, env={"CURLEW_HOME": self.home, "HOME": self.home}, **more)
+        self.addCleanup(s.close)
+        s.settle()
+        return s
+
+    def wait_for(self, check, what):
+        for _ in range(300):
+            try:
+                got = check()
+                if got: return got
+            except (OSError, ValueError, IndexError): pass
+            time.sleep(0.01)
+        self.fail(f"Never happened: {what}")
+
+    def saved(self, name):
+        with open(f"{self.home}/requests/{name}.req") as f: return f.read()
+
+    def test_window_types_sends_and_saves(self):
+        s = self.window()
+        s.type(f"post 127.0.0.1{self.at}/echo name=Ada\tage:=36\tX-A:1\n")
+        self.wait_for(lambda: b"201" in self.run_it("history").stdout or b"200" in self.run_it("history").stdout, "the request in the history")
+        s.settle()
+        s.press("Ctrl", "Shift", "b")
+        got = json.loads(s.copied())
+        self.assertEqual((got["method"], got["headers"]["x-a"], json.loads(got["body"])), ("POST", "1", {"name": "Ada", "age": 36}))
+        s.press("Ctrl", "s")
+        s.type("users/add\n")
+        self.wait_for(lambda: self.saved("users/add"), "the saved file")
+        self.assertTrue(self.saved("users/add").startswith(f"POST 127.0.0.1{self.at}/echo\nContent-Type: application/json\nX-A: 1\n\n{{"))
+        self.assertEqual(s.titles[-1], "users/add - Curlew")
+        self.assertEqual((s.close(), s.errors), (0, ""))
+
+    def test_window_speaks_turkish(self):
+        s = self.window()
+        s.type("x.dev")
+        s.press("Alt", "2")
+        s.type("\nığşİçöü")
+        s.press("Ctrl", "s")
+        s.type("tr\n")
+        self.wait_for(lambda: self.saved("tr").endswith("ığşİçöü\n"), "Turkish letters in the file")
+
+    def test_window_cancels_at_once(self):
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/slow\n")
+        time.sleep(0.5)
+        start = time.monotonic()
+        s.press("Escape")
+        s.press("Ctrl", "n")
+        s.type(f"127.0.0.1{self.at}/echo\n")
+        self.wait_for(lambda: b"/echo" in self.run_it("history").stdout, "the next request")
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertNotIn(b"/slow", self.run_it("history").stdout)
+
+    def test_window_reads_and_writes_curl(self):
+        s = self.window()
+        s.clipboard = "curl -X PUT https://x.dev/a -H 'X-A: 1' -d '{\"a\":1}'"
+        s.press("Ctrl", "v")
+        s.press("Ctrl", "Shift", "c")
+        got = self.wait_for(s.copied, "a command on the clipboard")
+        self.assertTrue(got.startswith("curl -X PUT 'https://x.dev/a'"), got)
+
+    def test_window_keeps_unsaved_work(self):
+        self.run_it("import", "x", "curl https://x.dev/a")
+        s = self.window("x")
+        s.type("bc")
+        s.press("Ctrl", "q")
+        time.sleep(0.1)
+        self.assertIsNone(s.program.poll())
+        s.press("Ctrl", "s")
+        self.wait_for(lambda: self.saved("x") == "GET https://x.dev/abc\n", "the change in the file")
+        s.press("Ctrl", "q")
+        self.assertEqual(s.program.wait(5), 0)
+
+    def test_window_rests(self):
+        s = self.window()
+        time.sleep(0.2)
+        def used():
+            with open(f"/proc/{s.program.pid}/stat") as f: return sum(map(int, f.read().rsplit(")", 1)[1].split()[11:13]))
+        before, frames = used(), s.frames
+        time.sleep(1)
+        self.assertEqual((used(), s.frames), (before, frames))
+
+    def test_window_survives_a_monkey(self):
+        r = random.Random(7)
+        s = self.window()
+        names = ["Enter", "Tab", "Escape", "Back", "Delete", "Left", "Up", "Right", "Down", "Home", "PageUp", "PageDown", "End", "F1", "F6"]
+        s.clipboard = 'a\n\n{"ş": [1, "é"]}\t'
+        s.type(f"127.0.0.1{self.at}/echo\n")
+        for i in range(2500):
+            if i % 250 == 0: s.resize(*r.choice([(560, 420), (959, 700), (960, 500), (1200, 760), (1900, 1000), (90, 60)]))
+            pick, (w, h) = r.random(), s.size
+            if pick < 0.5: s.key(r.choice(["a", "ş", "İ", " ", "=", ":", "{", '"', "{", "}", "?", "&", "1", "/"]))
+            elif pick < 0.8: s.key(r.choice(names), r.choice([0, 0, 1, 4, 5]))
+            elif pick < 0.88: s.key(r.choice("nphikebrazycxvl"), r.choice([4, 4, 5]))
+            else:
+                x, y = r.randrange(w), r.randrange(h)
+                for kind in r.choice([(4, 5), (4,), (5,), (6,)]): s.point(kind, x, y, r.choice([1, 1, 1, 4, 5]))
+            if i % 50 == 0: s.settle(0.02)
+        s.settle()
+        self.assertIsNone(s.program.poll(), "the window stopped")
+
+    def test_window_without_a_display(self):
+        for display, words in (("", b"DISPLAY isn't set"), ("far:0", b"isn't on this machine"), ("/nowhere", b"display /nowhere")):
+            got = subprocess.run([PROGRAM, "window"], env={**os.environ, "DISPLAY": display}, capture_output=True, timeout=10)
+            self.assertEqual(got.returncode, 1)
+            self.assertIn(words, got.stderr)
 
 
 if __name__ == "__main__":
