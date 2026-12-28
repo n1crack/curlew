@@ -1,19 +1,19 @@
 # Curlew logo notes
 
 ## Concept
-A bold letter **C** is the bird's head; its upper terminal runs straight on into one long,
-down-curved bill, and the C's counter is the open throat. The outline is a single sweep:
-out along the bill, back around the curl — request out, response back — and "curl" is in the name.
+The head and neck of a curlew, seen from the side. The head is a full disc; the nape, the crown and
+the top of the bill are one continuous curve that turns down at the tip. The bill is about as long
+as the head is wide: long enough to say "curlew", short enough to fill a square icon.
 
-Construction: ring R132 / r54 centred at (157, 246) in a 512 box, terminals cut radially,
-bill top edge leaves the ring tangentially (no forehead corner), tapers 46 -> 24 with a round tip.
+Construction: a disc of radius 128 in a 512 box, a flat base, and a bill that is broad at the root
+and ends in a small round tip.
 
 ## Files
 - `mark.svg` – colour mark for light backgrounds (transparent)
 - `mark-on-dark.svg` – same mark recoloured for dark backgrounds (extra)
 - `mark-mono.svg` – single shape, `currentColor`
 - `icon.svg` – 512 app icon, rounded tile (rx 116)
-- `icon-small.svg` – 16–32 px version: no eye, heavier and shorter bill, larger ring
+- `icon-small.svg` – 16–32 px version: larger bird, larger eye, broader bill
 - `wordmark-light.svg` / `wordmark-dark.svg` – mark + "curlew" (letters are drawn paths, no font)
 
 ## Palette
@@ -32,8 +32,7 @@ text `#13201D`, muted text `#5C6B66`, accent fill `#E9A932` (text on it `#13201D
 accent for text/links `#955C05`.
 
 ## Usage
-- Clear space: keep at least the ring's stroke width (the thickness of the C, about 30% of the
-  ring's diameter) free on all sides of the mark or lockup.
+- Clear space: keep at least a quarter of the head's width free on all sides of the mark or lockup.
 - Minimum sizes: `mark.svg` 24 px, wordmark 20 px x-height; below 32 px use `icon-small.svg`.
 - Do not recolour the bill separately from the palette, rotate, outline, or add gradients/shadows.
 - On mid-tone or photographic backgrounds use `mark-mono.svg`.
