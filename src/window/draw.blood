@@ -20,7 +20,7 @@ pub fn App.draw(a: App, mut c: Canvas) {
     }
     let old = within(mut c, rect(0, 0, if l.stacked || a.glide.is_none() { a.w } else { l.edge - 8 }, a.h))
     if a.bird { a.draw_tabs(mut c, t) }
-    match a.page { .Request => a.draw_card(mut c, t, l), .Variables => a.draw_vars(mut c, t), .Settings => a.draw_settings(mut c, t) }
+    match a.page { .Request => a.draw_card(mut c, t, l), .Variables => a.draw_vars(mut c, t), .Settings => a.draw_settings(mut c, t), .History => a.draw_past(mut c, t) }
     c.clip = old
     let old = within(mut c, rect(l.edge, 0, a.w - l.edge, l.footer.y))
     if !l.status.is_empty() {
@@ -167,7 +167,7 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let y = l.field.y + 9
     let cols = std.num.max((l.field.w - LINE_X - 12) / CELL, 1).to_u64()
     if a.list is .Some(list) && asking {
-        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .History => "History", .Method => "Method", .Find => "Find", .Rename => "Rename", .Delete => "Delete", .KeepAnswer => "File", _ => "" }
+        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .Method => "Method", .Find => "Find", .Delete => "Delete", .KeepAnswer => "File", _ => "" }
         c.round(l.method, 6, t.accent)
         c.fill(rect(l.method.x + 8, l.method.y, l.method.w - 8, l.method.h), t.accent)
         let _ = c.text(.Bold, l.method.x + (METHOD_W - c.width(.Bold, label)) / 2, y + 1, label, t.ink)
@@ -224,13 +224,13 @@ priv fn App.draw_env(a: App, mut c: Canvas, t: Theme, l: Layout) {
 
 priv fn hint_of(ask: Ask) -> str {
     match ask {
-        .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .Rename => "A new name", .Delete => "Sure?", .KeepAnswer => "Where to put it",
-        .History => "Part of an address", .Commands => "Search commands, requests and environments", .Find => "Text in the answer",
-        .NewEnv => "Name, like staging", .NewVar => "Name, like token", .NewFolder => "Name, like users", .RenameFolder => "A new name", .Import => "Path of a Postman or OpenAPI file", .Export => "Where to put it", _ => "",
+        .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .Delete => "Sure?", .KeepAnswer => "Where to put it",
+        .Commands => "Search commands, requests and environments", .Find => "Text in the answer",
+        .NewEnv => "Name, like staging", .NewVar => "Name, like token", .Import => "Path of a Postman or OpenAPI file", .Export => "Where to put it", _ => "",
     }
 }
 
-priv fn App.draw_line(a: App, mut c: Canvas, t: Theme, x: i64, y: i64, e: Edit, hint: str, cols: u64, left: u64, live: bool, colors: Vec<Span>) {
+pub fn App.draw_line(a: App, mut c: Canvas, t: Theme, x: i64, y: i64, e: Edit, hint: str, cols: u64, left: u64, live: bool, colors: Vec<Span>) {
     let (from, to) = e.span()
     if from != to {
         let first = std.text.char_count(e.text[..from]).to_i64() - left.to_i64()
@@ -280,17 +280,10 @@ priv fn address_spans(line: str, t: Theme) -> Vec<Span> {
 
 priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let r = l.rail
-    let (first, shown, past) = a.rail_rows()
+    let (first, shown) = a.rail_rows()
     let right = r.x + r.w
     c.fill(rect(r.x, r.y - 8, r.w, r.h + 8), t.side)
-    let _ = c.text(.Bold, r.x + 10, r.y + 3, c.cut(.Bold, if a.log { "History" } else if a.only.is_empty() { if a.bird || a.store.is_empty() || a.store == "curlew" { "All requests" } else { a.store } } else { a.only }, r.w - 80), t.text)
-    if a.log {
-        if a.history.is_empty() { let _ = c.text(.Small, r.x + 10, past + 4, "Nothing sent yet.", t.muted) } else {
-            let _ = c.text(.Small, right - 12 - c.width(.Small, "Clear"), r.y + 5, "Clear", if a.hover == .Forget { t.text } else { t.muted })
-        }
-        a.draw_log(mut c, t, r, past)
-        return
-    }
+    let _ = c.text(.Bold, r.x + 10, r.y + 3, c.cut(.Bold, if a.only.is_empty() { if a.bird || a.store.is_empty() || a.store == "curlew" { "All requests" } else { a.store } } else { a.only }, r.w - 80), t.text)
     let px = right - 18
     if a.hover == .New { c.round(rect(px - 11, r.y + 3, 22, 22), 4, t.select) }
     c.stroke(px - 5, r.y + 14, px + 5, r.y + 14, t.muted)
@@ -302,15 +295,16 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let _ = c.text(.Small, r.x + 10, first, "Nothing saved yet. Drop a", t.muted)
         let _ = c.text(.Small, r.x + 10, first + 16, "Postman or OpenAPI file here.", t.muted)
     }
+    let to = a.landing()
     for i in 0..shown {
         let y = first + i.to_i64() * 26
         let i = i + a.names_from()
         let b = Branch { ..a.branches[i].clone() }
-        let left = r.x + (if a.branches.find_index({ one => one.folder }).is_none() { 10i64 } else { 24 }) + b.depth * 12
+        let left = a.row_left(b)
         let own = b.name[(if b.name.contains("/") { folder_of(b.name).len() + 1 } else { 0 })..].clone()
         if b.folder {
             let shut = a.shut.find_index({ f => f == b.name }).is_some()
-            if a.landing() is .Some(to) && to == b.name { c.outline(rect(r.x + 4, y + 1, r.w - 12, 24), 4, 1, t.accent) } else if a.hover == .Folder(i) { c.fill(rect(r.x, y, r.w, 26), t.select) }
+            if to is .Some(to) && to.onto && to.under == b.name { c.outline(rect(r.x + 4, y + 1, r.w - 12, 24), 4, 1, t.accent) } else if a.hover == .Folder(i) { c.fill(rect(r.x, y, r.w, 26), t.select) }
             let (cx, cy) = (left - 15, y + 13)
             if shut {
                 c.stroke(cx + 2, cy - 4, cx + 6, cy, t.muted)
@@ -331,27 +325,8 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let x = c.text(.Mono, left, y + 2, c.cut(.Mono, own, right - 26 - mw - left), t.text)
         if open && a.edited() { c.round(rect(x + 6, y + 10, 6, 6), 3, t.bill) }
     }
-    if a.landing() is .Some(to) && to.is_empty() { c.fill(rect(r.x + 4, first + shown.to_i64() * 26 + 2, r.w - 12, 2), t.accent) }
-}
-
-priv fn App.draw_log(a: App, mut c: Canvas, t: Theme, r: Rect, past: i64) {
-    let from = a.past_from()
-    for i in from..std.num.min(a.history.len(), from + a.past_room()) {
-        let y = past + (i - from).to_i64() * 26
-        let open = a.history[i].at == a.past
-        if open || a.hover == .Past(i) { c.fill(rect(r.x, y, r.w, 26), t.select) }
-        if open { c.fill(rect(r.x, y, 3, 26), t.bill) }
-        a.draw_sender(mut c, t, r.x + 10, y + 5, a.history[i].by)
-        let e = a.history[i].clone()
-        let right = r.x + r.w
-        let x = r.x + 34
-        let old = age(e.at, a.wall)
-        let aw = c.width(.Small, old)
-        x = c.text(.Small, x, y + 5, e.method, t.method(e.method)) + 8
-        let _ = c.text(.Mono, x, y + 2, c.cut(.Mono, path_of(e.url), right - 56 - aw - x), t.text)
-        let _ = c.text(.Small, right - 44 - aw, y + 5, old, t.muted)
-        let _ = c.text(.Mono, right - 36, y + 2, "${e.status}", t.status(e.status))
-    }
+    if to is .Some(to) && !to.onto { c.fill(rect(to.x, to.y - 1, right - 10 - to.x, 2), t.accent) }
+    if a.naming is .Some(n) && n.what != .Tab { a.draw_name(mut c, t) }
 }
 
 priv fn App.draw_dock(a: App, mut c: Canvas, t: Theme) {
@@ -364,7 +339,7 @@ priv fn App.draw_dock(a: App, mut c: Canvas, t: Theme) {
     for n in a.dock_all() {
         let r = a.dock_icon(n)
         if r.is_empty() { continue }
-        let on = if n == DOCK_VARS { a.page == .Variables } else if n == DOCK_SET { a.page == .Settings } else { shows && n != DOCK_ADD && if n == DOCK_LOG { a.log } else { !a.log && a.only == (if n >= DOCK_FIRST { all[n - DOCK_FIRST].clone() } else { "" }) } }
+        let on = if n == DOCK_VARS { a.page == .Variables } else if n == DOCK_SET { a.page == .Settings } else if n == DOCK_LOG { a.page == .History } else { shows && n != DOCK_ADD && a.only == (if n >= DOCK_FIRST { all[n - DOCK_FIRST].clone() } else { "" }) }
         if on || a.hover == .Dock(n) { c.round(r, 8, t.select) }
         if on { c.fill(rect(d.x, r.y + 4, 3, 24), t.bill) }
         let ink = if on || a.hover == .Dock(n) { t.text } else { t.muted }
@@ -391,7 +366,7 @@ priv fn App.draw_dock(a: App, mut c: Canvas, t: Theme) {
             _ => {
                 let name = all[n - DOCK_FIRST].clone()
                 let word = letters(name)
-                if !on { c.outline(r, 8, 1, if a.landing() is .Some(to) && to == name { t.accent } else { t.line }) }
+                if !on { c.outline(r, 8, 1, if a.landing() is .Some(to) && to.onto && to.under == name { t.accent } else { t.line }) }
                 let _ = c.text(.Bold, x + (32 - c.width(.Bold, word)) / 2, y + 6, word, a.color_of(name, t))
             }
         }
@@ -437,6 +412,8 @@ priv fn App.draw_tabs(a: App, mut c: Canvas, t: Theme) {
             cross(mut c, b.x + 7, b.y + 7, t.muted)
         }
     }
+    c.clip = inside
+    if a.naming is .Some(n) && n.what == .Tab { a.draw_name(mut c, t) }
     c.clip = old
     // An empty new request is already there
     if a.is_blank() { return }
@@ -448,10 +425,8 @@ priv fn App.draw_tabs(a: App, mut c: Canvas, t: Theme) {
 /// The request that is being moved, at the pointer.
 priv fn App.draw_carry(a: App, mut c: Canvas, t: Theme) {
     let .Some(p) = a.carry else { return }
-    let .Saved(i) = a.drag else { return }
-    if i >= a.names.len() { return }
     let old = within(mut c, rect(0, a.side_y(), a.layout().rail_to, a.h - 28 - a.side_y()))
-    let name = a.names[i].0.clone()
+    let name = bare_key(a.held)
     let r = rect(p.0 + 10, p.1 - 10, c.width(.Mono, name) + 18, 24)
     c.round(r, 4, t.paper)
     c.outline(r, 4, 1, t.edge)
@@ -460,7 +435,7 @@ priv fn App.draw_carry(a: App, mut c: Canvas, t: Theme) {
 }
 
 /// Who sent a request: a diamond for the agent, a dot for you, a prompt for a terminal.
-priv fn App.draw_sender(a: App, mut c: Canvas, t: Theme, x: i64, y: i64, by: str) {
+pub fn App.draw_sender(a: App, mut c: Canvas, t: Theme, x: i64, y: i64, by: str) {
     match by {
         "mcp" => {
             for p in [(8i64, 2i64, 14i64, 8i64), (14, 8, 8, 14), (8, 14, 2, 8), (2, 8, 8, 2)] { c.stroke(x + p.0, y + p.1, x + p.2, y + p.3, t.violet) }
@@ -957,7 +932,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         c.fill(rect(r.x + 1, r.y + 47, r.w - 2, 1), t.line)
     }
     if is_typed(l.ask) {
-        let title = match l.ask { .NewEnv => "New environment", .NewVar => "Save ${c.cut(.Small, a.taken, 90)} as", .RenameFolder => "Rename or move ${a.folder}", _ => if a.folder.is_empty() { "New folder" } else { "New folder in ${a.folder}" } }
+        let title = match l.ask { .NewEnv => "New environment", .NewVar => "Save ${c.cut(.Small, a.taken, 90)} as", _ => "" }
         let _ = c.text(.Small, r.x + 14, r.y + 9, c.cut(.Small, title, r.w - 28), t.muted)
         let f = rect(r.x + 12, r.y + 31, r.w - 24, 32)
         c.round(f, 4, t.desk)
@@ -971,13 +946,13 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         let go = a.box_button(true)
         let ready = !l.query.text.trim().is_empty()
         c.round(go, 4, if !ready { t.select } else if a.hover == .Accept { t.bright } else { t.accent })
-        let word = if l.ask == .RenameFolder { "Rename" } else if l.ask == .NewVar { "Save" } else { "Create" }
+        let word = if l.ask == .NewVar { "Save" } else { "Create" }
         let _ = c.text(.Text, go.x + (go.w - c.width(.Text, word)) / 2, go.y + 3, word, if ready { t.ink } else { t.muted })
         return
     }
     if l.rows.is_empty() {
-        let text = match l.ask { .SaveAs => "Enter saves it under this name", .Rename => "The file is renamed with it", .KeepAnswer => "The body, exactly as it was received", .Import => "Its requests go into a folder of their own", .Export => "Your saved requests, without the values of variables",
-            .Method => "Curlew can't send this one", .History => "Nothing sent yet", .Find => if a.shown.is_empty() { "There is no answer to look in" } else if l.query.text.trim().is_empty() { "Capital letters don't matter" } else { "The answer doesn't have it" }, _ => "Nothing matches" }
+        let text = match l.ask { .SaveAs => "Enter saves it under this name", .KeepAnswer => "The body, exactly as it was received", .Import => "Its requests go into a folder of their own", .Export => "Your saved requests, without the values of variables",
+            .Method => "Curlew can't send this one", .Find => if a.shown.is_empty() { "There is no answer to look in" } else if l.query.text.trim().is_empty() { "Capital letters don't matter" } else { "The answer doesn't have it" }, _ => "Nothing matches" }
         let _ = c.text(.Text, r.x + 16, first + 5, text, t.muted)
     }
     for i in l.top..std.num.min(l.rows.len(), l.top + a.list_rows()) {
@@ -1011,7 +986,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
     if is_small(l.ask) { return }
     let y = r.y + r.h - 32
     c.fill(rect(r.x + 1, y, r.w - 2, 1), t.line)
-    let word = match l.ask { .Open => "open", .SaveAs => "save", .Commands => "choose", .History => "use again", .Find => "go there", .Rename => "rename", .KeepAnswer | .Export => "save", .Import => "read it", _ => "choose" }
+    let word = match l.ask { .Open => "open", .SaveAs => "save", .Commands => "choose", .Find => "go there", .KeepAnswer | .Export => "save", .Import => "read it", _ => "choose" }
     let x = keycaps(mut c, t, r.x + 14, y + 7, "Enter", t.line)
     let x = c.text(.Small, x + 6, y + 8, word, t.muted)
     if l.ask == .Open {

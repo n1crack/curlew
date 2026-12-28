@@ -1,8 +1,8 @@
-/// Tabs that aren't requests: the variables, which `vars.blood` has, and the settings.
+/// Tabs that aren't requests: the variables, which `vars.blood` has, the history of `past.blood`, and the settings.
 namespace curlew.window
 
 @derive(Copy, Eq)
-pub enum Page { Request, Variables, Settings }
+pub enum Page { Request, Variables, Settings, History }
 
 /// One setting: its name, what it does, what can be chosen and which of those is on.
 pub struct Setting { name: str, note: str, choices: Vec<str>, on: u64 }
@@ -10,7 +10,7 @@ pub struct Setting { name: str, note: str, choices: Vec<str>, on: u64 }
 priv const SETTING_H: i64 = 58
 priv const SETTINGS_TOP: i64 = 14
 
-pub fn page_name(p: Page) -> str { match p { .Variables => "Variables", .Settings => "Settings", _ => "" } }
+pub fn page_name(p: Page) -> str { match p { .Variables => "Variables", .Settings => "Settings", .History => "History", _ => "" } }
 
 /// Goes to a page's tab, or opens it beside the one on show.
 pub fn App.go_page(mut a: App, page: Page) {
@@ -36,6 +36,7 @@ pub fn App.page_key(mut a: App, k: Key, m: Mods) {
         if m.ctrl && !m.shift && t.len() == 1 && t.byte(0) >= '1' && t.byte(0) <= '9' { return a.turn_to((t.byte(0) - '1').to_u64()) }
     }
     if a.vars_open() { return a.vars_key(k, m) }
+    if a.page == .History { return a.past_key(k, m) }
     if k == .Escape { return a.leave_page() }
     if a.page != .Settings { return }
     let all = a.settings()

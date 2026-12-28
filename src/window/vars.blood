@@ -515,7 +515,7 @@ test "the pointer finds a variable" {
     let a = App { w: 1200, h: 760, names: [("a", "GET", "{{host}}/a?k={{key}}&n={{none}}"), ("b", "GET", "x.dev")] }
     a.values = [("host", "http://x", false), ("key", "s3cret", true)]
     a.grow()
-    let (first, _, _) = a.rail_rows()
+    let (first, _) = a.rail_rows()
     a.moved(60, first + 5)
     assert a.peek is .Some(("http://x/a?k={{key}}&n={{none}}", _, _))
     a.moved(60, first + 31)

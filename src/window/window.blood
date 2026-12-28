@@ -340,16 +340,6 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         a.touch_all()
                         a.say(news)
                     }
-                    .RenameFolder { from, to } => {
-                        let news = try {
-                            if from != to { s.rename_folder(from, to)? }
-                            a.renamed(from, to)
-                            "Renamed to $to"
-                        } catch { curlew.request.Problem { text } => text.clone() }
-                        a.refresh(s)
-                        a.touch_all()
-                        a.say(news)
-                    }
                     .RemoveFolder(name) => {
                         let news = try {
                             s.remove_folder(name)?
@@ -395,15 +385,22 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         }
                         a.refresh(s)
                     }
-                    .Rename { from, to } => {
-                        s.rename(from, to) catch { curlew.request.Problem { text } => {
+                    .Move { from, to, next } => {
+                        let (old, new) = (bare_key(from), bare_key(to))
+                        try {
+                            if from != to { if is_folder(from) { s.rename_folder(old, new)? } else { s.rename(old, new)? } }
+                            a.renamed(from, to)
+                            if next is .Some(n) { a.place_before(to, n) }
+                            s.keep_order(a.order)?
+                        } catch { curlew.request.Problem { text } => {
+                            a.refresh(s)
+                            a.touch_all()
                             a.say(text)
                             continue
                         } }
-                        a.renamed(from, to)
-                        a.unfold(to)
+                        a.unfold(new)
                         a.refresh(s)
-                        a.say("Renamed to $to")
+                        if from != to { a.say(if next.is_some() { "Moved to $new" } else { "Renamed to $new" }) }
                         a.touch_all()
                     }
                     .Remove(name) => {
@@ -523,6 +520,7 @@ priv fn App.look_again(mut a: App, s: curlew.store.Store, files: std.os.Fd) need
     if !a.name.is_empty() { if (try s.load(a.name)) is .Ok(r) { a.reread(r) } }
     a.touch(a.layout().rail)
     a.touch(a.layout().footer)
+    if a.page == .History { a.touch(a.layout().card) }
 }
 
 /// Reads what the rail and the lists show.
@@ -536,7 +534,18 @@ priv fn App.refresh(mut a: App, s: curlew.store.Store) needs { std.sys.Fs } {
         a.names.push((n.clone(), method, url))
     }
     a.folders = s.folders()
+    let file = s.order()
+    let new = a.order.is_empty()
+    // The file wins, what only we know of comes after it
+    if !file.is_empty() {
+        let known = a.order.clone()
+        a.order = file.clone()
+        a.order.append_move(known)
+    }
+    let was = a.order.clone()
     a.grow()
+    // Looking at a store doesn't write in it; what is added later keeps its place
+    if a.order != file && !(file.is_empty() && (new || a.order == was)) { s.keep_order(a.order) catch { curlew.request.Problem { text } => a.say("The order of the list wasn't saved. $text") } }
     a.envs = s.envs()
     a.history = s.history(100)
     a.read_values(s)
@@ -547,7 +556,6 @@ priv fn App.brought(mut a: App, s: curlew.store.Store, old: Vec<str>, news: str)
     a.refresh(s)
     for e in a.envs { if a.env.is_empty() && old.find_index({ o => o == e }).is_none() { a.env = e.clone() } }
     a.read_values(s)
-    a.log = false
     a.only = ""
     a.grow()
     a.touch_all()

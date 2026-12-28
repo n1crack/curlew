@@ -1,0 +1,390 @@
+/// Names that are typed where they stand, in a tab or in the list on the left, and the order of that list.
+namespace curlew.window
+
+/// What gets a name. Something in the list goes by its key: `users/add`, or `users/` for a folder.
+@derive(Eq)
+pub enum Named { Tab, Row(str), Folder(str) }
+
+pub struct Naming { what: Named, edit: Edit }
+
+/// Where something that is dragged goes: a folder, what it stands before there (nothing for the end), and where the list says so.
+@derive(Eq)
+pub struct Landing { under: str, next: str = "", onto: bool = false, y: i64 = 0, x: i64 = 0 }
+
+pub fn is_folder(key: str) -> bool { key.ends_with("/") }
+
+/// A key without the sign that says it's a folder.
+pub fn bare_key(key: str) -> str { if is_folder(key) { key[..key.len() - 1].clone() } else { key.clone() } }
+
+/// The last part of a name.
+pub fn own_of(name: str) -> str { name[(if (try name.rfind("/")) is .Ok(i) { i + 1 } else { 0 })..].clone() }
+
+priv fn parent(key: str) -> str { folder_of(bare_key(key)) }
+
+pub fn Branch.key(b: Branch) -> str { if b.folder { "${b.name}/" } else { b.name.clone() } }
+
+// ---------------------------------------------------------------- the order
+
+/// What is gone leaves the order; what is new goes to its end, folders before requests.
+pub fn App.settle_order(mut a: App) {
+    let there: std.Set<str> = std.Set.new()
+    a.folders.sort()
+    for f in a.folders { let _ = there.insert("$f/") }
+    for n in a.names { let _ = there.insert(n.0.clone()) }
+    let out: Vec<str> = []
+    for key in a.order { if there.remove(key) { out.push(key.clone()) } }
+    for f in a.folders { if there.remove("$f/") { out.push("$f/") } }
+    for n in a.names { if there.remove(n.0) { out.push(n.0.clone()) } }
+    a.order = out
+    a.folders = [bare_key(key) for key in a.order if is_folder(key)]
+}
+
+/// Puts `key` before `next`, or last.
+pub fn App.place_before(mut a: App, key: str, next: str) {
+    a.order.retain { k => k != key }
+    let at = if next.is_empty() { a.order.len() } else { a.order.find_index({ k => k == next }) ?? a.order.len() }
+    let after = [k.clone() for k in a.order[at..]]
+    a.order.truncate(at)
+    a.order.push(key.clone())
+    a.order.append_move(after)
+}
+
+/// What stands after `key` in the same folder.
+priv fn App.after(a: App, key: str) -> str {
+    let seen = false
+    let under = parent(key)
+    for k in a.order {
+        if seen && parent(k) == under { return k.clone() }
+        if k == key { seen = true }
+    }
+    ""
+}
+
+/// Where what is dragged would go when it's let go here.
+pub fn App.landing(a: App) -> Option<Landing> {
+    let .Some(p) = a.carry else { return .None }
+    let l = a.layout()
+    let to = Landing { under: a.only.clone() }
+    if a.dock().has(p.0, p.1) {
+        let .Dock(n) = a.zone(p.0, p.1) else { return .None }
+        if n != DOCK_ALL && n < DOCK_FIRST { return .None }
+        to = Landing { under: if n == DOCK_ALL { "" } else { a.collections()[n - DOCK_FIRST].clone() }, onto: true }
+    } else {
+        let (first, shown) = a.rail_rows()
+        if !l.rail.has(p.0, p.1) || p.1 < first { return .None }
+        let i = ((p.1 - first) / 26).to_u64()
+        to.x = l.rail.x + 10
+        to.y = first + shown.to_i64() * 26
+        if i < shown {
+            let y = first + i.to_i64() * 26
+            let i = i + a.names_from()
+            let b = Branch { ..a.branches[i].clone() }
+            let by = p.1 - y
+            let open = b.folder && i + 1 < a.branches.len() && a.branches[i + 1].depth > b.depth
+            to = Landing { under: parent(b.key()), y, x: a.row_left(b) - 14 }
+            if by < (if b.folder { 8i64 } else { 13 }) { to.next = b.key() } else if b.folder && (by < 18 || open) {
+                to = Landing { under: b.name.clone(), onto: true }
+            } else {
+                to.next = a.after(b.key())
+                to.y = y + 26
+            }
+        }
+    }
+    let home = parent(a.held) == to.under
+    if is_folder(a.held) && "${to.under}/".starts_with(a.held) { return .None }
+    if home && (to.onto || to.next == a.held || to.next == a.after(a.held)) { return .None }
+    .Some(to)
+}
+
+/// Lets go of what is dragged.
+pub fn App.land(mut a: App) {
+    let .Some(to) = a.landing() else { return }
+    let own = "${own_of(bare_key(a.held))}${if is_folder(a.held) { "/" } else { "" }}"
+    a.effects.push(.Move { from: a.held.clone(), to: if to.under.is_empty() { own } else { "${to.under}/$own" }, next: .Some(to.next.clone()) })
+}
+
+// ---------------------------------------------------------------- names
+
+/// Where a row's text starts.
+pub fn App.row_left(a: App, b: Branch) -> i64 {
+    a.layout().rail.x + (if a.branches.find_index({ one => one.folder }).is_none() { 10i64 } else { 24 }) + b.depth * 12
+}
+
+/// The list, with everything in it: names are typed there.
+priv fn App.show_rows(mut a: App) {
+    if a.layout().rail.is_empty() { a.run(.Rail) }
+}
+
+priv fn App.start_name(mut a: App, what: Named, text: str) {
+    a.focus(.None)
+    let edit = Edit.of(text)
+    edit.all()
+    a.naming = .Some(Naming { what: what.clone(), edit })
+    a.grow()
+    // Its row may be out of sight
+    if a.named_row() is .Some(i) {
+        let (_, shown) = a.rail_rows()
+        a.names_top = std.num.max(std.num.min(a.names_from(), i), i + 1 - std.num.min(shown, i + 1))
+    }
+    a.say("Enter keeps the name, Esc leaves it as it was")
+    a.touch_all()
+}
+
+/// The tab on show. A request without a file gets one with its name.
+pub fn App.name_tab(mut a: App) {
+    if a.page != .Request { return }
+    if a.name.is_empty() && a.address().is_empty() { return a.say("Type an address first; an empty request can't be saved") }
+    a.start_name(.Tab, own_of(a.name))
+}
+
+/// A request or a folder in the list.
+pub fn App.name_row(mut a: App, key: str) {
+    a.show_rows()
+    if !a.only.is_empty() && !key.starts_with("${a.only}/") || key == "${a.only}/" { a.only = "" }
+    a.unfold(bare_key(key))
+    a.start_name(.Row(key.clone()), own_of(bare_key(key)))
+}
+
+/// A new folder, last in the one it's for.
+pub fn App.name_folder(mut a: App, under: str) {
+    a.show_rows()
+    a.shut.retain { f => f != under && !under.starts_with("$f/") }
+    a.start_name(.Folder(under.clone()), "")
+}
+
+/// The row that is getting a name.
+pub fn App.named_row(a: App) -> Option<u64> {
+    let .Some(n) = a.naming else { return .None }
+    let key = match n.what { .Tab => return .None, .Row(key) => key.clone(), .Folder(under) => "$under//" }
+    a.branches.find_index({ b => b.key() == key })
+}
+
+pub fn App.name_rect(a: App) -> Rect {
+    let .Some(n) = a.naming else { return Rect {} }
+    if n.what == .Tab { return a.tab_rect(a.tab).inset(3) }
+    let r = a.layout().rail
+    let .Some(i) = a.named_row() else { return Rect {} }
+    let (first, shown) = a.rail_rows()
+    let from = a.names_from()
+    if r.is_empty() || i < from || i >= from + shown { return Rect {} }
+    let left = a.row_left(a.branches[i]) - 5
+    rect(left, first + (i - from).to_i64() * 26 + 1, r.x + r.w - 8 - left, 24)
+}
+
+priv fn App.name_scroll(a: App) -> u64 {
+    let .Some(n) = a.naming else { return 0 }
+    let room = std.num.max((a.name_rect().w - 14) / CELL, 1).to_u64()
+    let col = std.text.char_count(n.edit.text[..n.edit.caret])
+    if col > room { col - room } else { 0 }
+}
+
+pub fn App.draw_name(a: App, mut c: Canvas, t: Theme) {
+    let r = a.name_rect()
+    let .Some(n) = a.naming else { return }
+    if r.is_empty() { return }
+    c.round(r, 4, t.desk)
+    c.outline(r, 4, 1, t.focus)
+    let old = c.clip
+    c.clip = c.clip.meet(r.inset(2))
+    a.draw_line(mut c, t, r.x + 7, r.y + 1, n.edit, if n.what is .Folder(_) { "New folder" } else { "Name" }, std.num.max((r.w - 14) / CELL, 1).to_u64(), a.name_scroll(), true, [])
+    c.clip = old
+}
+
+pub fn App.point_name(mut a: App, x: i64, select: bool) {
+    let col = std.num.max((x - a.name_rect().x - 7 + 4) / CELL, 0).to_u64() + a.name_scroll()
+    let .Some(n) = a.naming else { return }
+    let edit = n.edit.clone()
+    edit.go(at_column(edit.text, 0, edit.text.len(), col), select)
+    a.put_name(edit)
+}
+
+priv fn App.put_name(mut a: App, edit: Edit) {
+    let .Some(n) = a.naming else { return }
+    a.naming = .Some(Naming { what: n.what.clone(), edit: edit.clone() })
+    a.touch(a.name_rect())
+}
+
+pub fn App.name_word(mut a: App) {
+    let .Some(n) = a.naming else { return }
+    let edit = n.edit.clone()
+    edit.take_word()
+    a.put_name(edit)
+}
+
+pub fn App.name_pasted(mut a: App, text: str) {
+    let .Some(n) = a.naming else { return }
+    let edit = n.edit.clone()
+    edit.insert(text.trim().replace("\n", " "))
+    a.put_name(edit)
+}
+
+/// False when the key is for the rest of the window; the name is kept before that.
+pub fn App.name_key(mut a: App, k: Key, m: Mods) -> bool {
+    let .Some(n) = a.naming else { return false }
+    let edit = n.edit.clone()
+    // Its row was scrolled away, or the list was closed
+    if a.name_rect().is_empty() {
+        a.drop_name()
+        return false
+    }
+    match k {
+        .Escape => a.drop_name(),
+        .Enter | .Tab => a.keep_name(false),
+        .Text(t) => {
+            let letter = curlew.request.lower(t)
+            if m.ctrl && (letter == "c" || letter == "x") {
+                if edit.selected().is_empty() { return true }
+                a.effects.push(.Clip(edit.selected()))
+                if letter == "x" { edit.back(false) }
+            } else if m.ctrl && letter == "v" { a.effects.push(.Paste) } else if m.alt && !m.ctrl { return true } else if !edit_key(mut edit, k, m) {
+                a.keep_name(true)
+                return false
+            }
+            a.put_name(edit)
+        }
+        .Function(_) => {
+            a.keep_name(true)
+            return false
+        }
+        _ => if edit_key(mut edit, k, m) { a.put_name(edit) },
+    }
+    true
+}
+
+pub fn App.drop_name(mut a: App) {
+    a.naming = .None
+    a.say("")
+    a.grow()
+    a.touch_all()
+}
+
+/// Takes the name that was typed. One that can't be used stays there to be changed, unless the user is `leaving` it.
+pub fn App.keep_name(mut a: App, leaving: bool) {
+    let .Some(n) = a.naming else { return }
+    let typed = n.edit.text.trim().clone()
+    let (from, under) = match n.what { .Tab => (a.name.clone(), if a.name.is_empty() { a.place.clone() } else { folder_of(a.name) }), .Row(key) => (key.clone(), parent(key)), .Folder(up) => ("", up.clone()) }
+    let folder = is_folder(from) || n.what is .Folder(_)
+    let to = "${if under.is_empty() { "" } else { "$under/" }}$typed"
+    if typed.is_empty() || (to == bare_key(from) && !from.is_empty()) { return a.drop_name() }
+    let trouble = if a.order.find_index({ k => k == (if folder { "$to/" } else { to }) }).is_some() { "\"$to\" is already there" } else { try { curlew.store.check_name(to)?; "" } catch { curlew.request.Problem { text } => text.clone() } }
+    if !trouble.is_empty() {
+        if leaving { a.drop_name() }
+        return a.say(trouble)
+    }
+    let what = n.what.clone()
+    // The list grows again once the file has its name, so nothing jumps in between
+    a.naming = .None
+    a.say("")
+    a.touch_all()
+    if what is .Folder(_) { return a.effects.push(.MakeFolder(to)) }
+    if from.is_empty() {
+        a.name = to
+        return a.save()
+    }
+    a.effects.push(.Move { from, to: if folder { "$to/" } else { to }, next: .None })
+}
+
+// ---------------------------------------------------------------- tests
+
+priv fn shop() -> App {
+    let a = App { w: 1200, h: 760, names: [("login", "POST", ""), ("orders/add", "POST", ""), ("orders/list", "GET", ""), ("users/list", "GET", "")] }
+    a.grow()
+    a
+}
+
+priv fn rows(a: App) -> str { std.text.join([b.key() for b in a.branches], " ") }
+
+test "what is new comes last, and the order stays" {
+    let a = shop()
+    assert rows(a) == "orders/ orders/add orders/list users/ users/list login"
+    a.names.push(("alpha", "GET", ""))
+    a.folders.push("abc")
+    a.grow()
+    assert rows(a) == "orders/ orders/add orders/list users/ users/list login abc/ alpha"
+    a.place_before("login", "orders/")
+    a.place_before("orders/add", "")
+    a.names.retain { n => n.0 != "alpha" }
+    a.grow()
+    assert rows(a) == "login orders/ orders/list orders/add users/ users/list abc/"
+    assert a.collections() == ["orders", "users", "abc"]
+}
+
+test "requests and folders are dragged to their place" {
+    let a = shop()
+    let (first, _) = a.rail_rows()
+    let drop = [(0u64, 5i64, 20i64, "orders/", "orders/", ""), (5, 0, 2, "login", "login", "orders/"), (1, 2, 20, "orders/add", "orders/add", ""), (4, 0, 12, "users/list", "orders/list", ""), (5, 1, 20, "login", "orders/login", "orders/list")]
+    for d in drop {
+        a.effects.clear()
+        a.now += 1_000_000_000
+        a.pressed(80, first + d.0.to_i64() * 26 + 5, 1, Mods {})
+        a.effects.clear()
+        a.moved(84, first + d.1 * 26 + d.2)
+        a.released()
+        let .Move { from, to, next } = a.effects[0] else { assert false; return }
+        assert (from.clone(), to.clone(), next.clone()) == (d.3.clone(), d.4.clone(), Option.Some(d.5.clone()))
+        assert a.effects.len() == 1 && a.shut.is_empty()
+    }
+    // A folder can't go into itself, and nothing moves to where it is
+    for d in [(0i64, 2i64, 5i64), (0, 0, 20), (1, 0, 20), (1, 2, 5), (5, 9, 0)] {
+        a.now += 1_000_000_000
+        a.effects.clear()
+        a.pressed(80, first + d.0 * 26 + 5, 1, Mods {})
+        a.effects.clear()
+        a.moved(90, first + d.1 * 26 + d.2)
+        assert a.carry.is_some() && a.landing().is_none()
+        a.released()
+        assert a.effects.is_empty()
+    }
+}
+
+test "a new folder and new names are typed in the list" {
+    let a = shop()
+    a.run(.NewFolder)
+    assert a.branches.len() == 7 && !a.name_rect().is_empty() && a.list.is_none()
+    for t in ["a", "/", "/"] { a.key(.Text(t.clone()), Mods {}) }
+    a.key(.Enter, Mods {})
+    assert a.naming.is_some() && a.effects.is_empty()
+    a.key(.Back, Mods {})
+    a.key(.Back, Mods {})
+    a.key(.Enter, Mods {})
+    assert a.naming.is_none() && a.effects[0] is .MakeFolder("a")
+    a.effects.clear()
+    a.name_folder("orders")
+    assert a.named_row() == Option.Some(3)
+    a.key(.Escape, Mods {})
+    assert a.naming.is_none() && a.branches.len() == 6 && a.effects.is_empty()
+    a.name_row("users/")
+    a.key(.Text("team"), Mods {})
+    a.key(.Enter, Mods {})
+    assert a.effects[0] is .Move { from: "users/", to: "team/", next: .None }
+    // A name that is taken isn't lost while it's typed, and goes when the user does something else
+    a.name_row("orders/add")
+    a.key(.Text("list"), Mods {})
+    a.key(.Enter, Mods {})
+    assert a.naming.is_some() && a.notice.contains("already there")
+    a.pressed(700, 400, 1, Mods {})
+    assert a.naming.is_none() && a.effects.len() == 1
+}
+
+test "two clicks on a tab change its name in the tab" {
+    let a = shop()
+    a.show("orders/add", curlew.request.Request { url: "x.dev" })
+    a.effects.clear()
+    let r = a.tab_rect(0)
+    for _ in 0..2 {
+        a.pressed(r.x + 40, r.y + 9, 1, Mods {})
+        a.released()
+    }
+    assert a.naming is .Some(n) && n.what == .Tab && n.edit.selected() == "add"
+    assert a.zone(r.x + 40, r.y + 9) == .Name
+    a.key(.Text("new"), Mods {})
+    a.key(.Enter, Mods {})
+    assert a.effects[0] is .Move { from: "orders/add", to: "orders/new", next: .None }
+    // A request that isn't saved is saved with its name
+    a.effects.clear()
+    a.show("", curlew.request.Request { url: "y.dev" })
+    a.run(.Rename)
+    a.key(.Text("why"), Mods {})
+    a.key(.Text("s"), Mods { ctrl: true })
+    assert a.naming.is_none() && a.name == "why" && a.effects[0] is .Save { name: "why", .. }
+}

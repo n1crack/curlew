@@ -135,6 +135,14 @@ pub fn App.inks(a: App, from: u64, to: u64, t: Theme) -> Vec<Span> {
     out
 }
 
+test "what is shown as received has no colours" {
+    let a = App { w: 1200, h: 760 }
+    a.answered(curlew.send.Answer { status: 200, url: "", headers: [("Content-Type", "text/html")], body: b"<b>x</b>".to_vec() })
+    assert !a.marks.is_empty()
+    a.run(.Raw)
+    assert a.marks.is_empty() && a.plain
+}
+
 test "a page gets its colours in one pass, and odd ones don't trap" {
     let page = "x<!doctype html><a href=\"/ş\" b=1>1 < 2</A><script>var s='<b>' + 12 // no\n</script><!-- <i> --><br/>"
     let got = ["${page[m.from.to_u64()..m.to.to_u64()]}" for m in marks_of(page, 1) if m.ink != .Quiet]

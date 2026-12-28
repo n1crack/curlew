@@ -13,17 +13,17 @@ pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelle
 pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find, Rename, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, NewFolder, RenameFolder, DeleteFolder, Color, Import, Export }
+pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, DeleteFolder, Color, Import, Export }
 
 /// Asked in a small box at the button it belongs to. The others take the whole bar.
-pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .Forget | .NewFolder | .RenameFolder | .DeleteFolder | .Color => true, _ => false } }
+pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .Forget | .DeleteFolder | .Color => true, _ => false } }
 
 /// Small boxes with nothing but a line to type in.
-pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar || ask == .NewFolder || ask == .RenameFolder }
+pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Sweep(u64), Leave(u64), CopyAnswer }
+pub enum Zone { None, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Sweep(u64), Leave(u64), CopyAnswer }
 
 /// What a suggestion at the caret puts in the text.
 @derive(Copy, Eq)
@@ -49,13 +49,13 @@ pub enum Effect {
     SetVar { name: str, value: str },
     Export { path: str, folder: str },
     MakeFolder(str),
-    RenameFolder { from: str, to: str },
     RemoveFolder(str),
     Load(str),
     /// Reads the open request again.
     Look,
     Save { name: str, text: str },
-    Rename { from: str, to: str },
+    /// Another name or place for a request or a folder, by their keys. With `next` it goes before that one, or last.
+    Move { from: str, to: str, next: Option<str> },
     Remove(str),
     /// Writes the answer to a file.
     Keep(str),
@@ -97,6 +97,10 @@ pub enum Pick {
     Copy(str),
     Variable(str),
     NewIn(str),
+    /// A name is typed in the list or in a tab.
+    NameRow(str),
+    FolderIn(str),
+    NameTab(u64),
     /// Something to ask about a folder.
     About(str, Ask),
     CloseTab(u64),
@@ -131,9 +135,10 @@ pub struct App {
     rail: bool = true
     /// The list on the left lies over the rest, in a window too narrow for both.
     over: bool = false
-    /// The first saved request and the first history row that show.
+    /// The first row of the list and of the history that show, and what is looked for in the history.
     names_top: u64 = 0
     past_top: u64 = 0
+    seek: Edit = Edit {}
     line: Edit = Edit {}
     /// Empty when the request never got a method: then the body decides.
     method: str = ""
@@ -190,8 +195,6 @@ pub struct App {
     /// What the last answer was asked with, and the number it is waited for under.
     sent: curlew.request.Request = curlew.request.Request {}
     job: u64 = 0
-    /// The list on the left shows the history.
-    log: bool = false
     store: str = "curlew"
     env: str = ""
     envs: Vec<str> = []
@@ -209,6 +212,10 @@ pub struct App {
     /// Saved requests: name, method and address.
     names: Vec<(str, str, str)> = []
     folders: Vec<str> = []
+    /// The keys of both in the order of the list. What is dragged, and what is getting a name.
+    order: Vec<str> = []
+    held: str = ""
+    naming: Option<Naming> = Option.None
     /// Folders that are closed in the list, and the rows it has now.
     shut: Vec<str> = []
     /// The collection that the list shows; everything when it's empty. And the first icon of a collection that shows.
@@ -543,7 +550,7 @@ pub fn App.request_text(a: App) -> str {
 /// The folder a name is in.
 pub fn folder_of(name: str) -> str { name[..name.rfind("/") ?? 0].clone() }
 
-/// Lays out the list again: folders first, then requests, each under its folder.
+/// Lays out the list again: requests and folders in their order, each under its folder.
 pub fn App.grow(mut a: App) {
     for n in a.names {
         let up = folder_of(n.0)
@@ -552,20 +559,28 @@ pub fn App.grow(mut a: App) {
             up = folder_of(up)
         }
     }
-    a.folders.sort()
+    a.settle_order()
     if a.folders.find_index({ f => f == a.only }).is_none() { a.only = "" }
     let out: Vec<Branch> = []
-    a.branch(a.only, 0, mut out)
+    let at: std.Map<str, u64> = std.Map.new()
+    for i in 0..a.names.len() { let _ = at.insert(a.names[i].0.clone(), i) }
+    a.branch(a.only, 0, mut out, at)
     a.branches = move out
 }
 
-priv fn App.branch(a: App, under: str, depth: i64, mut out: Vec<Branch>) {
-    for f in a.folders {
-        if folder_of(f) != under { continue }
-        out.push(Branch { folder: true, name: f.clone(), depth })
-        if a.shut.find_index({ s => s == f }).is_none() { a.branch(f, depth + 1, mut out) }
+priv fn App.branch(a: App, under: str, depth: i64, mut out: Vec<Branch>, at: std.Map<str, u64>) {
+    for key in a.order {
+        let name = bare_key(key)
+        if folder_of(name) != under { continue }
+        if !is_folder(key) {
+            out.push(Branch { folder: false, name, at: at.get(key) ?? 0, depth })
+            continue
+        }
+        out.push(Branch { folder: true, name: name.clone(), depth })
+        if a.shut.find_index({ s => s == name }).is_none() { a.branch(name, depth + 1, mut out, at) }
     }
-    for i in 0..a.names.len() { if folder_of(a.names[i].0) == under { out.push(Branch { folder: false, name: a.names[i].0.clone(), at: i, depth }) } }
+    // A new folder that is getting its name
+    if a.naming is .Some(n) && n.what == .Folder(under.clone()) { out.push(Branch { folder: true, name: "$under/", depth }) }
 }
 
 /// Opens the folders above a request.
@@ -582,32 +597,24 @@ priv fn moved_name(name: str, from: str, to: str) -> str {
     if name == from { to.clone() } else if name.starts_with("$from/") { "$to${name[from.len()..]}" } else { name.clone() }
 }
 
-/// A folder or a request has another name now.
+/// A folder or a request has another name now; both by their keys.
 pub fn App.renamed(mut a: App, from: str, to: str) {
-    a.name = moved_name(a.name, from, to)
-    for i in 0..a.tabs.len() { a.tabs[i].name = moved_name(a.tabs[i].name, from, to) }
-    for i in 0..a.closed.len() { a.closed[i].name = moved_name(a.closed[i].name, from, to) }
-    a.shut = [moved_name(f, from, to) for f in a.shut]
-    a.only = moved_name(a.only, from, to)
-    a.colors = [(moved_name(one.0, from, to), one.1) for one in a.colors]
-}
-
-/// Where a request that is let go here would go.
-pub fn App.landing(a: App) -> Option<str> {
-    let .Some(p) = a.carry else { return .None }
-    let .Saved(i) = a.drag else { return .None }
-    if i >= a.names.len() || !(a.layout().rail.has(p.0, p.1) || a.dock().has(p.0, p.1)) { return .None }
-    let to = match a.zone(p.0, p.1) {
-        .Folder(f) => a.branches[f].name.clone(),
-        .Saved(s) => folder_of(a.names[s].0),
-        .Dock(DOCK_ALL) => "",
-        .Dock(n) => {
-            if n < DOCK_FIRST { return .None }
-            a.collections()[n - DOCK_FIRST].clone()
-        }
-        _ => a.only.clone(),
+    if !is_folder(from) {
+        // Only that one: a folder can have the same name
+        if a.name == from { a.name = to.clone() }
+        for i in 0..a.tabs.len() { if a.tabs[i].name == from { a.tabs[i].name = to.clone() } }
+        for i in 0..a.closed.len() { if a.closed[i].name == from { a.closed[i].name = to.clone() } }
+        a.order = [if key == from { to.clone() } else { key.clone() } for key in a.order]
+        return
     }
-    if to == folder_of(a.names[i].0) { .None } else { .Some(to) }
+    a.order = [if key.starts_with(from) { "$to${key[from.len()..]}" } else { key.clone() } for key in a.order]
+    let (old, new) = (bare_key(from), bare_key(to))
+    a.name = moved_name(a.name, old, new)
+    for i in 0..a.tabs.len() { a.tabs[i].name = moved_name(a.tabs[i].name, old, new) }
+    for i in 0..a.closed.len() { a.closed[i].name = moved_name(a.closed[i].name, old, new) }
+    a.shut = [moved_name(f, old, new) for f in a.shut]
+    a.only = moved_name(a.only, old, new)
+    a.colors = [(moved_name(one.0, old, new), one.1) for one in a.colors]
 }
 
 /// The method the request has, or gets from `rest`: its headers and body.
@@ -766,7 +773,7 @@ pub fn App.rebuild(mut a: App) {
             out.push_bytes(pretty)
             a.plain = false
         } else {
-            if a.answer.is_markup() && a.answer.body.len() <= MOST_MARKED { page = .Some(out.len()) }
+            if !a.raw && a.answer.is_markup() && a.answer.body.len() <= MOST_MARKED { page = .Some(out.len()) }
             out.push_bytes(curlew.paint.safe(a.answer.body))
         }
     }
@@ -849,7 +856,7 @@ pub fn App.tick(mut a: App, now: u64) {
     a.now = now
     if a.shows_ages() && now >= a.aged + MINUTE {
         a.aged = now
-        a.touch(a.layout().rail)
+        a.touch(a.layout().card)
     }
     if a.peek_at > 0 && now >= a.peek_at {
         a.peek_at = 0
@@ -880,7 +887,7 @@ pub fn App.tick(mut a: App, now: u64) {
 /// How long the loop may sleep, or `None` for until something happens.
 priv const MINUTE: u64 = 60_000_000_000
 
-priv fn App.shows_ages(a: App) -> bool { a.log && !a.history.is_empty() && !a.layout().rail.is_empty() }
+priv fn App.shows_ages(a: App) -> bool { a.page == .History && !a.history.is_empty() }
 
 /// How long ago something was sent, as short as it goes; after a week the date.
 pub fn age(at: str, wall: i64) -> str {
@@ -1047,8 +1054,6 @@ pub fn App.ask(mut a: App, ask: Ask) {
     if ask == .Type || ask == .Copy || ask == .Auth || ask == .Add { a.close_env() }
     if a.grid && (ask == .Auth || ask == .Type) { a.turn_pane(if ask == .Auth { SIGN_IN } else { BODY }) }
     a.no_hints()
-    if ask == .Rename { query = Edit.of(a.name) }
-    if ask == .RenameFolder { query = Edit.of(a.folder) }
     if ask == .SaveAs && a.name.is_empty() && !a.place.is_empty() { query = Edit.of("${a.place}/") }
     if ask == .Import { query = Edit.of("${a.home}/") }
     if ask == .Export { query = Edit.of("${a.home}/${a.export_name()}") }
@@ -1116,10 +1121,6 @@ priv fn App.refill(mut a: App) {
             let typed = l.query.text.trim().clone()
             if a.envs.find_index({ e => e == typed }).is_none() { rows.push(Choice { name: typed, at: 3 }) }
         }
-        .History => for i in 0..a.history.len() {
-            let e = a.history[i].clone()
-            if hit(e.url, q) { rows.push(Choice { left: e.method.clone(), name: e.url.clone(), note: "${e.status}  ${quick(e.ms)}  ${who(e.by)}", at: i }) }
-        },
         .Commands => {
             let all = commands()
             // Each word can be anywhere, so `head add` finds a header too
@@ -1157,7 +1158,7 @@ priv fn App.refill(mut a: App) {
         .Auth => for i in 0..AUTHS.len() { if hit(AUTHS[i].0, q) { rows.push(Choice { name: AUTHS[i].0.clone(), note: AUTHS[i].1.clone(), at: i }) } },
         .Add => for i in 0..ADDS.len() { if hit(ADDS[i].0, q) { rows.push(Choice { name: ADDS[i].0.clone(), note: ADDS[i].1.clone(), at: i }) } },
         .More => for i in 0..MORE.len() { if hit(MORE[i].0, q) { rows.push(Choice { name: MORE[i].0.clone(), note: MORE[i].1.clone(), at: i }) } },
-        .Rename | .KeepAnswer | .NewEnv | .NewVar | .NewFolder | .RenameFolder | .Import | .Export => {}
+        .KeepAnswer | .NewEnv | .NewVar | .Import | .Export => {}
         .DeleteFolder => {
             let count = [n.0.clone() for n in a.names if n.0.starts_with("${a.folder}/")].len()
             for one in ["Keep it", if count == 0 { "Delete ${a.folder}" } else { "Delete it and $count request${if count == 1 { "" } else { "s" }}" }] { rows.push(Choice { name: one.clone() }) }
@@ -1222,10 +1223,10 @@ priv fn App.choose(mut a: App, send: bool) {
         a.save()
         return a.touch_all()
     }
-    if ask == .Rename || ask == .KeepAnswer {
+    if ask == .KeepAnswer {
         if typed.is_empty() { return }
         a.list = .None
-        a.effects.push(if ask == .Rename { .Rename { from: a.name.clone(), to: typed } } else { .Keep(typed) })
+        a.effects.push(.Keep(typed))
         return a.touch_all()
     }
     if ask == .Import || ask == .Export {
@@ -1238,13 +1239,6 @@ priv fn App.choose(mut a: App, send: bool) {
         if typed.is_empty() || typed.starts_with("#") || !is_name(typed) { return a.say("A name can't have spaces or signs like : = / in it") }
         a.list = .None
         a.effects.push(.SetVar { name: typed, value: std.mem.take(mut a.taken) })
-        return a.touch_all()
-    }
-    if ask == .NewFolder || ask == .RenameFolder {
-        let to = if ask == .NewFolder && !a.folder.is_empty() { "${a.folder}/$typed" } else { typed }
-        curlew.store.check_name(to) catch { curlew.request.Problem { text } => return a.say(text) }
-        a.list = .None
-        a.effects.push(if ask == .NewFolder { .MakeFolder(to) } else { .RenameFolder { from: a.folder.clone(), to } })
         return a.touch_all()
     }
     if (ask == .NewEnv || (ask == .Env && (if row is .Some(one) { one.at == 3 } else { false }))) && !typed.is_empty() {
@@ -1270,7 +1264,6 @@ priv fn App.choose(mut a: App, send: bool) {
         }
         .Delete => if at == 1 { a.effects.push(.Remove(a.name.clone())) },
         .Method => a.method = row.name.clone(),
-        .History => a.again(row.at),
         .Find => {
             a.needle = typed.clone()
             a.reveal(row.at)
@@ -1312,7 +1305,7 @@ priv fn App.choose(mut a: App, send: bool) {
             a.touch_all()
         }
         .DeleteFolder => if at == 1 { a.effects.push(.RemoveFolder(a.folder.clone())) },
-        .SaveAs | .Rename | .KeepAnswer | .NewEnv | .NewVar | .NewFolder | .RenameFolder | .Import | .Export => {}
+        .SaveAs | .KeepAnswer | .NewEnv | .NewVar | .Import | .Export => {}
     }
 }
 
@@ -1340,14 +1333,11 @@ priv fn App.step(mut a: App, older: bool) {
         .Some(i) => if older { i + 1 } else if i > 0 { i - 1 } else { return a.say("This is the newest") },
     }
     if to >= a.history.len() { return a.say("There is nothing older") }
-    a.again(to)
-    // The row stays in view
-    let room = std.num.max(a.past_room(), 1)
-    if to < a.past_top { a.past_top = to } else if to >= a.past_top + room { a.past_top = to + 1 - room }
+    a.open_past(to)
 }
 
 /// Shows an old request with its answer. Of what others sent, or an earlier window, only the address and the status are known.
-priv fn App.again(mut a: App, i: u64) {
+fn App.again(mut a: App, i: u64) {
     if i >= a.history.len() { return }
     a.hide_answer(false)
     let e = a.history[i].clone()
@@ -1379,7 +1369,7 @@ pub fn App.run(mut a: App, c: Cmd) {
     if a.page != .Request {
         a.close_env()
         // Asked for once more, a page goes away
-        if c == (if a.page == .Variables { .EditEnv } else { .Settings }) { return a.leave_page() }
+        if c == (match a.page { .Variables => Cmd.EditEnv, .History => Cmd.History, _ => Cmd.Settings }) { return a.leave_page() }
         if c == .Save { return }
         if of_request(c) { return a.say("There is no request in this tab") }
     }
@@ -1393,8 +1383,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Save => a.save(),
         .SaveAs => a.ask(.SaveAs),
         .Env => a.ask(.Env),
-        // It's the list on the left, unless there is no room for one
-        .History => if a.w < NARROW { a.ask(.History) } else { a.dock_pressed(DOCK_LOG) },
+        .History => a.go_page(.History),
         .Method => a.ask(.Method),
         .Paste => a.effects.push(.Paste),
         .Curl => {
@@ -1433,9 +1422,10 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Find => a.ask(.Find),
         .EditEnv => a.edit_env(""),
         .Settings => a.go_page(.Settings),
-        .Rename | .Delete => {
+        .Rename => a.name_tab(),
+        .Delete => {
             if a.name.is_empty() { return a.say("This request isn't saved yet") }
-            a.ask(if c == .Rename { .Rename } else { .Delete })
+            a.ask(.Delete)
         }
         .All => a.ask(.Commands),
         .Answer => a.hide_answer(!a.answer_off),
@@ -1452,10 +1442,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Turn => a.turn_line(),
         .NewEnv => a.ask(.NewEnv),
         .Forget => a.ask(.Forget),
-        .NewFolder => {
-            a.folder = a.only.clone()
-            a.ask(.NewFolder)
-        }
+        .NewFolder => a.name_folder(a.only.clone()),
         .Duplicate => {
             if a.name.is_empty() { return a.say("This request isn't saved yet") }
             let name = curlew.exchange.free_name("${a.name} copy", [n.0.clone() for n in a.names])
@@ -1511,6 +1498,7 @@ fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
 pub fn App.key(mut a: App, k: Key, m: Mods) {
     a.touch(a.peek_box())
     a.peek = .None
+    if a.name_key(k, m) { return }
     if k == .Tab && m.ctrl {
         a.no_hints()
         return a.run(if m.shift { .LastTab } else { .NextTab })
@@ -1915,6 +1903,7 @@ priv fn App.pick(mut a: App, to: u64) {
 /// Text from the clipboard. A cURL command becomes the request.
 pub fn App.pasted(mut a: App, raw: str) {
     let text = std.text.from_utf8_lossy(curlew.paint.safe(std.bytes.of_str(raw)))
+    if a.naming.is_some() { return a.name_pasted(text) }
     if a.list is .Some(l) {
         let query = l.query.clone()
         query.insert(text.replace("\n", " "))
@@ -1924,6 +1913,7 @@ pub fn App.pasted(mut a: App, raw: str) {
     }
     if a.leave.open { return }
     if a.vars_open() { return a.vars_pasted(text) }
+    if a.page == .History { return a.past_pasted(text) }
     if a.page != .Request { return }
     let first = std.text.trim_start(text)
     if a.part != .Sheet && (first.starts_with("curl ") || first.starts_with("curl.exe ")) {
@@ -2199,10 +2189,10 @@ pub fn App.list_box(a: App) -> Rect {
         let w = std.num.min(match list.ask { .Method => 230, .Type => 380, .Auth => 340, .Copy | .Add | .Forget => 240, .More => 230, _ => 260 }, a.w - 24)
         let (x, y) = if a.vars_open() && list.ask == .NewEnv && a.side_rect(0).w > 0 { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
             .Method => (at.method.x, l.y),
-            .Forget => (at.rail.x + 10, a.rail_rows().2),
+            .Forget => (a.past_clear().x + a.past_clear().w - w, a.past_clear().y + 30),
             .NewVar => (at.body.x + 12, at.body.y + 8),
             .More => (std.num.max(at.rail.x + at.rail.w - 62, 14), a.side_y() + 30),
-            .NewFolder | .RenameFolder | .DeleteFolder | .Color => (DOCK + 10, a.side_y() + 28),
+            .DeleteFolder | .Color => (DOCK + 10, a.side_y() + 28),
             .Env | .NewEnv => (at.env.x + at.env.w - w, at.env.y + at.env.h + 4),
             _ => {
                 let b = a.tool_rect(match list.ask { .Auth => 0, .Type => 1, .Add => 2, _ => TOOLS })
@@ -2215,7 +2205,7 @@ pub fn App.list_box(a: App) -> Rect {
     if a.part != .Line || (a.problem.is_empty() && (try curlew.items.read(a.item())).is_err()) { Rect {} } else { rect(l.x, l.y, l.w, 36) }
 }
 
-/// Where the rail's rows start: the first saved request, how many fit, and the first history row.
+/// Where the rail's rows start: the first one, and how many fit.
 /// Cancel, and the button that does what the box asks.
 pub fn App.box_button(a: App, accept: bool) -> Rect {
     let .Some(l) = a.list else { return Rect {} }
@@ -2224,26 +2214,21 @@ pub fn App.box_button(a: App, accept: bool) -> Rect {
     rect(r.x + r.w - if accept { 86 } else { 166 }, r.y + r.h - 36, 74, 26)
 }
 
-pub fn App.rail_rows(a: App) -> (i64, u64, i64) {
+pub fn App.rail_rows(a: App) -> (i64, u64) {
     let r = a.seen().rail
     let first = r.y + 28
-    if a.log { return (first, 0, first) }
-    (first, std.num.min(a.branches.len(), std.num.max((r.h - 28) / 26, 1).to_u64()), r.y + r.h + 28)
+    (first, std.num.min(a.branches.len(), std.num.max((r.h - 28) / 26, 1).to_u64()))
 }
 
-/// History rows that fit.
-pub fn App.past_room(a: App) -> u64 { if a.log { std.num.max((a.seen().rail.h - 28) / 26, 1).to_u64() } else { 0 } }
-
-/// The first rows that show; the lists may have become shorter since they were scrolled.
+/// The first row that shows; the list may have become shorter since it was scrolled.
 pub fn App.names_from(a: App) -> u64 {
-    let (_, shown, _) = a.rail_rows()
+    let (_, shown) = a.rail_rows()
     std.num.min(a.names_top, a.branches.len() - shown)
 }
 
-pub fn App.past_from(a: App) -> u64 { std.num.min(a.past_top, a.history.len() - std.num.min(a.history.len(), a.past_room())) }
-
 pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     let l = a.layout()
+    if a.name_rect().has(x, y) { return .Name }
     let box = a.hint_box()
     if box.has(x, y) {
         let i = a.hint_top() + (std.num.max(y - box.y - 4, 0) / 26).to_u64()
@@ -2275,10 +2260,9 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     if a.tab_strip().has(x, y) && !l.rail.has(x, y) && !a.dock().has(x, y) { return a.tab_zone(x, y) }
     if a.dock().has(x, y) { return a.dock_zone(x, y) }
     if l.rail.has(x, y) {
-        let (first, shown, past) = a.rail_rows()
+        let (first, shown) = a.rail_rows()
         if y < first {
             let right = l.rail.x + l.rail.w
-            if a.log { return if x > right - 56 && !a.history.is_empty() { .Forget } else { .None } }
             return if x > right - 36 { .New } else if x > right - 64 { .AddFolder } else { .None }
         }
         let i = ((y - first) / 26).to_u64()
@@ -2286,13 +2270,9 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
             let i = i + a.names_from()
             return if a.branches[i].folder { .Folder(i) } else { .Saved(a.branches[i].at) }
         }
-        if y >= past {
-            let i = ((y - past) / 26).to_u64()
-            if i < a.past_room() && i + a.past_from() < a.history.len() { return .Past(i + a.past_from()) }
-        }
         return .None
     }
-    if a.page != .Request { return if !l.card.has(x, y) { if l.footer.has(x, y) && !a.history.is_empty() { .Latest } else { .None } } else if a.vars_open() { a.vars_zone(x, y) } else if a.page == .Settings { a.settings_zone(x, y) } else { .None } }
+    if a.page != .Request { return if !l.card.has(x, y) { if l.footer.has(x, y) && !a.history.is_empty() { .Latest } else { .None } } else if a.vars_open() { a.vars_zone(x, y) } else if a.page == .Settings { a.settings_zone(x, y) } else if a.page == .History { a.past_zone(x, y) } else { .None } }
     for i in 0..TOOLS { if a.tool_rect(i).has(x, y) { return .Tool(i) } }
     let top = l.card
     if top.has(x, y) && y >= top.y + top.h - NOTE && a.trouble.is_some() { return .Trouble }
@@ -2317,12 +2297,14 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
         .Line => return a.point_line(x, true),
         .Sheet => return a.point_sheet(x, y, true),
         .Cell(_) => return a.point_cell(x, true),
+        .Name => return a.point_name(x, true),
         .GridCell(_) => return a.point_grid(x, true),
-        .Saved(_) => {
+        .Saved(_) | .Folder(_) => {
             let far = (x - a.pressed_spot.x) * (x - a.pressed_spot.x) + (y - a.pressed_spot.y) * (y - a.pressed_spot.y)
             if a.carry.is_some() || far > 36 {
                 a.carry = .Some((x, y))
                 a.hover = .None
+                a.touch(a.dock())
                 return a.touch(a.layout().rail)
             }
         }
@@ -2359,7 +2341,7 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
 priv fn App.area_of(a: App, z: Zone) -> Rect {
     let l = a.layout()
     match z {
-        .None | .Line | .Sheet | .Body | .Made => Rect {},
+        .None | .Line | .Sheet | .Body | .Made | .Name | .Seek => Rect {},
         .Thumb => l.body,
         .Send => l.send,
         .Env => l.env,
@@ -2368,7 +2350,8 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .Trouble => l.card,
         .Tab(_) | .TabClose(_) | .NewTab => a.tab_strip(),
         .Dock(_) => rect(0, a.side_y(), a.w, a.h - a.side_y()),
-        .New | .AddFolder | .Folder(_) | .Forget | .Saved(_) | .Past(_) => l.rail,
+        .New | .AddFolder | .Folder(_) | .Saved(_) => l.rail,
+        .Forget | .Past(_) => l.card,
         .GridCell(_) | .GridCheck(_) | .GridDrop(_) => l.grid,
         .SaveButton => l.save,
         .DiscardButton => l.field,
@@ -2406,15 +2389,11 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
     }
     let rail = a.layout().rail
     if rail.has(x, y) {
-        if !a.log {
-            a.names_top = std.num.max(0, a.names_from().to_i64() + by).to_u64()
-            a.names_top = a.names_from()
-        } else {
-            a.past_top = std.num.max(0, a.past_from().to_i64() + by).to_u64()
-            a.past_top = a.past_from()
-        }
+        a.names_top = std.num.max(0, a.names_from().to_i64() + by).to_u64()
+        a.names_top = a.names_from()
         return a.touch(rail)
     }
+    if a.page == .History { return a.past_wheel(by) }
     let made = a.layout().made
     if made.has(x, y) {
         let rows = a.made_rows().len()
@@ -2446,6 +2425,16 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
     a.pressed_at = if again { 0 } else { a.now }
     a.pressed_spot = rect(x, y, 1, 1)
     let z = a.zone(x, y)
+    if a.naming is .Some(n) {
+        if z == .Name {
+            a.drag = .Name
+            return if again { a.name_word() } else { a.point_name(x, m.shift) }
+        }
+        let new = n.what is .Folder(_)
+        a.keep_name(true)
+        // The row of a new folder goes, and those below it move up under the pointer
+        if new && a.layout().rail.has(x, y) { return }
+    }
     if a.leave.open {
         if z is .Leave(n) { a.leave_answer(n) }
         return
@@ -2511,7 +2500,8 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .DiscardButton => a.run(.Discard),
         .Dock(n) => a.dock_pressed(n),
         .Saved(i) => {
-            a.effects.push(.Load(a.names[i].0.clone()))
+            a.held = a.names[i].0.clone()
+            a.effects.push(.Load(a.held.clone()))
             a.drag = z
         }
         .GridCell(_) | .GridCheck(_) | .GridDrop(_) => a.grid_pressed(z, x, m),
@@ -2525,20 +2515,18 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         }
         .Accept => a.choose(false),
         .AddFolder => if was != .Some(.More) { a.ask(.More) },
+        // It opens when the button comes up, because it can be dragged
         .Folder(i) => {
-            let name = a.branches[i].name.clone()
-            if a.shut.find_index({ f => f == name }).is_some() { a.shut.retain { f => f != name } } else { a.shut.push(name) }
-            a.grow()
-            a.effects.push(.Settings)
-            a.touch(a.layout().rail)
+            a.held = a.branches[i].key()
+            a.drag = z
         }
-        .Past(i) => a.again(i),
+        .Past(i) => a.open_past(i),
         .SaveButton => a.run(.Save),
         .View(i) => if i != a.view_now() { a.run(if i == 1 || (i == 0 && a.headers) { .Headers } else { .Raw }) },
         .CopyAnswer => a.run(.CopyAnswer),
         .Commands => a.ask(.Commands),
         .AnswerButton => a.run(.Answer),
-        .Latest => if !a.log || a.layout().rail.is_empty() { a.run(.History) },
+        .Latest => a.go_page(.History),
         .Thumb => {
             a.focus(.Body)
             a.drag = z
@@ -2567,22 +2555,30 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
                 a.point_body(x, y, m.shift)
             }
         }
-        .None | .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Panel | .Sweep(_) | .Leave(_) => {}
+        .None | .Name | .Seek | .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Panel | .Sweep(_) | .Leave(_) => {}
     }
-    a.twice = again && (a.drag is .Saved(_) || a.drag is .Tab(_))
+    a.twice = again && (a.drag is .Saved(_) || a.drag is .Folder(_) || a.drag is .Tab(_))
     if again && !a.twice && a.drag != .None { a.take_word() }
     a.note_tip()
 }
 
+/// Opens a folder of the list, or closes it.
+priv fn App.fold(mut a: App, name: str) {
+    if a.shut.find_index({ f => f == name }).is_some() { a.shut.retain { f => f != name } } else { a.shut.push(name.clone()) }
+    a.grow()
+    a.effects.push(.Settings)
+    a.touch(a.layout().rail)
+}
+
 pub fn App.released(mut a: App) {
     if a.drag == .RailEdge || a.drag == .CardEdge { a.effects.push(.Settings) }
-    if a.twice && a.carry.is_none() && a.tab_x.is_none() { a.run(if a.name.is_empty() { .SaveAs } else { .Rename }) }
-    a.twice = false
-    if a.landing() is .Some(to) && a.drag is .Saved(i) {
-        let from = a.names[i].0.clone()
-        let own = if (try from.rfind("/")) is .Ok(slash) { from[slash + 1..].clone() } else { from.clone() }
-        a.effects.push(.Rename { from, to: if to.is_empty() { own } else { "$to/$own" } })
+    if a.carry.is_none() && a.tab_x.is_none() {
+        // A second click undoes what the first one did to a folder
+        if a.drag is .Folder(_) { a.fold(bare_key(a.held)) }
+        if a.twice { if a.drag is .Tab(_) { a.name_tab() } else { a.name_row(a.held.clone()) } }
     }
+    a.twice = false
+    a.land()
     if a.carry.is_some() {
         a.touch(a.layout().rail)
         a.touch(a.dock())
@@ -2598,7 +2594,7 @@ pub fn App.cursor(a: App) -> Cursor {
     match if a.drag is .None { a.hover } else { a.drag } {
         .None | .Thumb => .Arrow,
         .RailEdge | .CardEdge => .Sides,
-        .Line | .Sheet | .Cell(_) | .GridCell(_) => .Text,
+        .Line | .Sheet | .Cell(_) | .GridCell(_) | .Name | .Seek => .Text,
         .Panel => .Arrow,
         .Body => if a.shown.is_empty() { .Arrow } else { .Text },
         .SaveButton => .Hand,
@@ -2626,6 +2622,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("Close", .CloseTab(i)))
             if a.tab_count() > 1 { rows.push(("Close Others", .CloseOthers(i))) }
             if a.tab_label(i).2 && !(if i == a.tab { a.name.is_empty() } else { a.tabs[i].name.is_empty() }) { rows.push(("Discard Changes", .DiscardTab(i))) }
+            if (if i == a.tab { a.page } else { a.tabs[i].page }) == .Request { rows.push(("Rename", .NameTab(i))) }
             rows.push(("Bring Back the Closed Tab", .Run(.Reopen)))
             rows.push(("", .Line))
             rows.push(("New Request", .Run(.New)))
@@ -2637,16 +2634,16 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("Copy as cURL", .OpenAnd(name.clone(), .Curl)))
             rows.push(("", .Line))
             rows.push(("Duplicate", .OpenAnd(name.clone(), .Duplicate)))
-            rows.push(("Rename or Move…", .OpenAnd(name.clone(), .Rename)))
+            rows.push(("Rename", .NameRow(name.clone())))
             rows.push(("Delete…", .OpenAnd(name.clone(), .Delete)))
         }
         .Folder(_) | .Dock(_) => {
             let name = if z is .Folder(i) { a.branches[i].name.clone() } else if z is .Dock(n) && n >= DOCK_FIRST { a.collections()[n - DOCK_FIRST].clone() } else { return }
             rows.push(("New Request Here", .NewIn(name.clone())))
-            rows.push(("New Folder Here…", .About(name.clone(), .NewFolder)))
+            rows.push(("New Folder Here", .FolderIn(name.clone())))
             rows.push(("", .Line))
             rows.push(("Send All…", .SendAll(name.clone())))
-            rows.push(("Rename or Move…", .About(name.clone(), .RenameFolder)))
+            rows.push(("Rename", .NameRow("$name/")))
             if !name.contains("/") { rows.push(("Color…", .About(name.clone(), .Color))) }
             rows.push(("Export…", .ExportFolder(name.clone())))
             rows.push(("Delete…", .About(name.clone(), .DeleteFolder)))
@@ -2719,12 +2716,12 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
         }
         _ => {
             rows.push(("New Request", .Run(.New)))
-            rows.push(("New Folder…", .Run(.NewFolder)))
+            rows.push(("New Folder", .Run(.NewFolder)))
             rows.push(("Import…", .Run(.Import)))
             rows.push(("Export All…", .Run(.Export)))
             rows.push(("", .Line))
             rows.push(("Open…", .Run(.Open)))
-            rows.push(("History…", .Run(.History)))
+            rows.push(("History", .Run(.History)))
             rows.push(("All Commands and Keys…", .Run(.All)))
             rows.push(("", .Line))
             rows.push((if a.dark { "Light Theme" } else { "Dark Theme" }, .Run(.Theme)))
@@ -2766,9 +2763,9 @@ pub fn App.picked(mut a: App, i: u64) {
             a.effects.push(.Load(name.clone()))
             a.effects.push(.Run(c))
         }
-        .Again(n) => a.again(n),
+        .Again(n) => a.open_past(n),
         .AgainAndSend(n) => {
-            a.again(n)
+            a.open_past(n)
             a.submit()
         }
         .CopyAs(n) => a.copy_as(n),
@@ -2781,6 +2778,12 @@ pub fn App.picked(mut a: App, i: u64) {
         .About(folder, what) => {
             a.folder = folder.clone()
             a.ask(what)
+        }
+        .NameRow(key) => a.name_row(key),
+        .FolderIn(name) => a.name_folder(name),
+        .NameTab(n) => {
+            a.turn_to(n)
+            a.name_tab()
         }
         .CloseTab(n) => a.leave_tab(n),
         .CloseOthers(n) => a.close_others(n),
@@ -2898,13 +2901,13 @@ test "the right button offers what fits, and the pointer shows what it's over" {
     assert a.branches.len() == 1
     a.unfold("users/add")
     assert a.branches.len() == 2
-    let (first, _, _) = a.rail_rows()
+    let (first, _) = a.rail_rows()
     a.moved(80, first + 31)
     assert a.cursor() == .Hand
     a.pressed(80, first + 31, 3, Mods {})
     assert a.menu[0].1 == .Open("users/add")
     a.effects.clear()
-    a.picked(5)
+    a.picked(4)
     assert a.effects.len() == 2
     assert a.menu.is_empty()
 
@@ -3068,7 +3071,7 @@ test "folders open, close, and take a request" {
     a.grow()
     // Folders first: orders, its folder old with x, its add, then users with list, and login
     assert [b.name.clone() for b in a.branches] == ["orders", "orders/old", "orders/old/x", "orders/add", "users", "users/list", "login"]
-    let (first, _, _) = a.rail_rows()
+    let (first, _) = a.rail_rows()
     a.pressed(60, first + 5, 1, Mods {})
     a.released()
     assert a.branches.len() == 4 && a.shut == ["orders"]
@@ -3077,17 +3080,17 @@ test "folders open, close, and take a request" {
     a.pressed(60, first + 2 * 26 + 5, 1, Mods {})
     a.moved(62, first + 2 * 26 + 5)
     assert a.carry.is_none()
-    a.moved(64, first + 5)
+    a.moved(64, first + 12)
     a.released()
     assert a.effects.len() == 2 && a.carry.is_none()
-    let .Rename { from, to } = a.effects[1] else { assert false; return }
-    assert from == "users/list" && to == "orders/list"
+    let .Move { from, to, next } = a.effects[1] else { assert false; return }
+    assert from == "users/list" && to == "orders/list" && next == Option.Some("")
     // To the top, and nowhere
     a.effects.clear()
     a.now += 1_000_000_000
     a.pressed(60, first + 2 * 26 + 5, 1, Mods {})
     a.moved(64, first + 3 * 26 + 5)
-    assert a.landing() == Option.Some("")
+    assert a.landing() is .Some(to) && to.under.is_empty() && to.next == "login"
     a.moved(800, 300)
     a.released()
     assert a.effects.len() == 1
@@ -3098,9 +3101,9 @@ test "folders open, close, and take a request" {
         a.pressed(60, first + 2 * 26 + 5, 1, Mods {})
         a.released()
     }
-    assert a.list is .Some(l) && l.ask == .Rename
-    a.list = .None
+    assert a.naming is .Some(n) && n.what == .Row("users/list")
+    a.drop_name()
     a.name = "orders/old/x"
-    a.renamed("orders", "shop/orders")
+    a.renamed("orders/", "shop/orders/")
     assert a.name == "shop/orders/old/x" && a.shut == ["shop/orders"]
 }

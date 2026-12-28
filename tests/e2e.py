@@ -377,18 +377,25 @@ class Window(Base):
         s = self.window("a")
         s.press("Ctrl", "Shift", "n")
         s.type("no")
-        s.click(194, 84 + 88)  # Cancel
+        s.press("Escape")
         s.press("Ctrl", "Shift", "n")
-        s.type("team")
-        s.click(274, 84 + 88)  # Create
+        s.type("team\n")
         self.wait_for(lambda: os.path.isdir(f"{self.home}/requests/team"), "the folder")
-        # Rows: team, users, users/b, a. The last one goes to the first
-        s.point(4, 60, 84 + 3 * 26 + 8, 1)
-        s.move(64, 84 + 2 * 26 + 8)
-        s.move(64, 84 + 8)
-        s.point(5, 64, 84 + 8, 1)
+        # Rows: users, users/b, a, team. The third one goes into the last
+        s.point(4, 60, 84 + 2 * 26 + 8, 1)
+        s.move(64, 84 + 2 * 26 + 18)
+        s.move(64, 84 + 3 * 26 + 12)
+        s.point(5, 64, 84 + 3 * 26 + 12, 1)
         self.wait_for(lambda: self.saved("team/a").startswith("GET "), "the request in its folder")
         self.assertFalse(os.path.exists(f"{self.home}/requests/a.req"))
+        # Rows: users, users/b, team, team/a. The folder at the top goes below the other
+        s.settle()
+        s.point(4, 60, 84 + 8, 1)
+        s.move(64, 84 + 20)
+        s.move(64, 84 + 4 * 26 + 8)
+        s.point(5, 64, 84 + 4 * 26 + 8, 1)
+        order = pathlib.Path(self.home, "order")
+        self.wait_for(lambda: order.read_text() == "users/b\nteam/\nteam/a\nusers/\n", "the new order")
         s.press("Ctrl", "Shift", "o")
         s.press("Ctrl", "a")
         s.type(f"{self.home}/out.json\n")
@@ -489,7 +496,7 @@ class Window(Base):
             with open(f"{self.home}/echo.json") as f: return json.load(f)["path"]
         self.assertEqual(self.wait_for(kept, "the file"), "/echo")
         s.press("F2")
-        s.type("b\n")  # Makes "ab"
+        s.type("ab\n")
         self.wait_for(lambda: self.saved("ab"), "the new name")
         s.press("Ctrl", "Shift", "s")
         s.type("b\n")  # Taken: only a second Enter replaces it
