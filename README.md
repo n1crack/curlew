@@ -118,6 +118,9 @@ Type an address and press Enter. After the address you can add the same items as
 | `Ctrl K` | every command |
 | `Ctrl P`, `Ctrl S`, `Ctrl N` | open, save, new |
 | `Ctrl E`, `Alt M` | environment, method |
+| `Ctrl Shift E` | edit the values of the environment |
+| `F2` | rename the request |
+| `Ctrl Shift A` | save the answer to a file |
 | `Ctrl V` | paste a cURL command into the address to read it |
 | `Ctrl Shift C` | copy the request as cURL |
 | `Ctrl F`, `F3` | find in the answer, next one |

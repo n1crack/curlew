@@ -9,10 +9,10 @@ pub enum Part { Line, Sheet, Body, Rail }
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, Quit }
+pub enum Cmd { New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, EditSecret, Rename, Delete, KeepAnswer, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find }
+pub enum Ask { Open, SaveAs, Env, History, Commands, Method, Find, Rename, Delete, KeepAnswer }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
@@ -26,6 +26,14 @@ pub enum Effect {
     Paste,
     Load(str),
     Save { name: str, text: str },
+    Rename { from: str, to: str },
+    Remove(str),
+    /// Writes the answer to a file.
+    Keep(str),
+    /// Reads the values of the chosen environment.
+    Values,
+    OpenEnv(str),
+    SaveEnv { name: str, text: str },
     Curl(curlew.request.Request),
     /// The theme or the size changed.
     Settings,
@@ -59,6 +67,15 @@ pub struct App {
     store: str = "curlew"
     env: str = ""
     envs: Vec<str> = []
+    /// The chosen environment's values; the last part says whether it's a secret.
+    values: Vec<(str, str, bool)> = []
+    /// The environment file on the card, if any, and the request's sheet meanwhile.
+    env_open: str = ""
+    env_saved: str = ""
+    aside: Edit = Edit {}
+    /// What is known about the variable at the caret.
+    tip: str = ""
+    home: str = ""
     names: Vec<(str, str)> = []
     history: Vec<curlew.store.Entry> = []
     last: str = "example.com"
@@ -95,6 +112,8 @@ pub struct App {
     pressed_at: u64 = 0
     pressed_spot: Rect = Rect {}
     leaving: bool = false
+    /// A name that was asked about once; doing it again means yes.
+    sure: str = ""
     effects: Vec<Effect> = []
     dirty: Vec<Rect> = []
 }
@@ -184,19 +203,22 @@ pub fn App.item(a: App) -> str {
     std.text.trim_start(a.line.text[gap..]).clone()
 }
 
+/// Headers and body of the request, also while the card shows an environment.
+pub fn App.request_text(a: App) -> str { if a.env_open.is_empty() { a.sheet.text.clone() } else { a.aside.text.clone() } }
+
 pub fn App.word(a: App) -> str {
     if !a.method.is_empty() { return a.method.clone() }
-    let (_, body) = parts_of(a.sheet.text)
+    let (_, body) = parts_of(a.request_text())
     if body.trim().is_empty() { "GET" } else { "POST" }
 }
 
 /// The text the file would have if it were saved now.
 pub fn App.file_text(a: App) -> str {
-    let r = request_of(a.method, a.address(), a.sheet.text) catch { curlew.request.Problem { .. } => return "${a.word()} ${a.address()}\n${a.sheet.text}" }
+    let r = request_of(a.method, a.address(), a.request_text()) catch { curlew.request.Problem { .. } => return "${a.word()} ${a.address()}\n${a.request_text()}" }
     r.to_text()
 }
 
-pub fn App.edited(a: App) -> bool { if a.name.is_empty() { !a.line.text.is_empty() || !a.sheet.text.is_empty() } else { a.file_text() != a.saved } }
+pub fn App.edited(a: App) -> bool { if a.name.is_empty() { !a.line.text.is_empty() || !a.request_text().is_empty() } else { a.file_text() != a.saved } }
 
 pub fn App.say(mut a: App, text: str) {
     a.notice = text.clone()
@@ -207,6 +229,7 @@ pub fn App.say(mut a: App, text: str) {
 priv fn App.add_item(mut a: App) -> bool {
     let text = a.item()
     if text.is_empty() { return true }
+    a.close_env()
     let (address, sheet) = try { place(curlew.items.read(text)?, a.address(), a.sheet.text)? } catch {
         curlew.request.Problem { text } => {
             a.problem = text.clone()
@@ -223,9 +246,10 @@ priv fn App.add_item(mut a: App) -> bool {
 
 pub fn App.submit(mut a: App) {
     if a.state is .Sending { return }
+    a.close_env()
     if a.line.text.trim().is_empty() { a.line.replace(a.last.clone()) }
     if !a.add_item() { return }
-    let r = request_of(a.method, a.address(), a.sheet.text) catch {
+    let r = request_of(a.method, a.address(), a.request_text()) catch {
         curlew.request.Problem { text } => {
             a.not_sent(text)
             return
@@ -242,7 +266,7 @@ pub fn App.submit(mut a: App) {
 pub fn App.not_sent(mut a: App, text: str) {
     // The command line's advice doesn't help here
     let tail = text.find(". Set it in an environment") ?? text.len()
-    let file = if a.env.is_empty() { "Choose an environment that has it with Ctrl E." } else { "Add it to env/${a.env}.env in the store, as name = value." }
+    let file = if a.env.is_empty() { "Choose an environment that has it with Ctrl E." } else { "Add it with Ctrl Shift E, as name = value." }
     a.state = .NotSent(if tail < text.len() { "${text[..tail]}. $file" } else { text.clone() })
     a.clear_answer()
 }
@@ -394,6 +418,7 @@ pub fn App.wait(a: App) -> Option<u64> {
 
 /// Remembers unsaved work before another request takes its place.
 priv fn App.leave(mut a: App) {
+    a.close_env()
     let name = a.name.clone()
     a.drafts.retain { d => d.name != name }
     if a.edited() {
@@ -442,15 +467,80 @@ pub fn App.saved_as(mut a: App, name: str, text: str) {
 }
 
 priv fn App.save(mut a: App) {
+    if !a.env_open.is_empty() { return a.close_env() }
     if a.name.is_empty() { return a.ask(.SaveAs) }
     if !a.add_item() { return }
     a.effects.push(.Save { name: a.name.clone(), text: a.file_text() })
 }
 
+// ---------------------------------------------------------------- environments
+
+/// Puts an environment file on the card, in place of the request.
+pub fn App.open_env(mut a: App, name: str, text: str) {
+    a.close_env()
+    a.aside = a.sheet.clone()
+    a.env_open = name.clone()
+    a.env_saved = text.clone()
+    a.sheet = Edit.of(text)
+    a.sheet_top = 0
+    a.focus(.Sheet)
+    a.keep_caret()
+}
+
+/// Saves the environment on the card and brings the request back.
+pub fn App.close_env(mut a: App) {
+    if a.env_open.is_empty() { return }
+    if a.sheet.text != a.env_saved {
+        a.effects.push(.SaveEnv { name: a.env_open.clone(), text: if a.sheet.text.ends_with("\n") { a.sheet.text.clone() } else { "${a.sheet.text}\n" } })
+    }
+    a.env_open = ""
+    a.sheet = a.aside.clone()
+    a.aside = Edit {}
+    a.sheet_top = 0
+    a.focus(.Line)
+}
+
+priv fn App.edit_env(mut a: App, secret: bool) {
+    if a.env.is_empty() {
+        a.ask(.Env)
+        return a.say("Choose an environment first, or type a name for a new one")
+    }
+    a.effects.push(.OpenEnv(if secret { "${a.env}.secret" } else { a.env.clone() }))
+}
+
+/// The `{{variable}}` the caret is in, and what it stands for.
+priv fn App.find_tip(a: App) -> str {
+    if !a.env_open.is_empty() || a.list.is_some() || (a.part != .Line && a.part != .Sheet) { return "" }
+    let (text, at) = if a.part == .Line { (a.line.text.clone(), a.line.caret) } else { (a.sheet.text.clone(), a.sheet.caret) }
+    let from = text[..at].rfind("{{") catch { std.NotFound {} => return "" }
+    let to = text.find_from("}}", from) catch { std.NotFound {} => return "" }
+    if at > to + 2 || text[from..to].contains("\n") { return "" }
+    let name = text[from + 2..to].trim().clone()
+    for v in a.values { if v.0 == name { return if v.2 { "$name is a secret in ${a.env}" } else { "$name = ${v.1}  (${a.env})" } } }
+    if a.env.is_empty() { "$name has no value: no environment is chosen" } else { "$name has no value in ${a.env}" }
+}
+
+pub fn App.note_tip(mut a: App) {
+    let tip = a.find_tip()
+    if tip != a.tip {
+        a.tip = tip
+        a.touch(a.layout().footer)
+    }
+}
+
 // ---------------------------------------------------------------- the list
 
 pub fn App.ask(mut a: App, ask: Ask) {
-    a.list = .Some(List { ask })
+    let query = Edit {}
+    if ask == .Rename { query = Edit.of(a.name) }
+    if ask == .KeepAnswer {
+        let slash = a.last.rfind("/") ?? a.last.len()
+        let end = std.num.min(a.last.find("?") ?? a.last.len(), a.last.len())
+        let name = if slash + 1 < end { a.last[slash + 1..end].clone() } else { "answer" }
+        query = Edit.of("${a.home}/${if name.contains(".") || name.contains("{") { "answer" } else { name }}${if a.answer.is_json() { ".json" } else { ".txt" }}")
+    }
+    a.sure = ""
+    a.list = .Some(List { ask, query })
     a.refill()
     if ask == .Env && a.list is .Some(l) { a.pick(l.rows.find_index({ row => row.name == a.env }) ?? 0) }
     a.touch_all()
@@ -459,11 +549,12 @@ pub fn App.ask(mut a: App, ask: Ask) {
 priv fn commands() -> Vec<(str, str, Cmd)> {
     [
         ("New request", "Ctrl N", Cmd.New), ("Open a saved request", "Ctrl P", Cmd.Open), ("Save", "Ctrl S", Cmd.Save),
-        ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("History", "Ctrl H", Cmd.History),
+        ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit the environment", "Ctrl Shift E", Cmd.EditEnv), ("Edit its secret values", "", Cmd.EditSecret),
+        ("History", "Ctrl H", Cmd.History),
         ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
-        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
+        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
         ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
-        ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Quit", "Ctrl Q", Cmd.Quit),
+        ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
 }
 
@@ -505,6 +596,8 @@ priv fn App.refill(mut a: App) {
                 at = to
             }
         }
+        .Delete => for one in ["Keep it", "Delete ${a.name}"] { rows.push(Choice { name: one.clone() }) },
+        .Rename | .KeepAnswer => {}
         .Method => for m in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] { if hit(m, q) { rows.push(Choice { name: m.clone() }) } },
     }
     a.list = .Some(List { ask: l.ask, query: l.query.clone(), rows, at: 0, top: 0 })
@@ -523,12 +616,30 @@ priv fn App.choose(mut a: App, send: bool) {
     if ask == .SaveAs {
         // Enter on a name that exists replaces that file, so it's only taken when it was typed or picked in full
         curlew.store.check_name(typed) catch { curlew.request.Problem { text } => return a.say(text) }
+        if typed != a.name && typed != a.sure && a.names.find_index({ n => n.0 == typed }) is .Some(_) {
+            a.sure = typed.clone()
+            return a.say("$typed is already there. Enter again replaces it")
+        }
         a.list = .None
         a.name = typed.clone()
         a.save()
         return a.touch_all()
     }
+    if ask == .Rename || ask == .KeepAnswer {
+        if typed.is_empty() { return }
+        a.list = .None
+        a.effects.push(if ask == .Rename { .Rename { from: a.name.clone(), to: typed } } else { .Keep(typed) })
+        return a.touch_all()
+    }
+    if ask == .Env && row.is_none() && !typed.is_empty() {
+        curlew.store.check_name(typed) catch { curlew.request.Problem { text } => return a.say(text) }
+        a.list = .None
+        a.env = typed.clone()
+        a.effects.push(.OpenEnv(typed))
+        return a.touch_all()
+    }
     let .Some(row) = row else { return }
+    let at = l.at
     a.list = .None
     a.touch_all()
     match ask {
@@ -536,7 +647,13 @@ priv fn App.choose(mut a: App, send: bool) {
             a.effects.push(.Load(row.name.clone()))
             a.leaving = send
         }
-        .Env => a.env = if row.name == "none" { "" } else { row.name.clone() },
+        .Env => {
+            a.close_env()
+            a.env = if row.name == "none" { "" } else { row.name.clone() }
+            a.effects.push(.Values)
+            if send { a.edit_env(false) }
+        }
+        .Delete => if at == 1 { a.effects.push(.Remove(a.name.clone())) },
         .Method => a.method = row.name.clone(),
         .History => a.show("", curlew.request.Request { method: row.left.clone(), url: row.name.clone() }),
         .Find => {
@@ -544,7 +661,7 @@ priv fn App.choose(mut a: App, send: bool) {
             a.reveal(row.at)
         }
         .Commands => a.run(commands()[row.at].2),
-        .SaveAs => {}
+        .SaveAs | .Rename | .KeepAnswer => {}
     }
 }
 
@@ -569,7 +686,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Method => a.ask(.Method),
         .Paste => a.effects.push(.Paste),
         .Curl => {
-            let r = request_of(a.method, a.address(), a.sheet.text) catch { curlew.request.Problem { text } => return a.say(text) }
+            let r = request_of(a.method, a.address(), a.request_text()) catch { curlew.request.Problem { text } => return a.say(text) }
             a.effects.push(.Curl(r))
         }
         .CopyAnswer => a.effects.push(.Clip(a.shown.clone())),
@@ -598,6 +715,13 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.effects.push(.Settings)
         }
         .Find => a.ask(.Find),
+        .EditEnv => if a.env_open.is_empty() { a.edit_env(false) } else { a.close_env() },
+        .EditSecret => a.edit_env(true),
+        .Rename | .Delete => {
+            if a.name.is_empty() { return a.say("This request isn't saved yet") }
+            a.ask(if c == .Rename { .Rename } else { .Delete })
+        }
+        .KeepAnswer => if a.state is .Answered { a.ask(.KeepAnswer) } else { return a.say("There is no answer to save") },
         .Wrap => {
             a.wrap = !a.wrap
             a.lay_out()
@@ -606,6 +730,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Next => a.next_match(),
         .Before => a.match_before(),
         .Quit => {
+            a.close_env()
             if a.edited() && !a.name.is_empty() && !a.leaving {
                 a.leaving = true
                 return a.say("${a.name} has unsaved changes. Quit again to lose them, or save with Ctrl S")
@@ -622,7 +747,7 @@ priv fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
     if m.alt && !m.ctrl { return match letter { "m" => .Some(.Method), "z" => .Some(.Wrap), _ => .None } }
     if !m.ctrl { return .None }
     if m.shift {
-        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "+" => .Some(.Larger), "v" => .Some(.Paste), _ => .None }
+        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "e" => .Some(.EditEnv), "a" => .Some(.KeepAnswer), "+" => .Some(.Larger), "v" => .Some(.Paste), _ => .None }
     }
     match letter {
         "n" => .Some(.New), "p" => .Some(.Open), "s" => .Some(.Save), "e" => .Some(.Env), "h" => .Some(.History), "i" => .Some(.Headers),
@@ -632,6 +757,11 @@ priv fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
 }
 
 pub fn App.key(mut a: App, k: Key, m: Mods) {
+    a.take_key(k, m)
+    a.note_tip()
+}
+
+priv fn App.take_key(mut a: App, k: Key, m: Mods) {
     if !a.notice.is_empty() && !a.leaving { a.say("") }
     if k is .Text(t) {
         let letter = curlew.request.lower(t)
@@ -644,6 +774,7 @@ pub fn App.key(mut a: App, k: Key, m: Mods) {
         }
     }
     if k == .Function(1) { return a.ask(.Commands) }
+    if k == .Function(2) { return a.run(.Rename) }
     if k == .Function(3) { return a.run(if m.shift { .Before } else { .Next }) }
     if k == .Function(6) {
         a.list = .None
@@ -653,6 +784,7 @@ pub fn App.key(mut a: App, k: Key, m: Mods) {
     if k == .Enter && m.ctrl { return a.submit() }
     if k == .Escape {
         if a.state is .Sending { return a.cancel() }
+        if !a.env_open.is_empty() { return a.close_env() }
         if a.part != .Line { return a.focus(.Line) }
         if !a.item().is_empty() {
             let keep = a.address()
@@ -872,7 +1004,7 @@ priv fn App.match_before(mut a: App) {
 /// The open file changed outside the window.
 pub fn App.reread(mut a: App, r: curlew.request.Request) {
     let text = r.to_text()
-    if text == a.saved { return }
+    if text == a.saved || !a.env_open.is_empty() { return }
     let kept = a.edited() && a.file_text() != text
     a.saved = text.clone()
     if kept { a.say("${a.name} also changed on disk. Saving replaces that version") } else {
@@ -1080,7 +1212,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .New => a.run(.New),
         .Saved(i) => a.effects.push(.Load(a.names[i].0.clone())),
         .Past(i) => a.again(i),
-        .SaveButton => if a.edited() { a.run(.Save) },
+        .SaveButton => if a.edited() || !a.env_open.is_empty() { a.run(.Save) },
         .Headers => a.run(.Headers),
         .Raw => a.run(.Raw),
         .Commands => a.ask(.Commands),
@@ -1114,6 +1246,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .None => {}
     }
     if again { a.take_word() }
+    a.note_tip()
 }
 
 pub fn App.released(mut a: App) { a.drag = .None }

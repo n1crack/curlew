@@ -66,6 +66,43 @@ pub fn Store.load(s: Store, name: str) -> curlew.request.Request needs { std.sys
     curlew.request.parse(text)?
 }
 
+pub fn Store.remove(s: Store, name: str) needs { std.sys.Fs } fails { curlew.request.Problem } {
+    check_name(name)?
+    std.sys.Fs.remove(path_of(s, name)) catch { e => fail broken(e) }
+}
+
+/// Never replaces another request.
+pub fn Store.rename(s: Store, name: str, to: str) needs { std.sys.Fs } fails { curlew.request.Problem } {
+    check_name(name)?
+    check_name(to)?
+    let path = path_of(s, to)
+    if std.sys.Fs.exists(path) ?? true { fail curlew.request.problem("\"$to\" is already there") }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? s.root)?
+        std.sys.Fs.rename(path_of(s, name), path)?
+    } catch { e => fail broken(e) }
+}
+
+/// The text of `env/NAME.env`; empty when there's no such file yet. `NAME` can end in `.secret`.
+pub fn Store.env_text(s: Store, name: str) -> str needs { std.sys.Fs } fails { curlew.request.Problem } {
+    check_name(name)?
+    let file = std.path.join(std.path.join(s.root, "env"), "$name.env")
+    if !(std.sys.Fs.exists(file) ?? true) { return "" }
+    std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { path, kind } => fail curlew.request.problem("$path: ${kind.message()}"),
+        std.Malformed { .. } => fail curlew.request.problem("$name.env isn't a text file"),
+    }
+}
+
+pub fn Store.save_env(s: Store, name: str, text: str) needs { std.sys.Fs } fails { curlew.request.Problem } {
+    check_name(name)?
+    let path = std.path.join(std.path.join(s.root, "env"), "$name.env")
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? s.root)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+    } catch { e => fail broken(e) }
+}
+
 pub fn Store.names(s: Store) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     walk(std.path.join(s.root, "requests"), "", ".req", 0, mut out)
@@ -268,5 +305,23 @@ test "history says who sent a request, and older lines still load" {
         assert all.len() == 2
         assert all[0].by == "mcp"
         assert all[1].by == ""
+    }
+}
+
+test "requests can be renamed and removed, but never replace another" {
+    provide { std.sys.MemFs } {
+        let s = Store { root: "/p", state: "/s" }
+        let r = curlew.request.Request { url: "https://x.dev" }
+        s.save("a", r)?
+        s.save("b", r)?
+        assert (try s.rename("a", "b")).is_err()
+        s.rename("a", "deep/c")?
+        assert s.names() == ["b", "deep/c"]
+        s.remove("b")?
+        assert s.names() == ["deep/c"]
+        assert (try s.rename("deep/c", "../x")).is_err()
+        assert s.env_text("dev")? == ""
+        s.save_env("dev.secret", "token = 1\n")?
+        assert s.vars("dev")?.get("token") == .Some("1")
     }
 }

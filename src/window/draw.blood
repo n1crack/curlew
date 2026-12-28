@@ -97,12 +97,12 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let y = l.field.y + 9
     let cols = std.num.max((l.field.w - 90) / CELL, 1).to_u64()
     if a.list is .Some(list) {
-        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .History => "History", .Commands => "Do", .Method => "Method", .Find => "Find" }
+        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .History => "History", .Commands => "Do", .Method => "Method", .Find => "Find", .Rename => "Rename", .Delete => "Delete", .KeepAnswer => "File" }
         c.round(l.method, 6, t.accent)
         c.fill(rect(l.method.x + 8, l.method.y, l.method.w - 8, l.method.h), t.accent)
         let _ = c.text(.Bold, l.method.x + (68 - c.width(.Bold, label)) / 2, y + 1, label, t.ink)
         let hint = match list.ask {
-            .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .Env => "Name of an environment",
+            .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .Env => "Name of an environment, or of a new one", .Rename => "A new name", .Delete => "Sure?", .KeepAnswer => "Where to put it",
             .History => "Part of an address", .Commands => "What to do", .Method => "A method", .Find => "Text in the answer",
         }
         a.draw_line(mut c, t, x, y, list.query, hint, cols, [])
@@ -251,9 +251,12 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let focus = a.part == .Sheet && a.list.is_none()
     c.outline(r, 6, if focus { 2 } else { 1 }, if focus { t.accent } else { t.line })
     c.fill(rect(r.x + 2, r.y + 36, r.w - 4, 1), t.line)
-    let label = if a.name.is_empty() { "untitled" } else { "${a.name}.req" }
+    let env = !a.env_open.is_empty()
+    let label = if env { "env/${a.env_open}.env" } else if a.name.is_empty() { "untitled" } else { "${a.name}.req" }
     let x = c.text(.Mono, r.x + 15, r.y + 8, c.cut(.Mono, label, r.w - 190), t.text)
-    if a.edited() {
+    if env {
+        button(mut c, t, rect(r.x + r.w - 62, r.y + 7, 52, 24), "Done", false, a.hover == .SaveButton, false)
+    } else if a.edited() {
         if a.name.is_empty() { let _ = c.text(.Text, x + 10, r.y + 9, "not saved", t.muted) } else {
             c.round(rect(x + 10, r.y + 16, 6, 6), 3, t.accent)
             let _ = c.text(.Text, x + 22, r.y + 9, "edited", t.muted)
@@ -263,7 +266,7 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
 
     let old = within(mut c, rect(l.sheet.x + 2, l.sheet.y, l.sheet.w - 4, l.sheet.h - 1))
     let y = l.sheet.y + 8
-    if a.sheet.text.is_empty() && a.part != .Sheet {
+    if a.sheet.text.is_empty() && !env && a.part != .Sheet {
         let hints: [str; 3] = ["Accept: application/json", "", "{\"name\": \"Ada\"}"]
         for i in 0..3 {
             let _ = c.text(.Mono, r.x + 24, y + i.to_i64() * ROW, "${i + 2}", t.muted)
@@ -279,6 +282,10 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let (from, to) = a.sheet.span()
     let text = a.sheet.text.clone()
     let gap = if text.starts_with("\n") { 0 } else { text.find("\n\n") ?? text.len() }
+    if env && text.is_empty() {
+        let _ = c.text(.Mono, r.x + 44, y, "host = http://localhost:3000", t.muted)
+        let _ = c.text(.Text, r.x + 44, y + 32, if a.env_open.ends_with(".secret") { "Keep this file out of Git." } else { "One value per line. Keys belong in the secret file." }, t.muted)
+    }
     let (_, body) = parts_of(text)
     let json = curlew.request.looks_like_json(body)
     let here = row_of(rows, a.sheet.caret)
@@ -287,7 +294,7 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let ry = y + (i - a.sheet_top).to_i64() * ROW
         if ry > l.sheet.y + l.sheet.h { break }
         if row.first {
-            let n = "${row.number + 2}"
+            let n = "${row.number + if env { 1 } else { 2 }}"
             let _ = c.text(.Mono, r.x + 32 - n.len().to_i64() * CELL, ry, n, t.muted)
         }
         if from < to && from <= row.to && to > row.from {
@@ -303,7 +310,7 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
         while !rows[above].first { above -= 1 }
         let start = rows[above].from
         let whole = text[start..text.find_from("\n", row.from) ?? text.len()].clone()
-        let colors = if row.from < gap { head_spans(whole, t) } else if json {
+        let colors = if env { value_spans(whole, t) } else if row.from < gap { head_spans(whole, t) } else if json {
             let all = json_spans(whole, t)
             all.append_move(var_spans(whole, t))
             all
@@ -545,6 +552,8 @@ priv fn App.draw_footer(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let room = r.x - 28
     if !a.notice.is_empty() {
         let _ = c.text(.Small, 14, y, c.cut(.Small, a.notice, room), t.text)
+    } else if !a.tip.is_empty() {
+        let _ = c.text(.Small, 14, y, c.cut(.Small, a.tip, room), t.accent_text)
     } else if a.part == .Body && a.starts.len() > a.body_room() {
         let _ = c.text(.Small, 14, y, "Line ${a.number(a.top) + 1} of ${a.number(a.starts.len() - 1) + 1}", t.muted)
     } else if l.rail.is_empty() && !a.history.is_empty() {
@@ -566,7 +575,8 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         return
     }
     if l.rows.is_empty() {
-        let text = match l.ask { .SaveAs => "Enter saves it under this name", .History => "Nothing sent yet", .Find => if a.shown.is_empty() { "There is no answer to look in" } else if l.query.text.trim().is_empty() { "Capital letters don't matter" } else { "The answer doesn't have it" }, _ => "Nothing matches" }
+        let text = match l.ask { .SaveAs => "Enter saves it under this name", .Rename => "The file is renamed with it", .KeepAnswer => "The body, exactly as it was received",
+            .Env => "Enter makes this environment", .History => "Nothing sent yet", .Find => if a.shown.is_empty() { "There is no answer to look in" } else if l.query.text.trim().is_empty() { "Capital letters don't matter" } else { "The answer doesn't have it" }, _ => "Nothing matches" }
         let _ = c.text(.Text, r.x + 16, r.y + 9, text, t.muted)
     }
     for i in l.top..std.num.min(l.rows.len(), l.top + a.list_rows()) {
@@ -593,12 +603,12 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
     }
     let y = r.y + r.h - 32
     c.fill(rect(r.x + 1, y, r.w - 2, 1), t.line)
-    let word = match l.ask { .Open => "open", .SaveAs => "save", .Commands => "do it", .History => "use again", .Find => "go there", _ => "choose" }
+    let word = match l.ask { .Open => "open", .SaveAs => "save", .Commands => "do it", .History => "use again", .Find => "go there", .Rename => "rename", .KeepAnswer => "save", _ => "choose" }
     let x = keycaps(mut c, t, r.x + 14, y + 7, "Enter", t.line)
     let x = c.text(.Small, x + 6, y + 8, word, t.muted)
-    if l.ask == .Open {
+    if l.ask == .Open || l.ask == .Env {
         let k = keycaps(mut c, t, x + 14, y + 7, "Ctrl Enter", t.line)
-        x = c.text(.Small, k + 6, y + 8, "open and send", t.muted)
+        x = c.text(.Small, k + 6, y + 8, if l.ask == .Open { "open and send" } else { "edit its values" }, t.muted)
     }
     let x = keycaps(mut c, t, x + 14, y + 7, "Esc", t.line)
     let _ = c.text(.Small, x + 6, y + 8, "close", t.muted)

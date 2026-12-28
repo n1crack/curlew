@@ -24,6 +24,8 @@ priv fn cookie(number: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
 pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify } fails { curlew.request.Problem } {
     let a = App { w: 1200, h: 760, env: env.clone(), now: std.sys.Clock.now(), follow: options.follow }
     a.store = store_label(s.root)
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    a.home = if std.sys.Fs.exists("$home/Downloads") ?? false { "$home/Downloads" } else { home }
     let kept = s.settings()
     a.dark = (kept.get("theme") ?? "dark") != "light"
     a.size = match std.sys.Env.var_non_empty("CURLEW_SCALE") ?? (kept.get("size") ?? "") { "1" => 1, "2" | "3" => 2, _ => 0 }
@@ -183,6 +185,64 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     a.show(name, r)
                     if send { a.submit() }
                 }
+                .Values => {
+                    a.read_values(s)
+                    a.note_tip()
+                }
+                .OpenEnv(name) => {
+                    let text = s.env_text(name) catch { curlew.request.Problem { text } => {
+                        a.say(text)
+                        continue
+                    } }
+                    a.open_env(name, text)
+                }
+                .SaveEnv { name, text } => {
+                    // What was typed stays on the card, and nothing else happens
+                    let trouble = try { s.save_env(name, text)?; "" } catch { curlew.request.Problem { text } => text.clone() }
+                    if !trouble.is_empty() {
+                        a.open_env(name, text)
+                        a.env_saved = ""
+                        a.say("Not saved. $trouble")
+                        break
+                    }
+                    a.refresh(s)
+                    a.say("Saved env/$name.env")
+                }
+                .Rename { from, to } => {
+                    s.rename(from, to) catch { curlew.request.Problem { text } => {
+                        a.say(text)
+                        continue
+                    } }
+                    if a.name == from { a.name = to.clone() }
+                    a.refresh(s)
+                    a.say("Renamed to $to")
+                    a.touch_all()
+                }
+                .Remove(name) => {
+                    s.remove(name) catch { curlew.request.Problem { text } => {
+                        a.say(text)
+                        continue
+                    } }
+                    if a.name == name {
+                        a.name = ""
+                        a.saved = ""
+                    }
+                    a.refresh(s)
+                    a.say("Deleted $name. Ctrl S saves it again")
+                    a.touch_all()
+                }
+                .Keep(path) => {
+                    let taken = std.sys.Fs.exists(path) ?? false
+                    if taken {
+                        a.say("$path is already there. Nothing was written")
+                        continue
+                    }
+                    std.sys.Fs.write_atomic(path, a.answer.body) catch { std.sys.IoError { path, kind } => {
+                        a.say("Nothing was written. $path: ${kind.message()}")
+                        continue
+                    } }
+                    a.say("Saved ${curlew.paint.size(a.answer.body.len())} to $path")
+                }
                 .Save { name, text } => {
                     let r = curlew.request.parse(text) catch { curlew.request.Problem { text } => {
                         a.say(text)
@@ -214,6 +274,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 }
             }
         }
+        a.note_tip()
         let now = title_of(a)
         if now != title {
             d.set_title(now)
@@ -257,4 +318,16 @@ priv fn App.refresh(mut a: App, s: curlew.store.Store) needs { std.sys.Fs } {
     }
     a.envs = s.envs()
     a.history = s.history(100)
+    a.read_values(s)
+}
+
+priv fn App.read_values(mut a: App, s: curlew.store.Store) needs { std.sys.Fs } {
+    a.values.clear()
+    if a.env.is_empty() { return }
+    // Secret values come first, because they win
+    for end in [".secret", ""] {
+        let v = curlew.request.Vars {}
+        v.read(s.env_text("${a.env}$end") ?? "")
+        for item in v.items { a.values.push((item.0.clone(), item.1.clone(), end == ".secret")) }
+    }
 }

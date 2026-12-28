@@ -79,6 +79,13 @@ pub fn var_spans(line: str, t: Theme) -> Vec<Span> {
     out
 }
 
+/// A line of an environment file.
+pub fn value_spans(line: str, t: Theme) -> Vec<Span> {
+    if std.text.trim_start(line).starts_with("#") { return [Span { from: 0, to: line.len(), color: t.muted }] }
+    let eq = line.find("=") catch { std.NotFound {} => return [] }
+    [Span { from: 0, to: eq, color: t.sky }, Span { from: eq, to: eq + 1, color: t.muted }]
+}
+
 /// A header line: the name, then the colon.
 pub fn head_spans(line: str, t: Theme) -> Vec<Span> {
     if line.starts_with("#") { return [Span { from: 0, to: line.len(), color: t.muted }] }

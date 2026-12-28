@@ -308,6 +308,48 @@ class Window(Base):
         s.press("Home")
         self.assertIsNone(s.program.poll())
 
+    def test_window_makes_an_environment_and_uses_it(self):
+        s = self.window()
+        s.press("Ctrl", "e")
+        s.type("dev\n")
+        s.type(f"host = http://127.0.0.1{self.at}")
+        s.press("Escape")
+        s.type("{{host}}/echo\n")
+        self.wait_for(lambda: b"/echo" in self.run_it("history").stdout, "the request")
+        with open(f"{self.home}/env/dev.env") as f: self.assertEqual(f.read(), f"host = http://127.0.0.1{self.at}\n")
+        # The request came back as it was, and the environment never got into it
+        s.press("Ctrl", "Shift", "e")
+        s.press("Ctrl", "s")
+        s.press("Ctrl", "s")
+        s.type("x\n")
+        self.wait_for(lambda: self.saved("x") == "GET {{host}}/echo\n", "the saved request")
+
+    def test_window_renames_deletes_and_keeps_answers(self):
+        self.run_it("import", "a", f"curl http://127.0.0.1{self.at}/echo")
+        self.run_it("import", "b", "curl https://x.dev/b")
+        s = self.window("a")
+        s.press("Enter")
+        self.wait_for(lambda: b"/echo" in self.run_it("history").stdout, "the request")
+        s.settle()
+        s.press("Ctrl", "Shift", "a")
+        s.press("Enter")
+        def kept():
+            with open(f"{self.home}/echo.json") as f: return json.load(f)["path"]
+        self.assertEqual(self.wait_for(kept, "the file"), "/echo")
+        s.press("F2")
+        s.type("b\n")  # Makes "ab"
+        self.wait_for(lambda: self.saved("ab"), "the new name")
+        s.press("Ctrl", "Shift", "s")
+        s.type("b\n")  # Taken: only a second Enter replaces it
+        time.sleep(0.1)
+        self.assertIn("x.dev", self.saved("b"))
+        s.press("Escape")
+        s.press("Ctrl", "k")
+        s.type("delete\n")
+        s.press("Down")
+        s.press("Enter")
+        self.wait_for(lambda: self.run_it("list").stdout == b"b\n", "the request to be gone")
+
     def test_window_hears_from_the_disk(self):
         self.run_it("import", "deep/x", "curl https://x.dev/a")
         path = f"{self.home}/requests/deep/x.req"

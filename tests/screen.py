@@ -6,7 +6,7 @@ import os, shutil, socket, struct, subprocess, tempfile, threading, time, zlib
 
 SHIFT, CTRL, ALT, ALTGR = 1, 4, 8, 0x80
 NAMED = {"Enter": 0xFF0D, "Tab": 0xFF09, "Escape": 0xFF1B, "Back": 0xFF08, "Delete": 0xFFFF, "Left": 0xFF51, "Up": 0xFF52, "Right": 0xFF53, "Down": 0xFF54,
-         "Home": 0xFF50, "PageUp": 0xFF55, "PageDown": 0xFF56, "End": 0xFF57, "F1": 0xFFBE, "F3": 0xFFC0, "F6": 0xFFC3}
+         "Home": 0xFF50, "PageUp": 0xFF55, "PageDown": 0xFF56, "End": 0xFF57, "F1": 0xFFBE, "F2": 0xFFBF, "F3": 0xFFC0, "F6": 0xFFC3}
 TURKISH = {"ı": 0x2B9, "ğ": 0x2BB, "ş": 0x1BA, "İ": 0x2A9}
 
 
