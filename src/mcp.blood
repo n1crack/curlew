@@ -118,7 +118,9 @@ pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Clie
             let r = s.store.load(args.field("name")?.as_str()?)?
             let a = curlew.send.send(r.filled(s.vars)?, s.options)?
             s.store.note(r, a, "mcp")
-            told(a, args.u64_or("max_chars", BODY_CHARS)?)
+            let all = curlew.checks.run(r, s.vars, a)
+            let checks = if !curlew.checks.any(r) { "" } else if curlew.checks.good(all) { "The answer is what the request expects\n" } else { "Not as expected: ${std.text.join(curlew.checks.wrong(all), "; ")}\n" }
+            "$checks${told(a, args.u64_or("max_chars", BODY_CHARS)?)}"
         }
         "list_saved" => {
             let out = "Saved requests:\n"

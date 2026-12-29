@@ -1,0 +1,202 @@
+/// What a saved request expects of its answer. It's written in comments of the request's file:
+///
+///     # Expect-Status: 201
+///     # Expect-Header: Content-Type contains json
+///     # Expect-Body: items.0.name == Ada
+///     # Expect-Time: 500 ms
+namespace curlew.checks
+
+/// One expectation as it was written, whether the answer meets it, and what was there instead.
+pub struct Check { text: str, ok: bool, got: str = "" }
+
+priv const START: str = "# expect-"
+/// What came instead is shown up to here.
+priv const MOST_SHOWN: u64 = 120
+
+/// The expectations of a request: `status`, `header`, `body` or `time`, and the rest of the line.
+fn wanted(r: curlew.request.Request) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for h in r.headers {
+        let low = curlew.request.lower(h.0)
+        if low.starts_with(START) { out.push((low[START.len()..].clone(), h.1.trim().clone())) }
+    }
+    out
+}
+
+pub fn any(r: curlew.request.Request) -> bool { !wanted(r).is_empty() }
+
+/// `404`, `2xx`, or several with commas.
+priv fn status_fits(want: str, status: u64) -> bool {
+    let have = "$status"
+    for one in want.split(",") {
+        let w = curlew.request.lower(one.trim())
+        if w == have || (w.len() == 3 && w.ends_with("xx") && have.len() == 3 && w[..1] == have[..1]) { return true }
+    }
+    false
+}
+
+priv fn cut(s: str) -> str {
+    let line = s.replace("\r", "").replace("\n", " ")
+    if line.len() <= MOST_SHOWN { line } else { "${line[..line.floor_char_boundary(MOST_SHOWN)]}..." }
+}
+
+/// Splits `== Ada` into the comparison and the value. Without a known word it is nothing.
+priv fn comparison(text: str) -> Option<(str, str)> {
+    let t = text.trim()
+    for word in ["exists", "missing"] { if t == word { return .Some((word.clone(), "")) } }
+    if t.starts_with("contains ") { return .Some(("contains", t[9..].trim().clone())) }
+    for sign in ["==", "!=", "<=", ">=", "<", ">", "="] {
+        if t.starts_with(sign) { return .Some((if sign == "=" { "==" } else { sign.clone() }, t[sign.len()..].trim().clone())) }
+    }
+    .None
+}
+
+/// Text as it is, anything else as JSON.
+priv fn flat(v: std.json.Value) -> str { if v is .Str { value } { value.clone() } else { v.encode() } }
+
+/// `"5"` is text, `5` is the number or the text.
+priv fn same(v: std.json.Value, want: str) -> bool {
+    if (try std.json.Value.parse(want)) is .Ok(w) {
+        if w is .Str { value } { return v is .Str { value: have } && have == value }
+        if v.as_f64() is .Some(a) && w.as_f64() is .Some(b) && a == b { return true }
+        if v.encode() == w.encode() { return true }
+    }
+    v is .Str { value } && value == want
+}
+
+/// Whether `v` stands in this relation to `want`; `Err` says why that can't be known.
+priv fn holds(v: Option<std.json.Value>, how: str, want: str) -> bool fails { curlew.request.Problem } {
+    if how == "exists" { return v.is_some() }
+    if how == "missing" { return v.is_none() }
+    let .Some(have) = v else { fail curlew.request.problem("nothing") }
+    match how {
+        "==" => same(have, want),
+        "!=" => !same(have, want),
+        "contains" => {
+            if have is .List { items } { for i in 0..items.len() { if same(items[i], want) { return true } } }
+            let plain = if (try std.json.Value.parse(want)) is .Ok(w) && w is .Str { value } { value.clone() } else { want.clone() }
+            !(have is .List { .. }) && flat(have).contains(plain)
+        }
+        _ => {
+            let a = std.num.parse_f64(flat(have)) catch { std.Malformed { .. } => fail curlew.request.problem("${cut(flat(have))}, which isn't a number") }
+            let b = std.num.parse_f64(want) catch { std.Malformed { .. } => fail curlew.request.problem("$want in the file, which isn't a number") }
+            match how { "<" => a < b, ">" => a > b, "<=" => a <= b, _ => a >= b }
+        }
+    }
+}
+
+/// What is at `items.0.name`. `length` counts a list or a text that has no such key.
+priv fn find(root: std.json.Value, path: str) -> Option<std.json.Value> {
+    let here = root.clone()
+    for step in path.split(".") {
+        let next: Option<std.json.Value> = match here {
+            .Object { .. } => if (try here.get(step)) is .Ok(v) { .Some(v.clone()) } else { .None },
+            .List { items } => {
+                let i = std.num.parse_u64(step) ?? items.len()
+                if step == "length" { .Some(std.json.Value.from_u64(items.len())) } else if i < items.len() { .Some(items[i].clone()) } else { .None }
+            }
+            .Str { value } => if step == "length" { .Some(std.json.Value.from_u64(value.char_count())) } else { .None },
+            _ => .None,
+        }
+        let .Some(v) = next else { return .None }
+        here = v
+    }
+    .Some(here)
+}
+
+priv const HOW: str = "a comparison: ==, !=, <, >, <=, >=, contains, exists or missing"
+
+/// Compares, and says what was there when it doesn't fit.
+priv fn compared(text: str, v: Option<std.json.Value>, how: str, want: str) -> Check {
+    let got = if v is .Some(have) { cut(flat(have)) } else { "nothing" }
+    let ok = holds(v, how, want) catch { curlew.request.Problem { text: why } => return Check { text: text.clone(), ok: false, got: why.clone() } }
+    Check { text: text.clone(), ok, got: if ok { "" } else { got } }
+}
+
+priv fn unread(text: str, why: str) -> Check { Check { text: text.clone(), ok: false, got: why.clone() } }
+
+/// `name == value` for a header.
+priv fn header_check(text: str, line: str, a: curlew.send.Answer) -> Check {
+    let end = line.find(" ") ?? line.len()
+    let name = line[..end].clone()
+    let (how, want) = comparison(line[end..]) ?? ("", "")
+    if how.is_empty() { return unread(text, "a line that needs $HOW") }
+    let there = a.headers.find_index({ h => std.text.eq_ignore_ascii_case(h.0, name) })
+    compared(text, if there is .Some(i) { .Some(.Str { value: a.headers[i].1.clone() }) } else { .None }, how, want)
+}
+
+priv fn body_check(text: str, line: str, a: curlew.send.Answer) -> Check {
+    let body = std.text.from_utf8_lossy(a.body)
+    // Without a path it's about the whole body
+    if comparison(line) is .Some(all) { return compared(text, if body.is_empty() { .None } else { .Some(.Str { value: body }) }, all.0, all.1) }
+    let end = line.find(" ") ?? line.len()
+    let (how, want) = comparison(line[end..]) ?? ("", "")
+    if how.is_empty() { return unread(text, "a line that needs $HOW") }
+    let root = std.json.Value.parse(body) catch { std.json.Bad { .. } => return unread(text, "an answer that isn't JSON") }
+    compared(text, find(root, line[..end].clone()), how, want)
+}
+
+/// How the answer does against everything that `r` expects. Variables in the lines are filled in,
+/// but what comes back has the lines as they were written, because a value can be a secret.
+pub fn run(r: curlew.request.Request, vars: curlew.request.Vars, a: curlew.send.Answer) -> Vec<Check> {
+    let all = wanted(r)
+    let out: Vec<Check> = []
+    // Nothing said about the status means a good one
+    if all.find_index({ w => w.0 == "status" }).is_none() && (a.status == 0 || a.status >= 400) { out.push(Check { text: "status below 400", ok: false, got: "${a.status}" }) }
+    for w in all {
+        let text = "${w.0} ${w.1}"
+        let line = curlew.request.expand(w.1, vars) catch { curlew.request.Problem { text: why } => {
+            out.push(unread(text, why))
+            continue
+        } }
+        out.push(match w.0 {
+            "status" => {
+                let ok = status_fits(line, a.status)
+                Check { text, ok, got: if ok { "" } else { "${a.status}" } }
+            }
+            "header" => header_check(text, line, a),
+            "body" => body_check(text, line, a),
+            "time" => {
+                let most = line.trim_matches("<").replace("ms", "").trim().clone()
+                let limit = std.num.parse_u64(most) ?? 0
+                if limit == 0 { unread(text, "a line that needs milliseconds, like 500") } else { Check { text, ok: a.ms <= limit, got: if a.ms <= limit { "" } else { "${a.ms} ms" } } }
+            }
+            _ => unread(text, "a line that Curlew doesn't know. There are Expect-Status, Expect-Header, Expect-Body and Expect-Time"),
+        })
+    }
+    out
+}
+
+pub fn good(all: Vec<Check>) -> bool { all.find_index({ c => !c.ok }).is_none() }
+
+/// What went wrong, one line each.
+pub fn wrong(all: Vec<Check>) -> Vec<str> { ["${c.text}: got ${c.got}" for c in all if !c.ok] }
+
+priv fn tried(lines: str, status: u64, body: str) -> Vec<Check> fails { curlew.request.Problem } {
+    let vars = curlew.request.Vars {}
+    vars.set("who", "Ada")
+    let a = curlew.send.Answer { status, url: "x", headers: [("Content-Type", "application/json"), ("ETag", "")], body: std.bytes.of_str(body), ms: 40 }
+    run(curlew.request.parse("GET x.dev\n$lines\n")?, vars, a)
+}
+
+test "what counts as good" {
+    let body = "{\"n\": 5, \"t\": \"5\", \"who\": \"Ada\", \"list\": [{\"id\": 1}, {\"id\": 2}], \"tags\": [\"a\", 7], \"no\": null, \"name\": \"şu\"}"
+    for line in ["", "# Expect-Status: 200", "# expect-status: 404, 2xx", "# Expect-Header: content-type contains json", "# Expect-Header: Content-Type == application/json", "# Expect-Header: ETag exists",
+        "# Expect-Header: X missing", "# Expect-Body: n == 5", "# Expect-Body: n = 5.0", "# Expect-Body: t == 5", "# Expect-Body: t == \"5\"", "# Expect-Body: n != 6", "# Expect-Body: n >= 5", "# Expect-Body: who == {{who}}",
+        "# Expect-Body: list.1.id == 2", "# Expect-Body: list.length == 2", "# Expect-Body: name.length == 2", "# Expect-Body: list.0 == {\"id\":1}", "# Expect-Body: tags contains a", "# Expect-Body: tags contains 7", "# Expect-Body: no exists",
+        "# Expect-Body: nope missing", "# Expect-Body: contains Ada", "# Expect-Time: 500 ms", "# Expect-Time: < 40"] {
+        let all = tried(line, 200, body)?
+        assert good(all) && (line.is_empty() || all.len() == 1)
+    }
+    for line in ["# Expect-Status: 201", "# Expect-Status: 4xx", "# Expect-Header: X exists", "# Expect-Header: Content-Type", "# Expect-Body: n == \"5\"", "# Expect-Body: n > 5", "# Expect-Body: who > 5", "# Expect-Body: list.2 exists",
+        "# Expect-Body: list.2 != 1", "# Expect-Body: tags contains b", "# Expect-Body: n", "# Expect-Body: who == {{gone}}", "# Expect-Time: 39", "# Expect-Time: soon", "# Expect-Taste: good"] {
+        assert !good(tried(line, 200, body)?)
+    }
+    assert !good(tried("", 404, "")?) && good(tried("# Expect-Status: 404", 404, "")?) && !good(tried("# Expect-Body: missing", 500, "")?)
+    assert !good(tried("# Expect-Body: a == 1", 200, "<html>")?)
+}
+
+test "what went wrong is told without the value of a variable" {
+    let all = tried("# Expect-Body: name == {{who}}\n# Expect-Status: 200", 200, "{\"name\": \"Bob\"}")?
+    assert wrong(all) == ["body name == {{who}}: got Bob"]
+}

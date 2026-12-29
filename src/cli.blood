@@ -8,10 +8,11 @@ pub const HELP: str = """
       curlew [METHOD] URL [ITEM...]     send a request
       curlew run NAME [ITEM...]         send a saved request
       curlew run FOLDER/                send all requests in a folder at once
+      curlew test [NAME | FOLDER]       send saved requests and check their answers
       curlew list                       saved requests and environments
       curlew show NAME                  print a saved request
       curlew import NAME 'curl ...'     save a cURL command
-      curlew import FILE                bring in a Postman or OpenAPI file
+      curlew import FILE                bring in a Postman, OpenAPI or HAR file
       curlew export [FOLDER]            print saved requests as a Postman collection
       curlew history                    recent requests
       curlew mcp [--write]              serve AI agents over MCP
@@ -35,6 +36,7 @@ pub const HELP: str = """
       -t, --timeout SEC    give up after this long (30)
       -b, --body           print only the body (the default when piped)
       -i, --include        print the status and headers too (the default in a terminal)
+          --junit FILE     with test, also write a report for a CI server
           --fail           exit with 4 or 5 for a 4xx or 5xx answer
       -h, --help           this text
       -V, --version        version
@@ -56,6 +58,7 @@ pub struct Line {
     include: bool = false
     fail_status: bool = false
     write: bool = false
+    junit: str = ""
     help: bool = false
     version: bool = false
 }
@@ -81,7 +84,7 @@ pub fn read(args: Vec<str>) -> Line fails { curlew.request.Problem } {
 
 priv fn takes_value(option: str) -> bool {
     match option {
-        "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "-t" | "--timeout" => true,
+        "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" => true,
         _ => false,
     }
 }
@@ -112,6 +115,7 @@ priv fn set_value(mut l: Line, option: str, value: str) fails { curlew.request.P
         "--bearer" => l.auth = "Bearer $value",
         "--basic" => l.auth = curlew.curl.basic(value),
         "--save" => l.save = value.clone(),
+        "--junit" => l.junit = value.clone(),
         _ => {
             l.timeout_s = std.num.parse_u64(value) ?? 0
             if l.timeout_s == 0 || l.timeout_s > 86_400 { fail curlew.request.problem("--timeout needs a number of seconds, up to 86400") }

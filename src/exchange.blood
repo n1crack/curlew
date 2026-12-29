@@ -203,17 +203,18 @@ priv fn items_from(c: std.json.Cursor, prefix: str, depth: u64, above: (str, str
     }
 }
 
-priv const WANTED: str = "This isn't a Postman or OpenAPI file"
+priv const WANTED: str = "This isn't a Postman or OpenAPI file, or a HAR recording"
 
 /// The text looks like something that `read` knows.
 pub fn known(text: str) -> bool {
-    text.trim().starts_with("{") && (text.contains("\"openapi\"") || text.contains("\"swagger\"") || text.contains("getpostman.com") || text.contains("_postman_"))
+    is_yaml_api(text) || text.trim().starts_with("{") && (text.contains("\"log\"") && text.contains("\"entries\"") || text.contains("\"openapi\"") || text.contains("\"swagger\"") || text.contains("getpostman.com") || text.contains("_postman_"))
 }
 
-/// Reads a Postman collection or environment, or an API's description.
+/// Reads a Postman collection or environment, an API's description, or what a browser recorded.
 pub fn read(text: str) -> Bundle fails { curlew.request.Problem } {
     let clean = if text.starts_with("\u{feff}") { text[3..].clone() } else { text.clone() }
-    let _ = std.json.Doc.parse(clean) catch { std.json.Bad { .. } => fail curlew.request.problem(if clean.contains("openapi:") || clean.contains("swagger:") { "This description is YAML. Curlew reads it as JSON; editor.swagger.io can convert it" } else { "$WANTED: it isn't valid JSON" }) }
+    if is_yaml_api(clean) { clean = json_of_yaml(clean)? }
+    let _ = std.json.Doc.parse(clean) catch { std.json.Bad { .. } => fail curlew.request.problem("$WANTED: it isn't valid JSON") }
     let bytes = std.bytes.of_str(clean)
     let whole = std.json.Cursor.new(bytes)
     let c = if at(whole, "collection") is .Some(inner) { inner } else { whole }
@@ -221,6 +222,7 @@ pub fn read(text: str) -> Bundle fails { curlew.request.Problem } {
         let whole = std.json.decode<std.json.Value>(clean) catch { std.json.Bad { .. } => fail curlew.request.problem(WANTED) }
         return read_openapi(whole)
     }
+    if at(c, "log") is .Some(log) && at(log, "entries").is_some() { return read_har(log) }
     let b = Bundle {}
     if at(c, "item").is_some() {
         b.name = part(if at(c, "info") is .Some(info) { word(info, "name") } else { "" })

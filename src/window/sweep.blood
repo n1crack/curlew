@@ -80,9 +80,9 @@ pub fn App.sweep_place(a: App, job: u64) -> Option<u64> {
 pub fn is_sweep(job: u64) -> bool { job >= FIRST_JOB }
 
 /// One came back. True when it was the last.
-pub fn App.shot_done(mut a: App, i: u64, status: u64, ms: u64, problem: str) -> bool {
+pub fn App.shot_done(mut a: App, i: u64, status: u64, ms: u64, problem: str, checks: Vec<curlew.checks.Check>) -> bool {
     if i >= a.sweep.done.len() || a.sweep.done[i] { return false }
-    let s = curlew.batch.Shot { name: a.sweep.shots[i].name.clone(), method: a.sweep.shots[i].method.clone(), status, ms, problem: problem.clone(), ok: curlew.batch.good(a.sweep.asked[i], status) }
+    let s = curlew.batch.Shot { name: a.sweep.shots[i].name.clone(), method: a.sweep.shots[i].method.clone(), status, ms, problem: problem.clone(), ok: status > 0 && curlew.checks.good(checks), checks: checks.clone() }
     a.sweep.shots[i] = s
     a.sweep.done[i] = true
     a.sweep.count += 1
@@ -171,8 +171,8 @@ test "a folder is sent a few at a time, and an old round counts for nothing" {
     let old = a.sweep_job(0)
     a.start_sweep(true)
     assert a.sweep_place(old).is_none() && a.sweep.shots.len() == 15
-    for i in 0..15 { assert a.shot_done(i, if i == 4 { 500 } else { 200 }, 1, "") == (i == 14) }
-    assert !a.shot_done(3, 500, 1, "") && a.bad_shots() == [4] && a.sweep.ended > 0
+    for i in 0..15 { assert a.shot_done(i, 200, 1, "", if i == 4 { [curlew.checks.Check { text: "status 201", ok: false, got: "200" }] } else { [] }) == (i == 14) }
+    assert !a.shot_done(3, 500, 1, "", []) && a.bad_shots() == [4] && a.sweep.ended > 0
     let r = a.sweep_line(0)
     a.effects.clear()
     a.pressed(r.x + 9, r.y + 9, 1, Mods {})

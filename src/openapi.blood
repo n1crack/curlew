@@ -1,4 +1,4 @@
-/// Requests from the description of an API: OpenAPI 3 or Swagger 2, as JSON.
+/// Requests from the description of an API: OpenAPI 3 or Swagger 2.
 namespace curlew.exchange
 
 /// What is at the end of a path of keys.

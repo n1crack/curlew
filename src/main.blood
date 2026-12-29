@@ -147,13 +147,18 @@ fn start(l: curlew.cli.Line) -> u8 needs { std.sys.Process, http.Client, http.Cl
         curlew.window.open(curlew.store.open(), "", "", options_of(l))?
         return 0
     }
-    if !l.help && !l.version && l.words.len() == 2 && l.words[0] == "run" {
+    if !l.help && !l.version && !l.words.is_empty() && l.words.len() <= 2 && ((l.words[0] == "run" && l.words.len() == 2) || l.words[0] == "test") {
         // A folder sends all it has: `users/`, or `/` for everything
+        let checking = l.words[0] == "test"
         let s = curlew.store.open()
-        let folder = l.words[1].clone()
+        let names = s.names()
+        let what = if l.words.len() == 2 { l.words[1].clone() } else { "/" }
+        let folder = what.clone()
         while folder.ends_with("/") { folder = folder[..folder.len() - 1].clone() }
-        if l.words[1].ends_with("/") || (s.names().find_index({ n => n == folder }).is_none() && s.folders().find_index({ f => f == folder }).is_some()) {
-            return if curlew.batch.run(s, folder, vars_of(s, l)?, options_of(l))? { 0 } else { 1 }
+        let whole = what.ends_with("/") || (!names.contains(folder) && s.folders().contains(folder))
+        if whole || checking {
+            let some: Vec<str> = if whole { curlew.batch.names_in(names, folder) } else { [folder.clone()] }
+            return if curlew.batch.run(s, some, vars_of(s, l)?, options_of(l), curlew.batch.Told { from: folder.clone(), each: checking, junit: l.junit.clone() })? { 0 } else { 1 }
         }
     }
     if !l.help && !l.version && l.words.len() == 1 && l.words[0] == "update" {

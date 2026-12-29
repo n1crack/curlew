@@ -287,9 +287,9 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 let last = match move r.answer {
                     .Some(answer) => {
                         s.note(a.sweep.asked[n], answer, "window")
-                        a.shot_done(n, answer.status, answer.ms, "")
+                        a.shot_done(n, answer.status, answer.ms, "", curlew.checks.run(a.sweep.asked[n], s.vars(a.env) ?? curlew.request.Vars {}, answer))
                     }
-                    .None => a.shot_done(n, 0, 0, r.problem),
+                    .None => a.shot_done(n, 0, 0, r.problem, []),
                 }
                 if last { a.refresh(s) }
                 more = more || !a.effects.is_empty()
@@ -304,7 +304,14 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     a.refresh(s)
                     let was = a.past.clone()
                     a.keep(sent, answer)
-                    if here { a.answered(move answer) } else {
+                    if here {
+                        let checks = if curlew.checks.any(sent) { curlew.checks.run(sent, s.vars(a.env) ?? curlew.request.Vars {}, answer) } else { [] }
+                        a.answered(move answer)
+                        if !checks.is_empty() {
+                            let wrong = curlew.checks.wrong(checks)
+                            a.say(if wrong.is_empty() { "The answer is what the request expects" } else { "Not as expected: ${std.text.join(wrong, "; ")}" })
+                        }
+                    } else {
                         let at = std.mem.replace(mut a.past, was)
                         a.answered_behind(i, .Answered, answer, at)
                     }
@@ -521,7 +528,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.sweep.asked[n] = r.clone()
                             r.filled(s.vars(a.env)?)?
                         } catch { curlew.request.Problem { text } => {
-                            let _ = a.shot_done(n, 0, 0, text)
+                            let _ = a.shot_done(n, 0, 0, text, [])
                             continue
                         } }
                         let job = Job { id: a.sweep_job(n), request: ready, options: curlew.send.Options { follow: a.follow, ..options } }

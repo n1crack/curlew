@@ -5,7 +5,7 @@
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
-import pathlib, gzip, http.server, json, os, random, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import pathlib, gzip, http.server, json, os, random, shutil, signal, subprocess, sys, tempfile, threading, time, unittest, xml.etree.ElementTree
 
 try: import pty
 except ImportError: pty = None  # Windows; tests/win.py looks at the window there
@@ -114,11 +114,39 @@ class Commands(Base):
         self.run_it("import", "all/slow", f"curl http://127.0.0.1{self.at}/slow")
         started = time.time()
         out = self.run_it("run", "all/", code=1).stdout.decode()
-        self.assertIn("X  all/gone  GET  404", out)
+        self.assertIn("X   all/gone  GET  404", out)
         self.assertTrue(out.split("\n")[0][:-6].rstrip().endswith("."), "the slow one comes last")
         with open(self.home + "/requests/all/gone.req", "a") as f: f.write("# Expect-Status: 404\n")
         self.assertIn("32 of 32 good", self.run_it("run", "/").stdout.decode())
         self.run_it("run", "none/", code=1)
+
+    def test_answers_are_checked(self):
+        def put(name, text):
+            os.makedirs(os.path.dirname(f"{self.home}/requests/{name}"), exist_ok=True)
+            with open(f"{self.home}/requests/{name}.req", "w") as f: f.write(text)
+        put("t/good", f"POST {self.at}/echo\n# Expect-Status: 200\n# Expect-Header: content-type contains json\n# Expect-Body: method == POST\n# Expect-Body: body contains {{{{who}}}}\n\nhi Ada\n")
+        put("t/bad", f"GET {self.at}/echo\n# Expect-Status: 201\n# Expect-Body: headers.accept == x\n")
+        put("gone", f"GET {self.at}/status/404\n# Expect-Status: 404\n")
+        self.assertIn(b"1 of 1 good", self.run_it("test", "t/good", "--var", "who=Ada").stdout)
+        self.assertIn(b"ok  gone  GET  404", self.run_it("test", "gone").stdout)
+        out = self.run_it("test", "--var", "who=Ada", "--junit", self.home + "/report.xml", code=1).stdout.decode()
+        self.assertIn("X   t/bad  GET  200", out)
+        self.assertIn("      status 201: got 200\n      body headers.accept == x: got */*\nok  t/good", out)
+        suite = xml.etree.ElementTree.parse(self.home + "/report.xml").getroot()[0]
+        self.assertEqual((suite.get("tests"), suite.get("failures")), ("3", "1"))
+        self.assertEqual([c.get("name") for c in suite if len(c)], ["bad"])
+        self.run_it("test", "none", code=1)
+
+    def test_other_files_come_in(self):
+        with open(self.home + "/api.yaml", "w") as f: f.write(f"openapi: 3.0.0\ninfo:\n  title: Yam\nservers:\n  - url: http://127.0.0.1{self.at}\npaths:\n  /echo:\n    get:\n      summary: hello\n")
+        self.assertIn(b"1 request in Yam", self.run_it("import", self.home + "/api.yaml").stderr)
+        self.assertEqual(self.echo("run", "Yam/hello", "-e", "Yam")["path"], "/echo")
+        entry = {"_resourceType": "fetch", "request": {"method": "GET", "url": f"http://127.0.0.1{self.at}/echo?h", "headers": [{"name": "Authorization", "value": "Bearer k3y"}]}}
+        with open(self.home + "/web.har", "w") as f: json.dump({"log": {"entries": [entry]}}, f)
+        self.run_it("import", self.home + "/web.har")
+        name = next(n for n in self.run_it("list").stdout.decode().split("\n") if n.startswith("recording/"))
+        self.assertNotIn(b"k3y", self.run_it("show", name).stdout)
+        self.assertEqual(self.echo("run", name, "-e", "recording")["headers"]["authorization"], "Bearer k3y")
 
     def test_items_become_json(self):
         got = self.echo(self.at + "/echo", "name=Ada", "age:=36", "q==a b", "X-Team:core")

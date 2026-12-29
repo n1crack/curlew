@@ -1138,7 +1138,9 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
         let one = curlew.batch.Shot { ..s.shots[bad[n]].clone() }
         if a.hover == .Sweep(SWEEP_BAD + n) { c.fill(r, t.select) }
         let x = c.text(.Small, r.x + 15, r.y + 5, one.method, t.method(one.method)) + 8
-        let end = if one.status > 0 { "${one.status}  ${quick(one.ms)}" } else { c.cut(.Small, one.problem, r.w / 2) }
+        // A good status that still isn't what was expected needs its reason
+        let why = std.text.join(one.why(), "; ")
+        let end = if one.status >= 400 || why.is_empty() { "${one.status}  ${quick(one.ms)}" } else { c.cut(.Small, why, r.w / 2) }
         let ew = c.width(.Small, end)
         let _ = c.text(.Mono, x, r.y + 2, c.cut(.Mono, one.name, r.x + r.w - 28 - ew - x), t.text)
         let _ = c.text(.Small, r.x + r.w - 15 - ew, r.y + 5, end, t.red)

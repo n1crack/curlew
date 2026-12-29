@@ -1,0 +1,214 @@
+/// Files of other kinds, on their way to what `exchange.blood` and `openapi.blood` read: YAML, and a browser's HAR recording.
+namespace curlew.exchange
+
+// ---------------------------------------------------------------- YAML
+
+/// Aliases can make a small file enormous.
+priv const MOST_JSON: u64 = 67_108_864
+priv const MOST_DEEP: u64 = 64
+
+priv fn yaml_into(d: yaml.Doc, id: yaml.NodeId, depth: u64, mut out: std.bytes.Bytes) fails { curlew.request.Problem } {
+    if depth > MOST_DEEP || out.len() > MOST_JSON { fail curlew.request.problem("This YAML file is too deep or too large") }
+    let .Some(at) = d.resolve(id) else { fail curlew.request.problem("This YAML file has an alias without its anchor") }
+    match d.kind(at) {
+        .Map => {
+            out.push_str("{")
+            // Keys and values take turns
+            let next = d.first_child(at)
+            let n: u64 = 0
+            while next is .Some(one) {
+                if n % 2 == 0 {
+                    if n > 0 { out.push_str(",") }
+                    std.json.push_str(mut out, std.text.from_utf8_lossy(d.as_bytes(d.resolve(one) ?? one)))
+                    out.push_str(":")
+                } else { yaml_into(d, one, depth + 1, mut out)? }
+                next = d.next_child(at, one)
+                n += 1
+            }
+            out.push_str("}")
+        }
+        .Seq => {
+            out.push_str("[")
+            let next = d.first_child(at)
+            let n: u64 = 0
+            while next is .Some(one) {
+                if n > 0 { out.push_str(",") }
+                yaml_into(d, one, depth + 1, mut out)?
+                next = d.next_child(at, one)
+                n += 1
+            }
+            out.push_str("]")
+        }
+        _ => {
+            let text = std.text.from_utf8_lossy(d.as_bytes(at))
+            let bare = d.scalar_style(at) == .Plain
+            if bare && d.is_null(at) { out.push_str("null") } else if bare && d.as_bool(at) is .Some(b) { out.push_str("$b") } else if bare && (try std.json.Value.parse(text)) is .Ok(v) && v.is_number() { out.push_str(text) } else { std.json.push_str(mut out, text) }
+        }
+    }
+}
+
+/// The same document as JSON.
+fn json_of_yaml(text: str) -> str fails { curlew.request.Problem } {
+    let d = yaml.parse(text) catch { yaml.Error { line, msg, .. } => fail curlew.request.problem("This YAML can't be read. Line $line: $msg") }
+    let .Some(root) = d.root_id() else { fail curlew.request.problem("This file is empty") }
+    let out = std.bytes.Bytes.new()
+    yaml_into(d, root, 0, mut out)?
+    out.to_str() ?? ""
+}
+
+/// An API's description starts a line with its version, which nothing else does.
+fn is_yaml_api(text: str) -> bool {
+    if text.trim().starts_with("{") { return false }
+    for line in text.lines() { if line.starts_with("openapi:") || line.starts_with("swagger:") || line.starts_with("\"openapi\":") || line.starts_with("\"swagger\":") || line.starts_with("'openapi':") { return true } }
+    false
+}
+
+// ---------------------------------------------------------------- HAR
+
+/// Headers that belong to one connection or one browser and mean nothing in a request that is sent again.
+priv fn is_noise(name: str) -> bool {
+    let low = curlew.request.lower(name)
+    if low.starts_with(":") || low.starts_with("sec-") || low.starts_with("proxy-") || low.starts_with("if-") { return true }
+    ["host", "content-length", "connection", "keep-alive", "accept-encoding", "accept-language", "user-agent", "origin", "referer", "priority", "upgrade-insecure-requests", "cache-control", "pragma", "dnt", "te", "transfer-encoding", "expect"].find_index({ n => n == low }).is_some()
+}
+
+/// A picture, a font, a style or a script: what a page loads, not what an API answers.
+priv fn is_page_part(entry: std.json.Cursor) -> bool {
+    let sort = curlew.request.lower(word(entry, "_resourceType"))
+    if ["image", "font", "stylesheet", "script", "media", "manifest", "texttrack", "ping", "preflight", "websocket"].find_index({ n => n == sort }).is_some() { return true }
+    let .Some(answer) = at(entry, "response") else { return false }
+    let .Some(content) = at(answer, "content") else { return false }
+    let kind = curlew.request.lower(word(content, "mimeType"))
+    for part in ["image/", "font/", "video/", "audio/", "text/css", "javascript", "application/wasm", "application/font", "application/x-font"] { if kind.contains(part) { return true } }
+    false
+}
+
+/// Named values of a list: headers, form fields.
+priv fn named(c: std.json.Cursor, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(list) = at(c, key) else { return out }
+    while true {
+        let one = list.next_elem() catch { std.json.Bad { .. } => { break } }
+        let .Some(p) = one else { break }
+        if !word(p, "name").trim().is_empty() { out.push((word(p, "name").trim().clone(), word(p, "value"))) }
+    }
+    out
+}
+
+/// A key as `{{authorization}}`, with its value among the secrets, so that no request's file has it.
+priv fn hidden(mut b: Bundle, header: str, value: str) -> str {
+    let name = curlew.request.lower(header).replace("-", "_")
+    for v in b.vars { if v.2 && v.1 == value { return "{{${v.0}}}" } }
+    let free = free_name(name, [v.0.clone() for v in b.vars]).replace(" ", "_")
+    b.vars.push((free.clone(), value.clone(), true))
+    "{{$free}}"
+}
+
+/// What a browser recorded: the calls to an API, once each, in a folder for each host.
+fn read_har(log: std.json.Cursor) -> Bundle {
+    let b = Bundle { name: "recording" }
+    let .Some(list) = at(log, "entries") else { return b }
+    let parts: u64 = 0
+    let twice: u64 = 0
+    let seen: std.Map<str, bool> = std.Map.new()
+    while true {
+        let one = list.next_elem() catch { std.json.Bad { .. } => { break } }
+        let .Some(entry) = one else { break }
+        let .Some(q) = at(entry, "request") else { continue }
+        let url = one_line(word(q, "url"))
+        let low = curlew.request.lower(url)
+        if is_page_part(entry) || !(low.starts_with("http://") || low.starts_with("https://")) {
+            parts += 1
+            continue
+        }
+        let .Some(method) = curlew.request.method_of(word(q, "method")) else {
+            b.lost.push("${one_line(word(q, "method"))} $url")
+            continue
+        }
+        // An address in a file is a pattern: two braces would be a variable
+        let r = curlew.request.Request { method: method.clone(), url: url.replace("{{", "%7B%7B") }
+        if at(q, "postData") is .Some(post) {
+            let fields = named(post, "params")
+            r.body = word(post, "text").replace("\r\n", "\n")
+            if r.body.is_empty() && !fields.is_empty() { r.body = std.text.join(["${encoded(f.0)}=${encoded(f.1)}" for f in fields], "&") }
+            if word(post, "mimeType").contains("multipart/") {
+                b.lost.push("the form with files of $url")
+                r.body = ""
+            } else if !word(post, "mimeType").is_empty() { r.headers.push(("Content-Type", one_line(word(post, "mimeType")))) }
+        }
+        let same = "$method ${r.url}\n${r.body}"
+        if seen.contains(same) {
+            twice += 1
+            continue
+        }
+        seen.insert(same, true)
+        for h in named(q, "headers") {
+            if is_noise(h.0) || h.0.contains(":") || h.0.contains(" ") || curlew.request.lower(h.0) == "content-type" { continue }
+            let low = curlew.request.lower(h.0)
+            let value = one_line(h.1)
+            let secret = ["auth", "cookie", "key", "token", "secret", "session", "csrf", "xsrf"].find_index({ w => low.contains(w) }).is_some()
+            r.headers.push((h.0.clone(), if secret && !value.is_empty() { hidden(mut b, h.0, value) } else { value }))
+        }
+        let start = (url.find("://") ?? 0) + 3
+        let host_end = url.find_from("/", start) ?? url.len()
+        let path = url[host_end..url.find_from("?", host_end) ?? url.len()].clone()
+        let way = path.trim_matches("/").clone()
+        let name = "${part(url[start..host_end].clone())}/${part("$method ${if way.is_empty() { "/" } else { way }}")}"
+        b.requests.push((free_name(name, [p.0.clone() for p in b.requests]), r))
+    }
+    if parts > 0 { b.lost.push("$parts pictures, scripts and other parts of a page") }
+    if twice > 0 { b.lost.push("$twice repeated requests") }
+    b
+}
+
+test "an API's description in YAML is the same as in JSON" {
+    let text = """
+        # A shop
+        openapi: 3.0.1
+        info: {title: Shop, version: 1.0}
+        servers:
+          - url: https://x.dev/v1
+        paths:
+          /orders/{id}:
+            get:
+              tags: [Orders]
+              summary: "Get an order"
+              description: |
+                Two
+                lines
+              parameters:
+                - &page {name: page, in: query, required: true, schema: {type: integer, default: 2}}
+            post:
+              parameters: [*page]
+              requestBody:
+                content:
+                  application/json:
+                    example: {n: 1, zip: "007", ok: yes, no: null, at: 2024-01-01}
+        """
+    assert is_yaml_api(text) && known(text) && !is_yaml_api("{\"openapi\": 1}") && !is_yaml_api("about openapi: it")
+    let b = read(text)?
+    assert b.name == "Shop" && b.requests.len() == 2
+    assert b.requests[0].0 == "Orders/Get an order" && b.requests[0].1.url == "{{host}}/orders/{{id}}?page=2"
+    assert b.requests[1].1.url.ends_with("?page=2") && b.requests[1].1.body.contains("\"zip\": \"007\"") && b.requests[1].1.body.contains("\"n\": 1") && b.requests[1].1.body.contains("\"at\": \"2024-01-01\"")
+    assert (try read("openapi: 3.0.0\npaths: [")).is_err()
+}
+
+test "a browser's recording keeps the calls and hides the keys" {
+    let text = """
+        {"log": {"version": "1.2", "entries": [
+          {"_resourceType": "script", "request": {"method": "GET", "url": "https://x.dev/a.js", "headers": []}},
+          {"request": {"method": "GET", "url": "https://x.dev/logo", "headers": []}, "response": {"content": {"mimeType": "image/png"}}},
+          {"_resourceType": "fetch", "request": {"method": "GET", "url": "https://x.dev/api/users?page=1", "headers": [{"name": ":path", "value": "/"}, {"name": "Accept", "value": "a/b"}, {"name": "Authorization", "value": "Bearer s3cret"}, {"name": "sec-ch-ua", "value": "x"}]}},
+          {"_resourceType": "fetch", "request": {"method": "GET", "url": "https://x.dev/api/users?page=1", "headers": []}},
+          {"_resourceType": "xhr", "request": {"method": "POST", "url": "https://x.dev/api/users", "headers": [{"name": "authorization", "value": "Bearer s3cret"}, {"name": "Cookie", "value": "a=1"}], "postData": {"mimeType": "application/json", "text": "{\\"n\\": 1}"}}},
+          {"_resourceType": "document", "request": {"method": "POST", "url": "https://y.dev/", "headers": [], "postData": {"mimeType": "application/x-www-form-urlencoded", "params": [{"name": "a b", "value": "1"}]}}}
+        ]}}
+        """
+    assert known(text)
+    let b = read(text)?
+    assert b.requests.len() == 3 && b.lost == ["2 pictures, scripts and other parts of a page", "1 repeated requests"]
+    assert b.requests[0].0 == "x.dev/GET api-users" && b.requests[0].1.to_text() == "GET https://x.dev/api/users?page=1\nAccept: a/b\nAuthorization: {{authorization}}\n"
+    assert b.requests[1].1.to_text() == "POST https://x.dev/api/users\nContent-Type: application/json\nauthorization: {{authorization}}\nCookie: {{cookie}}\n\n{\"n\": 1}\n"
+    assert b.requests[2].0 == "y.dev/POST -" && b.requests[2].1.body == "a%20b=1"
+    assert b.vars == [("authorization", "Bearer s3cret", true), ("cookie", "a=1", true)]
+}
