@@ -142,8 +142,8 @@ fn act(l: curlew.cli.Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, s
 }
 
 /// The window needs a display and tasks, which no other command does.
-fn start(l: curlew.cli.Line) -> u8 needs { std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, curlew.window.Inotify, curlew.window.Mac } fails { curlew.request.Problem, std.sys.IoError } {
-    if l.words.is_empty() && curlew.window.from_finder() {
+fn start(l: curlew.cli.Line) -> u8 needs { std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, curlew.window.Inotify, curlew.window.Mac, curlew.window.Win } fails { curlew.request.Problem, std.sys.IoError } {
+    if l.words.is_empty() && curlew.window.from_desktop() {
         curlew.window.open(curlew.store.open(), "", "", options_of(l))?
         return 0
     }
@@ -176,6 +176,7 @@ pub fn main() -> u8 {
         std.os.Libc,
         curlew.window.Inotify,
         curlew.window.Mac,
+        curlew.window.Win,
         std.tasks.PoolTasks,
         http.DnsLookup,
         http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 262_144 }),

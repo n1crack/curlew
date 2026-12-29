@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center">A small, fast API client for Mac and Linux: a desktop window, a command line<br>and an MCP server for AI agents, in one 4 MB file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
+<p align="center">A small, fast API client for Mac, Linux and Windows: a desktop window, a command line<br>and an MCP server for AI agents, in one 4 MB file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
 <p align="center">
   <a href="https://usecurlew.com">Website</a> ·
@@ -19,6 +19,7 @@
 
 ```sh
 curl -fsSL https://usecurlew.com/install.sh | sh    # Linux, WSL2 and macOS
+irm https://usecurlew.com/install.ps1 | iex         # Windows, in PowerShell
 ```
 
 <img src="docs/assets/demo.gif" width="1200" alt="Curlew's window in use: a saved request is opened and sent, a word is found in its answer, and an address with JSON values is typed and sent.">
@@ -36,20 +37,29 @@ curl -fsSL https://usecurlew.com/install.sh | sh    # Linux, WSL2 and macOS
 
 ## Install
 
+On Linux, WSL2 and a Mac:
+
 ```sh
 curl -fsSL https://usecurlew.com/install.sh | sh
-curlew example.com
 ```
 
-This puts one file in `~/.local/bin` and, on a desktop, adds Curlew to your applications. On a Mac it's `Curlew.app` in `~/Applications`, with the command linked to it. It checks the download's SHA-256 sum and never uses `sudo`. You can [read the script](docs/install.sh) first, or take the file from the [releases](https://github.com/n1crack/curlew/releases) yourself.
+On Windows, in PowerShell:
+
+```powershell
+irm https://usecurlew.com/install.ps1 | iex
+```
+
+Then try `curlew example.com`.
+
+On Linux and a Mac this puts one file in `~/.local/bin` and, on a desktop, adds Curlew to your applications. On a Mac it's `Curlew.app` in `~/Applications`, with the command linked to it. It checks the download's SHA-256 sum and never uses `sudo`. You can read the script first ([Linux and Mac](docs/install.sh), [Windows](docs/install.ps1)), or take the file from the [releases](https://github.com/n1crack/curlew/releases) yourself.
 
 It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, because the program needs no system libraries. HTTPS uses your system's list of trusted certificates (`ca-certificates`).
 
 On a **Mac** it needs an Apple chip and macOS 15 or newer. The window is a real Mac window, with a menu bar and `Cmd` in place of `Ctrl`.
 
-Windows is planned; see the [roadmap](docs/ROADMAP.md).
+On **Windows** it needs a 64-bit Windows 10 or 11. The installer puts Curlew in `%LOCALAPPDATA%\Programs\Curlew`, on your `PATH` and in the Start menu, without an administrator. The program isn't signed yet, so if you download the zip with a browser, SmartScreen may ask before the first start.
 
-To remove it, delete what the installer wrote. Your requests in `~/.config/curlew` and in your projects stay.
+To remove it, delete what the installer wrote. Your requests in `~/.config/curlew` (`%APPDATA%\curlew` on Windows) and in your projects stay.
 
 ```sh
 # Linux
@@ -59,11 +69,16 @@ rm -f ~/.local/share/icons/hicolor/scalable/apps/curlew.svg
 rm -rf ~/.local/bin/curlew ~/Applications/Curlew.app
 ```
 
+```powershell
+# Windows; then take the folder out of your PATH under "Edit environment variables for your account"
+Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Curlew", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Curlew.lnk"
+```
+
 ### Updates
 
 `curlew update` gets the newest version. The window asks GitHub once a day which version is the newest, with an ordinary request that says nothing about you, and shows a button when there is one. Nothing is installed until you click it. Turn it off in Settings under "New versions", or with `CURLEW_UPDATES=off`. On a Mac the menu also has "Check for Updates…".
 
-An update runs the same install script, and replaces the program where it is. It needs `curl` or `wget`.
+An update runs the same install script, and replaces the program where it is. It needs `curl` or `wget`, and on Windows only PowerShell, which is part of it.
 
 <details>
 <summary>Build it yourself</summary>
@@ -76,7 +91,7 @@ cd curlew
 blood build curlew.main -o ./curlew
 ```
 
-`tools/release.sh` builds the static programs of a release, and `tools/mac.sh` the Mac app.
+`tools/release.sh` builds the programs of a release for Linux and Windows, both on Linux, and `tools/mac.sh` the Mac app.
 
 </details>
 
@@ -125,7 +140,7 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **One history.** It also lists what your terminal and your agent sent, the moment they send it.
 - **Your editor is welcome.** Change a request's file there, and the window reads it again.
 
-It draws itself on the CPU, without a browser engine, and only what changed. The first picture is there in about 10 ms. While it waits it uses 8 MB of memory and no CPU; on a Mac with a sharp screen it's 45 MB, and 32 MB after ten seconds without work.
+It draws itself on the CPU, without a browser engine, and only what changed. The first picture is there in about 10 ms. While it waits it uses 8 MB of memory and no CPU; on a Mac with a sharp screen it's 45 MB, and 32 MB after ten seconds without work. On Windows it's 14 MB, and the first picture takes about 100 ms, a third of which Windows needs to start any program.
 
 | Key | What it does |
 |---|---|
@@ -260,7 +275,7 @@ These are medians of version 0.1.0 on Linux x86-64 under WSL2, against a server 
 
 ## What it stores
 
-`~/.local/state/curlew/history.jsonl` holds the time, method, address, status, duration and size of each request. The query string, user name, headers and bodies are left out. A file named `window` beside it holds the window's settings and the names of the open tabs.
+`~/.local/state/curlew/history.jsonl` (`%LOCALAPPDATA%\curlew` on Windows) holds the time, method, address, status, duration and size of each request. The query string, user name, headers and bodies are left out. A file named `window` beside it holds the window's settings and the names of the open tabs.
 
 ## Known limits
 
@@ -269,7 +284,7 @@ These are medians of version 0.1.0 on Linux x86-64 under WSL2, against a server 
 - Answers shown in a terminal or read with `--include` or `--follow` are held in memory, up to 64 MB. Piped ones are streamed.
 - No file uploads, live streams, WebSockets, GraphQL helpers or proxies yet.
 - No way to accept a self-signed certificate yet.
-- On Linux the window needs X11 or XWayland, and scales in whole steps: 100% or 200%. Everywhere it draws Latin, Greek and Cyrillic letters only.
+- On Linux the window needs X11 or XWayland. On Linux and Windows it scales in whole steps, 100% or 200%, so on a screen set to 125% it looks small. Everywhere it draws Latin, Greek and Cyrillic letters only.
 
 ## Feedback
 
@@ -299,10 +314,12 @@ python3 bench/run.py ./curlew --quick
 | `src/mcp.blood` | MCP server |
 | `src/update.blood` | New versions |
 | `src/paint.blood` | Colours, sizes, safe terminal text |
+| `src/win/` | The Windows window, menus and file dialogs, the Start menu's launcher |
 | `src/window/` | The window: X11, drawing, text editing, and what keys and clicks do |
 | `src/mac/` | The Mac's own window, menus and file dialogs |
 | `tests/e2e.py` | The real program against a local server |
 | `tests/mac.py` | The real window on a real Mac |
+| `tests/win.py` | The real window on a real Windows |
 | `tests/screen.py` | A pretend display, so the window is tested without a real one |
 | `tools/` | All checks, the release build, the font baker, the pictures for the docs |
 | `bench/` | Benchmarks, their raw results and charts, and an installer for the other tools |

@@ -9,9 +9,7 @@ pub struct Store { root: str, state: str }
 
 /// The nearest `.curlew` folder above the current one, or the user's own.
 pub fn open() -> Store needs { std.sys.Fs, std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? ".")
-    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
-    let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let (config, state) = folders_for(std.os.windows(), home())
     let s = Store { root: std.path.join(config, "curlew"), state: std.path.join(state, "curlew") }
     if std.sys.Env.var_non_empty("CURLEW_HOME") is .Some(own) {
         s.root = own.clone()
@@ -30,6 +28,19 @@ pub fn open() -> Store needs { std.sys.Fs, std.sys.Env } {
         dir = up
     }
     s
+}
+
+/// The user's own folder.
+pub fn home() -> str needs { std.sys.Env } {
+    if std.os.windows() { if std.sys.Env.var_non_empty("USERPROFILE") is .Some(own) { return own } }
+    std.sys.Env.var("HOME") ?? "."
+}
+
+/// Where this system keeps settings, and what only this machine needs.
+priv fn folders_for(windows: bool, home: str) -> (str, str) needs { std.sys.Env } {
+    let names = if windows { [("APPDATA", "AppData/Roaming"), ("LOCALAPPDATA", "AppData/Local")] } else { [("XDG_CONFIG_HOME", ".config"), ("XDG_STATE_HOME", ".local/state")] }
+    let own = [std.sys.Env.var_non_empty(n.0) ?? std.path.join(home, n.1) for n in names]
+    (own[0].clone(), own[1].clone())
 }
 
 /// Names become paths, so they can't climb out of the store.
@@ -342,6 +353,13 @@ test "the store is the nearest .curlew folder, or the user's own" {
         assert open().state == "/home/ada/.local/state/curlew"
         std.sys.Env.Test.set("CURLEW_HOME", "/own")
         assert open().root == "/own"
+    }
+}
+
+test "on Windows the store is with the settings of other programs" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("APPDATA", "/c/ada/Roaming")
+        assert folders_for(true, "/c/ada") == ("/c/ada/Roaming", "/c/ada/AppData/Local")
     }
 }
 

@@ -187,6 +187,8 @@ pub struct App {
     glide: Option<Glide> = Option.None
     /// The bird is in the bar at the top; a Mac has it in the title bar.
     bird: bool = true
+    /// The system has its own windows for choosing a file.
+    dialogs: bool = false
     /// Only the list and the answer can be hidden; the request always shows.
     answer_off: bool = false
     /// Name in the store, and the text the file has.
@@ -1570,7 +1572,7 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.saved = ""
             a.save()
         }
-        .Import => if a.bird { a.ask(.Import) } else { a.effects.push(.PickFile { save: false, name: "" }) },
+        .Import => if !a.dialogs { a.ask(.Import) } else { a.effects.push(.PickFile { save: false, name: "" }) },
         .Export => {
             a.folder = ""
             a.export()
@@ -1701,7 +1703,7 @@ pub fn App.rest(mut a: App) {
     a.touch_all()
 }
 
-priv fn App.export(mut a: App) { if a.bird { a.ask(.Export) } else { a.effects.push(.PickFile { save: true, name: a.export_name() }) } }
+priv fn App.export(mut a: App) { if !a.dialogs { a.ask(.Export) } else { a.effects.push(.PickFile { save: true, name: a.export_name() }) } }
 
 /// Hides the answer or brings it back; the request takes its room.
 fn App.hide_answer(mut a: App, off: bool) {

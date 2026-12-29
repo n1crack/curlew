@@ -12,15 +12,16 @@ priv const CHANGES: u32 = 0x3c8
 priv const QUIET: i32 = 0x80800
 
 /// Watches a folder; one that doesn't exist is left out. Asking twice changes nothing.
-priv fn watch(fd: std.os.Fd, folder: str) needs { Inotify } {
+priv fn watch(fd: std.os.Fd, folder: str) needs { Inotify, Win } {
     provide { std.mem.Arena } {
         let path = std.ffi.CStr.from_str(folder) catch { std.Malformed { .. } => return }
+        if std.os.target() is .Windows { return Win.watch(path) }
         let _ = (try Inotify.add(fd.borrow().raw_fd(), path, CHANGES)).is_ok()
     }
 }
 
 /// Watches the store: history, environments, and every folder of requests.
-pub fn watch_store(fd: std.os.Fd, s: curlew.store.Store, names: Vec<(str, str, str)>) needs { Inotify } {
+pub fn watch_store(fd: std.os.Fd, s: curlew.store.Store, names: Vec<(str, str, str)>) needs { Inotify, Win } {
     let requests = std.path.join(s.root, "requests")
     for folder in [s.root.clone(), s.state.clone(), std.path.join(s.root, "env"), requests.clone()] { watch(fd, folder) }
     let seen: Vec<str> = []
@@ -32,4 +33,10 @@ pub fn watch_store(fd: std.os.Fd, s: curlew.store.Store, names: Vec<(str, str, s
             seen.push(folder)
         }
     }
+}
+
+/// Where news about files can be read, or -1: Windows sends it as an event.
+fn news_of_files() -> i32 needs { Inotify } {
+    if std.os.target() is .Windows { return -1 }
+    Inotify.start(QUIET) catch { std.os.Errno { .. } => -1 }
 }

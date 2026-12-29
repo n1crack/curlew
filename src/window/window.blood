@@ -60,8 +60,8 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a
 }
 
-pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac } fails { curlew.request.Problem } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
+pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+    let home = curlew.store.home()
     let scale = std.sys.Env.var("CURLEW_SCALE") ?? ""
     let source = curlew.update.source()
     let automatic = curlew.update.is_automatic()
@@ -77,6 +77,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
                 try {
                     let a = first(s, env, name, options, home, scale)?
                     a.bird = false
+                    a.dialogs = true
                     // A Mac knows how sharp its screen is
                     if scale.is_empty() { a.size = 0 }
                     let d = Display.native(title_of(a), a.w, a.h, a.size)
@@ -84,6 +85,27 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
                 }
             }
             Mac.run()
+            std.tasks.Task.join_ok(move talk)
+        }
+        return ended?
+    }
+    if std.os.target() is .Windows {
+        if Win.start() != 0 { fail trouble("Windows gave none") }
+        // The thread that made the window has to run it, so everything else moves aside
+        let ended = scope {
+            let talk = fork {
+                let ended = try {
+                    let a = first(s, env, name, options, home, scale)?
+                    a.dialogs = true
+                    let d = Display.windows(title_of(a), a.w, a.h, a.size)
+                    let fd = std.os.from_raw(-1)
+                    defer std.sys.Net.close_quiet(move fd)
+                    converse(move a, move d, s, fd, options, source, automatic)?
+                }
+                Win.stop()
+                ended
+            }
+            Win.run()
             std.tasks.Task.join_ok(move talk)
         }
         return ended?
@@ -106,7 +128,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
 }
 
 /// Everything between the display's first word and its last.
-priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac } fails { curlew.request.Problem } {
+priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<Done> = std.sync.Channel.new(0)
@@ -115,16 +137,17 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
     defer { let _ = (try std.sys.Poll.close(mut poller)).is_ok() }
     let waker = poller.waker(ANSWER) catch { e => fail lost(e) }
     defer std.sys.Waker.release(move waker)
-    std.sys.Poll.register_fd(mut poller, fd.borrow(), DISPLAY, std.sys.Interest.of(.Readable)) catch { e => fail lost(e) }
+    if !d.shared { std.sys.Poll.register_fd(mut poller, fd.borrow(), DISPLAY, std.sys.Interest.of(.Readable)) catch { e => fail lost(e) } }
 
     // Without file news the window still works; it then looks again when it gets the focus
-    let files = std.os.from_raw(Inotify.start(QUIET) catch { std.os.Errno { .. } => -1 })
+    let files = std.os.from_raw(news_of_files())
     defer std.sys.Net.close_quiet(move files)
-    let _ = (try std.sys.Poll.register_fd(mut poller, files.borrow(), FILES, std.sys.Interest.of(.Readable))).is_ok()
+    if !d.shared { let _ = (try std.sys.Poll.register_fd(mut poller, files.borrow(), FILES, std.sys.Interest.of(.Readable))).is_ok() }
     watch_store(files, s, a.names)
 
     let ended = scope {
         // Requests of different tabs don't wait for each other
+        let ear = fork { listen(waker) }
         let w1 = fork { work(jobs, done, waker, source) }
         let w2 = fork { work(jobs, done, waker, source) }
         let w3 = fork { work(jobs, done, waker, source) }
@@ -136,6 +159,8 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
         let ended = try { run(mut a, mut d, s, fd, files, mut poller, jobs, done, options, automatic)? }
         std.sync.Channel.close(jobs)
         http.ClientReactorCtrl.cancel_all()
+        if std.os.target() is .Windows { Win.stop() }
+        std.tasks.Task.join_ok(move ear)
         std.tasks.Task.join_ok(move w1)
         std.tasks.Task.join_ok(move w2)
         std.tasks.Task.join_ok(move w3)
@@ -170,7 +195,7 @@ priv fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: s
 /// Ten seconds.
 priv const NAP: u64 = 10_000_000_000
 
-priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, mut poller: std.sys.Poller, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac } fails { curlew.request.Problem } {
+priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, mut poller: std.sys.Poller, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let c = Canvas.blank(1, 1, 1)
     let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
@@ -182,15 +207,13 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
     let tabs = (Rect {}, Rect {})
     a.touch_all()
     while true {
-        if !d.outbox.is_empty() {
-            std.sys.Net.send(fd, d.outbox) catch { e => fail lost(e) }
-            d.outbox.clear()
-        }
+        d.flush(fd) catch { e => fail lost(e) }
         events.clear()
         // The picture's memory goes after a while in which nothing happens
         let nap = c.w > 1 && !c.asleep() && a.wait().is_none()
         let _ = std.sys.Poll.wait(mut poller, mut events, if more { .Some(0) } else if nap { .Some(NAP) } else { a.wait() }) catch { e => fail lost(e) }
-        if nap && !more && events.is_empty() {
+        d.hear(mut news)
+        if nap && !more && events.is_empty() && d.inbox.is_empty() {
             c.sleep(d.native)
             if d.native { d.mac_rest() }
             continue
@@ -230,6 +253,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 .Leave => a.moved(-1, -1),
                 .Focus => a.look_again(s, files),
                 .Paste(text) => a.pasted(text),
+                .Files => a.look_again(s, files),
                 .Close => a.run(.Quit),
                 .Expose { area } => if c.asleep() { a.touch_all() } else { d.draw(fd, c, area) catch { e => fail lost(e) } },
                 .Resize { w, h } => if w != c.w || h != c.h || d.scale != c.scale {
@@ -360,8 +384,8 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     .Export { path, folder } => {
                         let news = try {
                             let text = curlew.exchange.write(s, folder, if folder.is_empty() { a.store.clone() } else { folder.clone() })?
-                            // The Mac's own window has asked about a file that is there
-                            if a.bird && (std.sys.Fs.exists(path) ?? false) { "$path is already there. Nothing was written" } else {
+                            // The system's own window has asked about a file that is there
+                            if !a.dialogs && (std.sys.Fs.exists(path) ?? false) { "$path is already there. Nothing was written" } else {
                                 std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
                                 "Exported to $path"
                             }
@@ -557,7 +581,7 @@ priv fn store_label(root: str) -> str {
 }
 
 /// Something in the store may have changed.
-priv fn App.look_again(mut a: App, s: curlew.store.Store, files: std.os.Fd) needs { std.sys.Fs, Inotify } {
+priv fn App.look_again(mut a: App, s: curlew.store.Store, files: std.os.Fd) needs { std.sys.Fs, Inotify, Win } {
     a.refresh(s)
     watch_store(files, s, a.names)
     if !a.name.is_empty() { if (try s.load(a.name)) is .Ok(r) { a.reread(r) } }

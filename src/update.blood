@@ -6,8 +6,9 @@ pub struct Source { latest: str, script: str, from: str = "" }
 
 pub fn source() -> Source needs { std.sys.Env } {
     let own = std.sys.Env.var("CURLEW_UPDATES") ?? ""
-    if own.starts_with("http") { return Source { latest: "$own/latest", script: "$own/install.sh", from: own } }
-    Source { latest: "https://github.com/n1crack/curlew/releases/latest", script: "https://usecurlew.com/install.sh" }
+    let script = if std.os.windows() { "install.ps1" } else { "install.sh" }
+    if own.starts_with("http") { return Source { latest: "$own/latest", script: "$own/$script", from: own } }
+    Source { latest: "https://github.com/n1crack/curlew/releases/latest", script: "https://usecurlew.com/$script" }
 }
 
 /// Curlew looks by itself, unless CURLEW_UPDATES is `off`.
@@ -51,11 +52,34 @@ priv const PLACE: str = """
     exec sh -c "$$1"
     """
 
+/// The same on Windows, before the installer's own text. A program that runs can be renamed there, but not replaced.
+priv const WINDOWS_PLACE: str = """
+    $$me = (Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$$PID").ParentProcessId).Path
+    if ((Split-Path $$me -Leaf) -ne 'curlew.exe') { [Console]::Error.WriteLine("$$me isn't named curlew.exe, so it stays as it is"); exit 1 }
+    $$env:CURLEW_BIN = Split-Path $$me
+
+    """
+
+/// The program that runs the installer, and what it needs to hear.
+priv fn runner(windows: bool, script: str, from: str) -> (str, Vec<str>) {
+    if !windows { return ("/bin/sh", ["-c", PLACE, "curlew", script.clone(), from.clone()]) }
+    let place = if from.is_empty() { "" } else { "$$env:CURLEW_FROM = '${std.text.replace(from, "'", "''")}'\n" }
+    ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$WINDOWS_PLACE$place$script"])
+}
+
+test "the installer hears where to look, whatever is in the address" {
+    let (program, args) = runner(true, "go", "http://x/it's")
+    assert program == "powershell.exe"
+    assert args[3].ends_with("$$env:CURLEW_FROM = 'http://x/it''s'\ngo")
+    assert runner(false, "go", "").0 == "/bin/sh"
+}
+
 pub fn install(s: Source) needs { http.Client, std.sys.Clock, std.sys.Process } fails { curlew.request.Problem } {
     let a = curlew.send.send(curlew.request.Request { url: s.script.clone() }, curlew.send.Options { follow: true })?
     let script = std.text.from_utf8_lossy(a.body)
-    if a.status != 200 || !script.starts_with("#!/bin/sh") { fail curlew.request.problem("Can't get the installer from ${s.script}") }
-    let run = std.sys.Command { args: ["-c", PLACE, "curlew", script, s.from.clone()], timeout_ns: 300_000_000_000, ..std.sys.command("/bin/sh") }
+    if a.status != 200 || !script.starts_with(if std.os.windows() { "# Installs Curlew" } else { "#!/bin/sh" }) { fail curlew.request.problem("Can't get the installer from ${s.script}") }
+    let (program, args) = runner(std.os.windows(), script, s.from)
+    let run = std.sys.Command { args, timeout_ns: 300_000_000_000, ..std.sys.command(program) }
     let out = std.sys.Process.run_status(run) catch { std.sys.IoError { kind, .. } => fail curlew.request.problem("Can't run the installer: ${kind.message()}") }
     if !(out.status is .Code { code: 0 }) {
         let said = out.stderr.trim().clone()

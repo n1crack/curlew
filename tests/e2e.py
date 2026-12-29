@@ -5,7 +5,10 @@
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
-import pathlib, gzip, http.server, json, os, pty, random, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import pathlib, gzip, http.server, json, os, random, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+
+try: import pty
+except ImportError: pty = None  # Windows; tests/win.py looks at the window there
 
 from screen import Screen
 
@@ -76,6 +79,7 @@ class Base(unittest.TestCase):
     def echo(self, *args, **more): return json.loads(self.run_it(*args, **more).stdout)
 
     def in_terminal(self, *args):
+        if not pty: self.skipTest("needs a Unix terminal")
         main, side = pty.openpty()
         child = subprocess.Popen([PROGRAM, *args], stdin=side, stdout=side, stderr=side, env=self.env)
         os.close(side)
@@ -142,7 +146,7 @@ class Commands(Base):
         child.stdout.close()
         errors = child.stderr.read()
         child.stderr.close()
-        self.assertIn(child.wait(30), (0, -signal.SIGPIPE))
+        self.assertIn(child.wait(30), (0, -getattr(signal, "SIGPIPE", 0)))
         self.assertEqual(errors, b"")
 
     def test_redirects_only_with_follow(self):

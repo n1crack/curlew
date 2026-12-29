@@ -1,0 +1,65 @@
+/// The display on Windows: the same `Display`, talking to src/win/window.c.
+///
+/// It uses the messages of mac.blood. They wait in memory, and pictures go straight to the screen.
+namespace curlew.window
+
+@target(os: "windows")
+shareable extern service Win {
+    fn start() -> i32 = "curlew_win_start"
+    fn run() = "curlew_win_run"
+    fn wait() -> i32 = "curlew_win_wait"
+    fn take(mut to: [u8]) -> i32 = "curlew_win_take"
+    fn tell(messages: [u8]) = "curlew_win_tell"
+    fn draw(rows: [u8], wide: i32, high: i32, x: i32, y: i32, w: i32, h: i32) = "curlew_win_draw"
+    fn stop() = "curlew_win_stop"
+    fn from_explorer() -> i32 = "curlew_win_from_explorer"
+    fn watch(path: std.ffi.CStr) = "curlew_win_watch"
+}
+
+/// A window of `w` by `h` points, with the title bar that Windows gives every window.
+pub fn Display.windows(title: str, w: i64, h: i64, scale: i64) -> Display {
+    let d = Display.native(title, w, h, scale)
+    d.shared = true
+    d.top = 0
+    d
+}
+
+/// Wakes the window's loop when Windows has something to say.
+fn listen(waker: std.sys.Waker) needs { Win } {
+    if std.os.target() is .Windows { while Win.wait() != 0 { waker.wake() } }
+}
+
+/// Takes what Windows said, without waiting.
+fn Display.hear(mut d: Display, mut room: std.bytes.Bytes) needs { Win } {
+    if !(std.os.target() is .Windows) || !d.shared { return }
+    while true {
+        let n = Win.take(mut room.slice_mut(0, room.len())).to_u64()
+        if n == 0 { return }
+        d.inbox.push_bytes(room.view_range(0, n))
+    }
+}
+
+/// Everything in the outbox goes to the display.
+fn Display.flush(mut d: Display, fd: std.os.Fd) needs { std.sys.Net, Win } fails { std.sys.IoError } {
+    if d.outbox.is_empty() { return }
+    if std.os.target() is .Windows && d.shared { Win.tell(d.outbox.view_of()) } else { std.sys.Net.send(fd, d.outbox)? }
+    d.outbox.clear()
+}
+
+fn win_draw(c: Canvas, r: Rect) needs { Win } {
+    if std.os.target() is .Windows { Win.draw(c.rows(r.y, r.h), (c.w * c.scale).to_i32(), (c.h * c.scale).to_i32(), r.x.to_i32(), r.y.to_i32(), r.w.to_i32(), r.h.to_i32()) }
+}
+
+test "messages of Windows have no title bar of ours above them" {
+    let d = Display.windows("t", 1200, 760, 0)
+    d.inbox.push_bytes([0, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0])
+    assert d.greeting() == .Some(true)
+    assert d.scale == 1
+    d.inbox.push_bytes([5, 0, 0, 0, 8, 0, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0])
+    let .Some(.Move { x, y }) = d.next() else { assert false }
+    assert x == 7 && y == 9
+    d.inbox.push_bytes([14, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0])
+    let .Some(.Expose { area }) = d.next() else { assert false }
+    assert area == rect(1, 2, 4, 5)
+    assert d.next() is .Some(.Files)
+}

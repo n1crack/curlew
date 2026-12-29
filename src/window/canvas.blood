@@ -124,6 +124,12 @@ pub fn Canvas.row(c: Canvas, x: i64, y: i64, w: i64) -> [u8] {
     c.px.view_range(from, from + (w * 4).to_u64())
 }
 
+/// `h` whole rows of real pixels.
+pub fn Canvas.rows(c: Canvas, y: i64, h: i64) -> [u8] {
+    let row = (c.w * c.scale * 4).to_u64()
+    c.px.view_range(y.to_u64() * row, (y + h).to_u64() * row)
+}
+
 pub fn Canvas.pixel(c: Canvas, x: i64, y: i64) -> u32 {
     let at = ((y * c.w * c.scale + x) * 4).to_u64()
     let p = c.px.view_of()

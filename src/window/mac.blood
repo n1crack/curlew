@@ -11,12 +11,15 @@ shareable extern service Mac {
     fn forget(mut bytes: [u8]) = "curlew_mac_forget"
 }
 
-/// Started from Finder or the Dock, where nobody can type `window`.
-pub fn from_finder() -> bool needs { Mac } { std.os.target() is .MacOs && Mac.from_finder() != 0 }
+/// Started from Finder, the Dock or Explorer, where nobody can type `window`.
+pub fn from_desktop() -> bool needs { Mac, Win } {
+    if std.os.target() is .MacOs { return Mac.from_finder() != 0 }
+    std.os.target() is .Windows && Win.from_explorer() != 0
+}
 
 /// A window of `w` by `h` points. It appears once the Mac has said hello.
 pub fn Display.native(title: str, w: i64, h: i64, scale: i64) -> Display {
-    Display { inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), title: title.clone(), scale, w, h, native: true }
+    Display { inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), title: title.clone(), scale, w, h, native: true, top: TITLE }
 }
 
 fn Display.tell(mut d: Display, kind: u32, data: [u8]) {
@@ -82,7 +85,7 @@ priv fn mac_key(code: i64, text: str) -> Key {
 fn Display.mac_next(mut d: Display) -> Option<Event> {
     while d.heard() is .Some((kind, m)) {
         let x = number(m, 0) / d.scale
-        let y = number(m, 1) / d.scale - TITLE
+        let y = number(m, 1) / d.scale - d.top
         match kind {
             1 => {
                 d.w = number(m, 0)
@@ -104,6 +107,8 @@ fn Display.mac_next(mut d: Display) -> Option<Event> {
             10 => return .Some(.Wheel { x, y, by: number(m, 2) }),
             11 => return .Some(.Picked(number(m, 0).to_u64())),
             12 => return .Some(.File { save: number(m, 0) == 1, path: std.text.from_utf8_lossy(m.view_range(std.num.min(4, m.len()), m.len())) }),
+            13 => return .Some(.Files),
+            14 => return .Some(.Expose { area: rect(x, y, number(m, 2) / d.scale + 1, number(m, 3) / d.scale + 1) }),
             _ => {}
         }
     }

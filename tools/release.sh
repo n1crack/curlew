@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds what a release needs: tools/release.sh FOLDER
-# Two static programs that run on any Linux, x86-64 and ARM64, packed with their licences, and SHA256SUMS.
+# Two static programs that run on any Linux, x86-64 and ARM64, the one for Windows (tools/windows.sh), and SHA256SUMS.
 # Needs Ubuntu 26.04 or a Debian with the same packages; they are unpacked in a temporary folder, not installed.
 set -eu
 cd "$(dirname "$0")/.."
@@ -56,5 +56,6 @@ BLOOD_CPU=x86-64-v2 BLOOD_CC=$work/cc-x86_64/clang BLOOD_MUSL_SYSROOT=$work/x86_
 BLOOD_CPU=generic BLOOD_CC=$work/cc-aarch64/clang BLOOD_MUSL_SYSROOT=$work/aarch64 blood build curlew.main --target aarch64-unknown-linux-musl -o "$work/curlew-aarch64"
 pack x86_64
 pack aarch64
-(cd "$out" && sha256sum curlew-linux-*.tar.gz > SHA256SUMS)
+tools/windows.sh "$out"
+(cd "$out" && sha256sum curlew-linux-*.tar.gz curlew-windows-*.zip > SHA256SUMS)
 ls -l "$out"

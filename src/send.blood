@@ -88,8 +88,33 @@ priv fn method(name: str) -> http.Method {
     }
 }
 
+/// Letters outside ASCII and spaces in the way of an address, as `%C5%9F`. The host stays as it is.
+priv fn encoded(url: str) -> str {
+    let from: u64 = if (try url.find("://")) is .Ok(at) { at + 3 } else { 0 }
+    while from < url.len() && url.byte(from) != '/' && url.byte(from) != '?' { from += 1 }
+    let out = url[..from].clone()
+    let kept = from
+    for i in from..url.len() {
+        let b = url.byte(i)
+        if b > 32 && b < 127 { continue }
+        if i > kept { out.push(url[kept..i]) }
+        out.push("%")
+        for half in [b >> 4, b & 15] { out.push("0123456789ABCDEF"[half.to_u64()..half.to_u64() + 1]) }
+        kept = i + 1
+    }
+    if kept < url.len() { out.push(url[kept..]) }
+    out
+}
+
+test "an address can have any letter" {
+    assert encoded("https://x.dev/şu yol?q=é&a=%20") == "https://x.dev/%C5%9Fu%20yol?q=%C3%A9&a=%20"
+    assert encoded("http://localhost:80") == "http://localhost:80"
+    assert encoded("https://x.dev?a=ı") == "https://x.dev?a=%C4%B1"
+    assert encoded("http://x/ışık") == "http://x/%C4%B1%C5%9F%C4%B1k"
+}
+
 priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fails { http.InvalidHeader } {
-    let q = http.ClientRequest.new(method(r.method), r.url)
+    let q = http.ClientRequest.new(method(r.method), encoded(r.url))
         .with_timeout(http.ClientTimeout { connect_ms: std.num.min(o.timeout_ms, 10_000), headers_ms: o.timeout_ms, total_ms: o.timeout_ms, idle_ms: o.timeout_ms })
         .with_max_response_bytes(o.max_bytes)
     if !r.body.is_empty() { q = q.with_bytes_body(std.bytes.of_str(r.body)) }

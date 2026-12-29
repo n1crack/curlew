@@ -27,6 +27,8 @@ pub enum Event {
     Picked(u64),
     /// A file that was chosen, or dropped on the window.
     File { save: bool, path: str },
+    /// Something in the store changed; elsewhere that comes on its own socket.
+    Files,
     Close,
 }
 
@@ -58,8 +60,12 @@ pub struct Display {
     /// The window's size in real pixels.
     pub w: i64
     pub h: i64
-    /// A Mac's own window; see mac.blood.
+    /// The system's own window, on a Mac or Windows; see mac.blood.
     priv native: bool = false
+    /// Its other side is in this process; see win.blood.
+    priv shared: bool = false
+    /// Real rows of the picture above 0, in our pixels.
+    priv top: i64 = 0
     /// The Mac screen's own scale.
     priv backing: i64 = 1
     priv title: str
@@ -277,9 +283,10 @@ priv fn icon_pixels() -> std.bytes.Bytes {
 }
 
 /// Sends part of the picture. Large parts go in several strips, because one request has a size limit.
-pub fn Display.draw(mut d: Display, fd: std.os.Fd, c: Canvas, area: Rect) needs { std.sys.Net } fails { std.sys.IoError } {
+pub fn Display.draw(mut d: Display, fd: std.os.Fd, c: Canvas, area: Rect) needs { std.sys.Net, Win } fails { std.sys.IoError } {
     let r = c.real(area.meet(c.all()))
     if r.is_empty() || !d.ready { return }
+    if d.shared { return win_draw(c, r) }
     if d.native { return d.mac_draw(fd, c, r)? }
     let most = std.num.max((d.most - 24) / (r.w.to_u64() * 4), 1).to_i64()
     let y = r.y

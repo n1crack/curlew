@@ -5,9 +5,11 @@ Package {
     toolchain: "0.0.25"
     entry: "curlew.main"
     ffi: Ffi {
-        symbols: ["inotify_init1", "inotify_add_watch", "curlew_mac_*"]
+        symbols: ["inotify_init1", "inotify_add_watch", "curlew_mac_*", "curlew_win_*"]
+        windows: Link { c_sources: ["src/win/window.c"], libs: ["user32", "gdi32", "shell32", "comdlg32", "dwmapi"] }
         macos: Link { c_sources: ["src/mac/window.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "CoreServices", "IOSurface", "QuartzCore"] }
     }
+    windows: Windows { icon: "src/win/icon.ico", product: "Curlew", description: "Curlew", company: "Curlew", copyright: "MIT license" }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]
