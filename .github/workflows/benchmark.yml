@@ -6,27 +6,27 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: benchmark
-  cancel-in-progress: false
+# Stops when a command before a pipe fails
+defaults:
+  run:
+    shell: bash
 
 jobs:
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env:
-      BLOOD_VERSION: 0.0.25
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blood
+      - name: Get the newest release, and the first one to compare with
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Build Curlew
-        run: blood pkg fetch && blood build curlew.main -o ./curlew
+          for v in "$(gh release view --json tagName -q .tagName)" v0.1.0; do
+            gh release download "$v" -p curlew-linux-x86_64.tar.gz -p SHA256SUMS -D "$RUNNER_TEMP/$v"
+            (cd "$RUNNER_TEMP/$v" && sha256sum -c --ignore-missing SHA256SUMS && tar -xzf curlew-linux-x86_64.tar.gz)
+            [ -e curlew ] || cp "$RUNNER_TEMP/$v/curlew-linux-x86_64/curlew" curlew
+          done
+          ./curlew --version
       - name: Install the other tools
         run: bench/tools.sh "$RUNNER_TEMP/tools"
       - name: Measure
@@ -35,6 +35,14 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           PATH="$RUNNER_TEMP/tools/bin:$PATH" systemd-run --user --scope -p Delegate=yes \
             "$RUNNER_TEMP/tools/python/bin/python" -u bench/run.py ./curlew --benchexec --out results | tee results.txt
+      - name: Measure the window
+        run: |
+          python3 tools/window.py ./curlew | tee -a results.txt
+          python3 tools/window.py ./curlew 1600x900 | tee -a results.txt
+      - name: Measure the first release
+        run: |
+          echo "Version 0.1.0 on the same machine:" >> results.txt
+          PATH=/usr/bin:/bin python3 bench/run.py "$RUNNER_TEMP/v0.1.0/curlew-linux-x86_64/curlew" | tee -a results.txt
       - name: Summary
         run: |
           { echo '```'; cat results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
