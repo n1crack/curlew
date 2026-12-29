@@ -57,7 +57,7 @@ priv fn on(first: bool) -> u64 { if first { 0 } else { 1 } }
 
 pub fn App.settings(a: App) -> Vec<Setting> {
     let out: Vec<Setting> = [
-        Setting { name: "Theme", note: "The colours of the window", choices: ["Dark", "Light"], on: on(a.dark) },
+        Setting { name: "Theme", note: "The colours of the window", choices: ["System", "Dark", "Light"], on: if a.system { 0 } else { 1 + on(a.dark) } },
         Setting { name: "Requests", note: "Edit them in parts, or as the text of their file", choices: ["Parts", "Text"], on: on(a.grid) },
         Setting { name: "Long lines", note: "In an answer that is wider than the window", choices: ["Wrap", "Run on"], on: on(a.wrap) },
         Setting { name: "Redirects", note: "When an answer points to another address", choices: ["Follow", "Stop"], on: on(a.follow) },
@@ -74,6 +74,11 @@ pub fn App.choose_setting(mut a: App, i: u64, to: u64) {
     a.setting = i
     a.touch_all()
     if all[i].on == to { return }
+    if i == 0 {
+        a.system = to == 0
+        if a.system { a.dark = a.dark_outside } else { a.dark = to == 1 }
+        return a.effects.push(.Settings)
+    }
     if i == 4 {
         a.looks = to == 0
         return a.effects.push(.Settings)
@@ -81,6 +86,14 @@ pub fn App.choose_setting(mut a: App, i: u64, to: u64) {
     a.run([Cmd.Theme, Cmd.Grid, Cmd.Wrap, Cmd.Follow, Cmd.Update, if to == 1 { Cmd.Larger } else { Cmd.Smaller }][i])
     // The page shows what changed already
     a.say("")
+}
+
+/// The system is dark or light now.
+pub fn App.outside(mut a: App, dark: bool) {
+    a.dark_outside = dark
+    if !a.system || a.dark == dark { return }
+    a.dark = dark
+    a.touch_all()
 }
 
 /// A choice of a setting; they stand at the right of a column that doesn't get too wide.
@@ -130,7 +143,14 @@ test "pages are tabs that go back to where they came from" {
     a.run(.Settings)
     assert a.tab_count() == 3 && a.tab == 1 && a.tab_label(1).1 == "Settings" && a.name.is_empty()
     a.key(.Enter, Mods {})
+    assert !a.dark && !a.system
+    a.key(.Enter, Mods {})
+    assert a.system && a.dark
+    a.outside(false)
     assert !a.dark
+    a.choose_setting(0, 1)
+    a.outside(false)
+    assert a.dark
     a.choose_setting(3, 1)
     assert !a.follow && a.effects.len() > 0
     // What needs a request says so

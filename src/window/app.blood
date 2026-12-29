@@ -133,6 +133,14 @@ pub struct App {
     w: i64
     h: i64
     dark: bool = true
+    /// The theme is the system's, which was this the last time it said so.
+    system: bool = false
+    dark_outside: bool = true
+    /// What isn't saved is kept for next time, and when that is due.
+    keeps: bool = false
+    calm_at: u64 = 0
+    /// Someone chose to lose it.
+    dropped: bool = false
     /// Events of the answer on show are still arriving.
     flows: bool = false
     /// 1 or 2; 0 follows the display.
@@ -959,6 +967,7 @@ pub fn age(at: str, wall: i64) -> str {
 
 pub fn App.wait(a: App) -> Option<u64> {
     if a.glide.is_some() || !a.tabs_from.is_empty() { return .Some(8_000_000) }
+    if a.calm_at > a.now && !(a.state is .Sending) && a.check_at == 0 && !(a.peek.is_some() && a.peek_at > 0) { return .Some(a.calm_at - a.now) }
     if a.peek.is_some() && a.peek_at > 0 { return .Some(std.num.min(std.num.max(a.peek_at, a.now + 1_000_000) - a.now, 100_000_000)) }
     if a.check_at > 0 { return .Some(std.num.min(std.num.max(a.check_at, a.now + 1_000_000) - a.now, 100_000_000)) }
     if !(a.state is .Sending) { if a.shows_ages() { .Some(a.aged + MINUTE - std.num.min(a.now, a.aged + MINUTE - 1)) } else { .None } } else if a.slow { .Some(100_000_000) } else { .Some(a.started + 300_000_000 - std.num.min(a.now, a.started + 299_000_000)) }
@@ -1000,7 +1009,7 @@ pub fn App.show(mut a: App, name: str, r: curlew.request.Request) {
     }
 }
 
-priv fn App.set(mut a: App, method: str, line: str, sheet: str) {
+fn App.set(mut a: App, method: str, line: str, sheet: str) {
     a.method = method.clone()
     a.line = Edit.of(line)
     a.sheet = Edit {}
@@ -1568,6 +1577,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         }
         .Theme => {
             a.dark = !a.dark
+            a.system = false
             a.effects.push(.Settings)
         }
         .Larger | .Smaller => {

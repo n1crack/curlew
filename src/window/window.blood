@@ -14,6 +14,7 @@ priv const INSTALL: u64 = 1_000_000_001
 priv const DISPLAY: std.sys.Token = std.sys.Token { raw: 1 }
 priv const ANSWER: std.sys.Token = std.sys.Token { raw: 2 }
 priv const FILES: std.sys.Token = std.sys.Token { raw: 3 }
+priv const DESK: std.sys.Token = std.sys.Token { raw: 4 }
 
 priv fn trouble(text: str) -> curlew.request.Problem { curlew.request.problem("Can't open the window: $text") }
 priv fn lost(e: std.sys.IoError) -> curlew.request.Problem { trouble("the display closed the connection (${e.kind.message()})") }
@@ -32,7 +33,11 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a.store = store_label(s.root)
     a.home = if std.sys.Fs.exists("$home/Downloads") ?? false { "$home/Downloads" } else { home.clone() }
     let kept = s.settings()
-    a.dark = (kept.get("theme") ?? "dark") != "light"
+    let theme = kept.get("theme") ?? "system"
+    a.system = theme == "system"
+    // The system says it in a moment. Until then it is what it was last time
+    a.dark_outside = kept.get("outside") != Option.Some("light")
+    a.dark = if a.system { a.dark_outside } else { theme != "light" }
     a.size = match if scale.is_empty() { kept.get("size") ?? "" } else { scale.clone() } { "1" => 1, "2" | "3" => 2, _ => 0 }
     a.rail_w = std.text.parse_i64(kept.get("rail") ?? "") ?? 0
     a.card_w = std.text.parse_i64(kept.get("card") ?? "") ?? 0
@@ -55,10 +60,29 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
         // Opening them brought their collections
         let only = kept.get("only") ?? ""
         a.show_only(if a.collections().find_index({ f => f == only }) is .Some(_) { only } else { "" })
+        a.take_drafts([d.clone() for d in drafts_in(s.drafts()) if d.root == s.root])
+        a.keeps = true
         a.effects.clear()
         a.tabs_from.clear()
     }
     a
+}
+
+priv fn drafts_in(text: str) -> Vec<Draft> {
+    let out: Vec<Draft> = []
+    for line in text.lines() { if (try std.json.decode<Draft>(line)) is .Ok(d) { out.push(d.clone()) } }
+    out
+}
+
+/// Writes what isn't saved, if it's something else than `last`. Gives what is in the file now.
+priv fn App.keep_drafts(a: App, s: curlew.store.Store, last: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let own = if a.dropped { [] } else { a.drafts(s.root) }
+    let text = std.text.join(["${std.json.encode(d)}\n" for d in own], "")
+    if text == last { return text }
+    // Other projects have theirs in the same file
+    let others = std.text.join(["${std.json.encode(d)}\n" for d in drafts_in(s.drafts()) if d.root != s.root], "")
+    s.keep_drafts("$others$text")?
+    text
 }
 
 pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
@@ -75,6 +99,8 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
             let talk = fork {
                 let fd = std.os.from_raw(end)
                 defer std.sys.Net.close_quiet(move fd)
+                let nobody = std.os.from_raw(-1)
+                defer std.sys.Net.close_quiet(move nobody)
                 try {
                     let a = first(s, env, name, options, home, scale)?
                     a.bird = false
@@ -82,7 +108,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
                     // A Mac knows how sharp its screen is
                     if scale.is_empty() { a.size = 0 }
                     let d = Display.native(title_of(a), a.w, a.h, a.size)
-                    converse(move a, move d, s, fd, options, source, automatic)?
+                    converse(move a, move d, s, fd, nobody, options, source, automatic)?
                 }
             }
             Mac.run()
@@ -101,7 +127,9 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
                     let d = Display.windows(title_of(a), a.w, a.h, a.size)
                     let fd = std.os.from_raw(-1)
                     defer std.sys.Net.close_quiet(move fd)
-                    converse(move a, move d, s, fd, options, source, automatic)?
+                    let nobody = std.os.from_raw(-1)
+                    defer std.sys.Net.close_quiet(move nobody)
+                    converse(move a, move d, s, fd, nobody, options, source, automatic)?
                 }
                 Win.stop()
                 ended
@@ -125,11 +153,13 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
     let d = Display.new(title_of(a), a.w, a.h, a.size, cookie(number))
     let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { kind, .. } => fail trouble("display $show: ${kind.message()}") }
     defer std.sys.Net.close_quiet(move fd)
-    converse(move a, move d, s, fd, options, source, automatic)?
+    let desk = ask_desk()
+    defer std.sys.Net.close_quiet(move desk)
+    converse(move a, move d, s, fd, desk, options, source, automatic)?
 }
 
 /// Everything between the display's first word and its last.
-priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, desk: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<Done> = std.sync.Channel.new(0)
@@ -148,6 +178,8 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
     defer std.sys.Net.close_quiet(move files)
     if !d.shared { let _ = (try std.sys.Poll.register_fd(mut poller, files.borrow(), FILES, std.sys.Interest.of(.Readable))).is_ok() }
     watch_store(files, s, a.names)
+    // Without a desktop this just fails
+    let _ = (try std.sys.Poll.register_fd(mut poller, desk.borrow(), DESK, std.sys.Interest.of(.Readable))).is_ok()
 
     let ended = scope {
         // Requests of different tabs don't wait for each other
@@ -160,7 +192,7 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
         let w6 = fork { work(s.base, gone, jobs, done, waker, source) }
         let w7 = fork { work(s.base, gone, jobs, done, waker, source) }
         let w8 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let ended = try { run(mut a, mut d, s, fd, files, mut poller, gone, jobs, done, options, automatic)? }
+        let ended = try { run(mut a, mut d, s, fd, files, desk, mut poller, gone, jobs, done, options, automatic)? }
         std.sync.Channel.close(jobs)
         http.ClientReactorCtrl.cancel_all()
         if std.os.target() is .Windows { Win.stop() }
@@ -206,10 +238,12 @@ priv fn work(base: str, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<J
 /// Ten seconds.
 priv const NAP: u64 = 10_000_000_000
 
-priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, desk: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let c = Canvas.blank(1, 1, 1)
     let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
+    let outside = Desk { inbox: std.bytes.Bytes.new() }
+    let drafts = "?"
     let greeted = false
     let more = false
     let id: u64 = 0
@@ -240,6 +274,17 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 while (std.os.Fd.read(files, mut news) catch { std.os.Errno { .. } => 0 }) > 0 {}
                 a.look_again(s, files)
             }
+            if e.token.raw == DESK.raw {
+                let got = std.sys.Net.recv_upto(desk, mut outside.inbox, 65_536) ?? 0
+                // Without the bus it stays as it is
+                if got == 0 { let _ = (try std.sys.Poll.deregister_fd(mut poller, desk.borrow())).is_ok() }
+                if outside.heard() is .Some(dark) { a.turned(dark) }
+            }
+        }
+        if a.calm_at > 0 && a.now >= a.calm_at {
+            a.calm_at = 0
+            // A full disk is no reason to interrupt; the window asks when it's closed
+            drafts = a.keep_drafts(s, drafts) catch { std.sys.IoError { .. } => drafts.clone() }
         }
         if !greeted {
             let .Some(welcome) = d.greeting() else { continue }
@@ -250,7 +295,9 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
         // What a key set off comes before the next key: a request that opens gets what is typed after it
         while a.effects.is_empty() {
             let .Some(e) = d.next() else { break }
+            if e is .Key { .. } || e is .Press { .. } || e is .Paste(_) { a.stir() }
             match e {
+                .Dark(dark) => a.turned(dark),
                 .Key { key, mods } => a.key(key, mods),
                 .Press { x, y, button, mods } => a.pressed(x, y, button, mods),
                 .Release { x, y } => {
@@ -343,7 +390,17 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             let work: Vec<Effect> = std.mem.take(mut a.effects)
             for e in move work {
                 match move e {
-                    .Quit => return,
+                    .Quit => {
+                        if a.keeps {
+                            let _ = a.keep_drafts(s, drafts) catch { std.sys.IoError { path, kind } => {
+                                a.keeps = false
+                                a.say("$path: ${kind.message()}")
+                                a.leave_ask()
+                                continue
+                            } }
+                        }
+                        return
+                    }
                     .LookUp => { let _ = jobs.try_send(Job { id: LOOK_UP, request: curlew.request.Request {}, options }) }
                     .Install => { let _ = jobs.try_send(Job { id: INSTALL, request: curlew.request.Request {}, options }) }
                     .Settings => {
@@ -361,7 +418,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.touch_all()
                         }
                         let (open, at) = a.open_names()
-                        let text = "theme = ${if a.dark { "dark" } else { "light" }}\n${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
+                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
                         s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
                     }
                     .Cancel => {
@@ -596,6 +653,12 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             }
         }
     }
+}
+
+/// Remembers it for the first picture of next time.
+priv fn App.turned(mut a: App, dark: bool) {
+    if dark != a.dark_outside { a.effects.push(.Settings) }
+    a.outside(dark)
 }
 
 priv fn title_of(a: App) -> str { if a.page != .Request { "${page_name(a.page)} - Curlew" } else if a.name.is_empty() { "Curlew" } else { "${a.name} - Curlew" } }

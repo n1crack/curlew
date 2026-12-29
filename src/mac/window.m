@@ -15,7 +15,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-enum { HELLO, SIZE, KEY, PRESS, RELEASE, MOVE, LEAVE, FOCUS, PASTED, CLOSE, WHEEL, PICKED, FILE_AT };  // To Curlew
+enum { HELLO, SIZE, KEY, PRESS, RELEASE, MOVE, LEAVE, FOCUS, PASTED, CLOSE, WHEEL, PICKED, FILE_AT, LOOK = 15 };  // To Curlew
 enum { OPEN, DRAW, TITLE, COPY, PASTE, CURSOR, MENU, ASK_FILE, TABS, REST };                                 // From Curlew
 enum { SHIFT = 1, CTRL = 2, ALT = 4 };
 enum { TEXT, ENTER, TAB, ESCAPE, BACK, DELETE, LEFT, RIGHT, UP, DOWN, HOME, END, PAGE_UP, PAGE_DOWN, FUNCTION = 100 };
@@ -55,6 +55,12 @@ static void tell(uint32_t kind, const int32_t *numbers, uint32_t count, NSString
     if (count) [all appendBytes:numbers length:count * 4];
     if (bytes) [all appendData:bytes];
     put(all.bytes, all.length);
+}
+
+/// Whether the Mac is dark or light. The window's own appearance follows its picture, so that doesn't say it.
+static void tell_look(void) {
+    NSString *style = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"];
+    tell(LOOK, (int32_t[]){[style isEqualToString:@"Dark"]}, 1, nil);
 }
 
 static void key(int code, int mods, NSString *text) { tell(KEY, (int32_t[]){mods, code}, 2, text); }
@@ -497,6 +503,11 @@ static NSMenu *menu(NSString *title) {
     arrived = [NSCondition new];
     [self menus];
     tell(HELLO, (int32_t[]){NSScreen.mainScreen.backingScaleFactor >= 1.5 ? 2 : 1}, 1, nil);
+    tell_look();
+    [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"AppleInterfaceThemeChangedNotification" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *news) {
+        // The new setting can be a moment behind the news
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ tell_look(); });
+    }];
     [NSThread detachNewThreadWithBlock:^{ [self listen]; }];
 }
 

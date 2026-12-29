@@ -1,0 +1,76 @@
+/// Work that isn't saved, kept while the window is closed: one line of JSON for each tab that has some.
+namespace curlew.window
+
+@derive(std.Json)
+pub struct Draft {
+    /// The folder of the requests, because one file has the drafts of all projects.
+    root: str
+    name: str
+    method: str
+    line: str
+    /// Headers and body.
+    text: str
+}
+
+/// Changes are written once nothing was typed for this long.
+priv const CALM: u64 = 1_000_000_000
+
+priv fn below_first(sheet: str) -> str {
+    let end = sheet.find("\n") catch { std.NotFound {} => return "" }
+    sheet[end + 1..].clone()
+}
+
+/// What is open and not saved.
+pub fn App.drafts(a: App, root: str) -> Vec<Draft> {
+    let out: Vec<Draft> = []
+    for i in 0..a.tab_count() {
+        if i == a.tab {
+            if a.page == .Request && a.changed() { out.push(Draft { root: root.clone(), name: a.name.clone(), method: a.method.clone(), line: a.line.text.clone(), text: a.request_text() }) }
+        } else if a.tabs[i].changed && a.tabs[i].page == .Request {
+            let t = Tab { ..a.tabs[i].clone() }
+            out.push(Draft { root: root.clone(), name: t.name.clone(), method: t.method.clone(), line: t.line.text.clone(), text: below_first(t.sheet.text) })
+        }
+    }
+    out
+}
+
+/// Opens them again: in the tab of their request, or in one of their own.
+pub fn App.take_drafts(mut a: App, all: Vec<Draft>) {
+    for d in all {
+        // The request may be gone since then
+        let name = if a.tab_of(d.name).is_some() { d.name.clone() } else { "" }
+        if a.tab_of(name) is .Some(i) { a.turn_to(i) } else { a.show("", curlew.request.Request {}) }
+        a.set(d.method, d.line, d.text)
+        a.rest()
+    }
+}
+
+/// Something was typed or clicked, so there may be more to keep.
+pub fn App.stir(mut a: App) { if a.keeps { a.calm_at = a.now + CALM } }
+
+test "work that isn't saved comes back" {
+    let a = App { w: 1200, h: 760 }
+    a.show("a", curlew.request.Request { url: "x.dev/a", headers: [("A", "1")] })
+    a.show("b", curlew.request.Request { url: "x.dev/b" })
+    a.focus(.Line)
+    a.key(.Text("z"), Mods {})
+    a.run(.New)
+    a.focus(.Line)
+    a.key(.Text("y"), Mods {})
+    let all = a.drafts("/p")
+    assert [d.name.clone() for d in all] == ["b", ""] && all[1].line == "y"
+    let again: Vec<Draft> = [std.json.decode<Draft>(std.json.encode(d))? for d in all]
+    let b = App { w: 1200, h: 760 }
+    b.show("a", curlew.request.Request { url: "x.dev/a", headers: [("A", "1")] })
+    b.show("b", curlew.request.Request { url: "x.dev/b" })
+    b.take_drafts(again)
+    assert b.tab_count() == 3 && b.unsaved() == 2 && b.address() == "y"
+    b.turn_to(1)
+    assert b.name == "b" && b.address() == a.tabs[1].line.text && b.edited()
+    b.turn_to(0)
+    assert !b.edited()
+    // Without its request it has no name
+    let c = App { w: 1200, h: 760 }
+    c.take_drafts([all[0].clone()])
+    assert c.tab_count() == 1 && c.name.is_empty() && c.address().contains("x.dev/b")
+}

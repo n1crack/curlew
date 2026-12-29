@@ -29,6 +29,8 @@ pub enum Event {
     File { save: bool, path: str },
     /// Something in the store changed; elsewhere that comes on its own socket.
     Files,
+    /// The system turned dark or light.
+    Dark(bool),
     Close,
 }
 

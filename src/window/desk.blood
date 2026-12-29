@@ -1,0 +1,149 @@
+/// The desktop's dark or light setting on Linux. The desktop portal has it, and tells when it changes.
+///
+/// It's asked over D-Bus, of which this is only as much as one question and its answers need.
+namespace curlew.window
+
+pub struct Desk {
+    inbox: std.bytes.Bytes
+    /// The lines of text before the messages are over.
+    open: bool = false
+}
+
+priv const RULE: str = "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged',arg0='org.freedesktop.appearance',arg1='color-scheme'"
+
+priv fn round8(n: u64) -> u64 { (n + 7) / 8 * 8 }
+
+priv fn pad(mut b: std.bytes.Bytes, to: u64) { while b.len() % to != 0 { b.push_byte(0) } }
+
+priv fn text(mut b: std.bytes.Bytes, s: str) {
+    pad(mut b, 4)
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+    b.push_byte(0)
+}
+
+/// Whom a call is for, and what it asks there.
+priv struct Call { serial: u32, to: str, path: str, face: str, member: str }
+
+/// A method call with only strings as arguments.
+priv fn called(q: Call, args: Vec<str>) -> std.bytes.Bytes {
+    let fields = std.bytes.Bytes.new()
+    let many = ""
+    for _ in args { many.push("s") }
+    for f in [(1u8, "o", q.path.clone()), (2u8, "s", q.face.clone()), (3u8, "s", q.member.clone()), (6u8, "s", q.to.clone()), (8u8, "g", many)] {
+        if f.2.is_empty() { continue }
+        pad(mut fields, 8)
+        for c in [f.0, 1, f.1.byte(0), 0] { fields.push_byte(c) }
+        if f.1 == "g" {
+            fields.push_byte(f.2.len().to_u8())
+            fields.push_str(f.2)
+            fields.push_byte(0)
+        } else { text(mut fields, f.2) }
+    }
+    let body = std.bytes.Bytes.new()
+    for a in args { text(mut body, a) }
+    let m = std.bytes.Bytes.new()
+    for c in [108u8, 1, 0, 1] { m.push_byte(c) }
+    m.push_u32_le(body.len().to_u32())
+    m.push_u32_le(q.serial)
+    m.push_u32_le(fields.len().to_u32())
+    m.push_bytes(fields)
+    pad(mut m, 8)
+    m.push_bytes(body)
+    m
+}
+
+/// Everything this side ever says, at once: who asks, tell me when it changes, and what it is now.
+fn desk_question() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    // The socket itself says who we are
+    out.push_byte(0)
+    out.push_str("AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")
+    out.push_bytes(called(Call { serial: 1, to: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", face: "org.freedesktop.DBus", member: "Hello" }, []))
+    out.push_bytes(called(Call { serial: 2, to: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", face: "org.freedesktop.DBus", member: "AddMatch" }, [RULE]))
+    out.push_bytes(called(Call { serial: 3, to: "org.freedesktop.portal.Desktop", path: "/org/freedesktop/portal/desktop", face: "org.freedesktop.portal.Settings", member: "Read" }, ["org.freedesktop.appearance", "color-scheme"]))
+    out
+}
+
+/// What came says dark, light, or nothing about it. `None` with `lost` means that nothing more will come.
+fn Desk.heard(mut d: Desk) -> Option<bool> {
+    while !d.open {
+        let end = std.bytes.find(d.inbox.view_of(), 0, d.inbox.len(), b"\r\n")
+        if end >= d.inbox.len() { return .None }
+        d.open = std.text.from_utf8_lossy(d.inbox.view_range(0, end)).starts_with("OK")
+        d.inbox.consume(end + 2)
+    }
+    let found: Option<bool> = Option.None
+    while d.inbox.len() >= 16 {
+        let body = u32_at(d.inbox, 4).to_u64()
+        let start = 16 + round8(u32_at(d.inbox, 12).to_u64())
+        if body > 1_048_576 || start > 1_048_576 || d.inbox.len() < start + body { return found }
+        let kind = d.inbox.byte(1)
+        let head = std.text.from_utf8_lossy(d.inbox.view_range(16, start))
+        let said = std.text.from_utf8_lossy(d.inbox.view_range(start, start + body))
+        // The number is the last thing in the answer, and in the news
+        let ours = if kind == 2 { !said.contains(":") && body >= 8 && body <= 16 } else { kind == 4 && head.contains("SettingChanged") && said.contains("color-scheme") }
+        if ours && body >= 4 { found = .Some(u32_at(d.inbox, start + body - 4) == 1) }
+        d.inbox.consume(start + body)
+    }
+    found
+}
+
+/// The path of the desktop's bus, or nothing.
+priv fn bus_path(address: str) -> str {
+    for one in address.split(";") {
+        if !one.starts_with("unix:") { continue }
+        for part in one[5..].clone().split(",") { if part.starts_with("path=") { return part[5..].clone() } }
+    }
+    ""
+}
+
+/// Asks the desktop. What it says comes later, on this socket; -1 when there's nobody to ask.
+fn ask_desk() -> std.os.Fd needs { std.sys.Unix, std.sys.Net, std.sys.Env } {
+    let path = bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
+    if path.is_empty() || !(std.os.target() is .Linux) { return std.os.from_raw(-1) }
+    let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { .. } => return std.os.from_raw(-1) }
+    let _ = (try std.sys.Net.send(fd, desk_question())).is_ok()
+    fd
+}
+
+/// A message from the bus, for the tests.
+priv fn sent(kind: u8, head: str, body: Vec<u8>) -> std.bytes.Bytes {
+    let m = std.bytes.Bytes.new()
+    for c in [108u8, kind, 1, 1] { m.push_byte(c) }
+    m.push_u32_le(body.len().to_u32())
+    m.push_u32_le(9)
+    m.push_u32_le(head.len().to_u32())
+    m.push_str(head)
+    pad(mut m, 8)
+    m.push_bytes(body)
+    m
+}
+
+test "the desktop's answer and its news are understood, also in pieces" {
+    let d = Desk { inbox: std.bytes.Bytes.new() }
+    d.inbox.push_str("DATA\r\nOK 12")
+    assert d.heard().is_none() && !d.open
+    d.inbox.push_str("ab\r\n")
+    // Its name for us isn't the answer
+    let name = std.bytes.Bytes.new()
+    text(mut name, ":1.160")
+    d.inbox.push_bytes(sent(2, "x", [b for b in name.view_of()]))
+    assert d.heard().is_none() && d.open && d.inbox.is_empty()
+    let whole = sent(2, "xy", [1, 118, 0, 1, 117, 0, 0, 0, 1, 0, 0, 0])
+    d.inbox.push_bytes(whole.view_range(0, 20))
+    assert d.heard().is_none()
+    d.inbox.push_bytes(whole.view_range(20, whole.len()))
+    assert d.heard() == Option.Some(true)
+    let news = std.bytes.Bytes.new()
+    text(mut news, "org.freedesktop.appearance")
+    text(mut news, "color-scheme")
+    for c in [1u8, 117, 0] { news.push_byte(c) }
+    pad(mut news, 4)
+    news.push_u32_le(2)
+    d.inbox.push_bytes(sent(4, "SettingChanged", [b for b in news.view_of()]))
+    assert d.heard() == Option.Some(false)
+    d.inbox.push_bytes(sent(3, "error", [1, 2, 3, 4, 5, 6, 7, 8]))
+    assert d.heard().is_none()
+    assert bus_path("unix:guid=1,path=/run/bus") == "/run/bus" && bus_path("tcp:host=x;unix:abstract=/a").is_empty()
+}

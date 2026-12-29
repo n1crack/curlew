@@ -38,7 +38,10 @@ pub fn App.leave_tab(mut a: App, i: u64) {
     if if i == a.tab { a.changed() } else { a.tabs[i].changed } { a.ask_leave(i, false) } else { a.close_tab(i) }
 }
 
-pub fn App.leave_all(mut a: App) { if a.unsaved_tab() is .Some(i) { a.ask_leave(i, true) } else { a.quit_now() } }
+/// Closes the window. What isn't saved comes back next time, or is asked about.
+pub fn App.leave_all(mut a: App) { if a.keeps { a.quit_now() } else { a.leave_ask() } }
+
+pub fn App.leave_ask(mut a: App) { if a.unsaved_tab() is .Some(i) { a.ask_leave(i, true) } else { a.quit_now() } }
 
 priv fn App.quit_now(mut a: App) {
     a.leave = Leave {}
@@ -52,7 +55,10 @@ pub fn App.leave_answer(mut a: App, which: u64) {
     a.touch_all()
     match which {
         STAY => a.leave = Leave {},
-        DROP => if quit { a.quit_now() } else {
+        DROP => if quit {
+            a.dropped = true
+            a.quit_now()
+        } else {
             a.leave = Leave {}
             a.close_tab(a.tab)
         },

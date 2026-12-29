@@ -109,6 +109,7 @@ fn Display.mac_next(mut d: Display) -> Option<Event> {
             12 => return .Some(.File { save: number(m, 0) == 1, path: std.text.from_utf8_lossy(m.view_range(std.num.min(4, m.len()), m.len())) }),
             13 => return .Some(.Files),
             14 => return .Some(.Expose { area: rect(x, y, number(m, 2) / d.scale + 1, number(m, 3) / d.scale + 1) }),
+            15 => return .Some(.Dark(number(m, 0) == 1)),
             _ => {}
         }
     }

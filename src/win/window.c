@@ -16,7 +16,7 @@
 #include <string.h>
 #include <wchar.h>
 
-enum { HELLO, SIZE_IS, KEY, PRESS, RELEASE, MOVE, LEAVE, FOCUS, PASTED, CLOSE, WHEEL, PICKED, FILE_AT, FILES, EXPOSE };  // To Curlew
+enum { HELLO, SIZE_IS, KEY, PRESS, RELEASE, MOVE, LEAVE, FOCUS, PASTED, CLOSE, WHEEL, PICKED, FILE_AT, FILES, EXPOSE, LOOK };  // To Curlew
 enum { OPEN, DRAW, TITLE, COPY, PASTE, CURSOR, MENU, ASK_FILE, TABS, REST, DRESS, END };                                 // From Curlew
 enum { SHIFT = 1, CTRL = 2, ALT = 4 };
 enum { TEXT, ENTER, TAB, ESCAPE, BACK, DEL, LEFT, RIGHT, UP, DOWN, HOME, END_KEY, PAGE_UP, PAGE_DOWN, FUNCTION = 100 };
@@ -266,6 +266,13 @@ static void dress(uint32_t colour) {
     DwmSetWindowAttribute(window, 35 /* DWMWA_CAPTION_COLOR */, &bar, sizeof bar);
 }
 
+/// Whether apps are dark or light in the settings of Windows.
+static void tell_look(void) {
+    DWORD light = 1, size = sizeof light;
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size);
+    tell(LOOK, (int32_t[]){!light}, 1, NULL, 0);
+}
+
 static void cloak(BOOL on) {
     cloaked = on;
     DwmSetWindowAttribute(window, 13 /* DWMWA_CLOAK */, &on, sizeof on);
@@ -338,6 +345,9 @@ static LRESULT CALLBACK handle(HWND h, UINT what, WPARAM w, LPARAM l) {
             KillTimer(h, 1);
             if (cloaked) cloak(FALSE);
             return 0;
+        case WM_SETTINGCHANGE:
+            if (l && !lstrcmpW((const WCHAR *)l, L"ImmersiveColorSet")) tell_look();
+            break;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: {
             PAINTSTRUCT p;
@@ -426,6 +436,7 @@ int32_t curlew_win_start(void) {
     opened = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!said || !drawn || !opened) return -1;
     tell(HELLO, (int32_t[]){scale_of(GetDpiForSystem())}, 1, NULL, 0);
+    tell_look();
     return 0;
 }
 

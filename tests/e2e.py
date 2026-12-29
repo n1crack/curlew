@@ -5,7 +5,7 @@
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
-import pathlib, gzip, http.server, json, os, random, shutil, signal, socket, subprocess, sys, tempfile, threading, time, unittest, xml.etree.ElementTree
+import pathlib, gzip, http.server, json, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, unittest, xml.etree.ElementTree
 
 try: import pty
 except ImportError: pty = None  # Windows; tests/win.py looks at the window there
@@ -286,8 +286,8 @@ class Commands(Base):
 
 
 class Window(Base):
-    def window(self, *args, **more):
-        s = Screen(PROGRAM, *args, env={"CURLEW_HOME": self.home, "HOME": self.home}, **more)
+    def window(self, *args, env=None, **more):
+        s = Screen(PROGRAM, *args, env={"CURLEW_HOME": self.home, "HOME": self.home, **(env or {})}, **more)
         self.addCleanup(s.close)
         s.settle()
         return s
@@ -355,6 +355,52 @@ class Window(Base):
         s.press("Ctrl", "w"); s.settle()
         s.press("d")  # it isn't saved, and needn't be
         self.wait_for(lambda: Handler.left, "the end of the events")
+
+    def test_window_brings_back_what_was_not_saved(self):
+        self.run_it("import", "a", "curl https://x.dev/a")
+        s = self.window()
+        s.type("x.dev/new")
+        s.press("Alt", "2")
+        s.type("\nX-Key: s3cret")
+        self.assertEqual((s.close(), s.errors), (0, ""))  # it doesn't ask
+        self.assertEqual(os.stat(self.home + "/drafts").st_mode & 0o777, 0o600)
+        s = self.window()
+        s.press("Alt", "2"); s.press("Ctrl", "a"); s.press("Ctrl", "c")
+        self.assertIn("X-Key: s3cret", s.copied())
+        self.assertEqual(s.close(), 0)
+        # A crash takes no more than the last second
+        s = self.window()
+        s.press("Ctrl", "n")
+        s.type("y.dev/after")
+        self.wait_for(lambda: b"y.dev/after" in pathlib.Path(self.home, "drafts").read_bytes(), "the draft on the disk")
+        s.program.kill(); s.program.wait()
+        s = self.window()
+        s.settle(); s.press("Ctrl", "l"); s.press("Ctrl", "a"); s.press("Ctrl", "c")
+        self.assertEqual(s.copied(), "y.dev/after")
+
+    def test_window_follows_the_desktop(self):
+        bus, path = socket.socket(socket.AF_UNIX), self.home + "/bus"
+        self.addCleanup(bus.close)
+        bus.bind(path); bus.listen(1)
+        message = lambda kind, head, body: struct.pack("<4BIII", 108, kind, 0, 1, len(body), 7, len(head)) + head.ljust((len(head) + 7) // 8 * 8, b"\0") + body
+        word = lambda text: struct.pack("<I", len(text)) + text.encode() + b"\0" * (4 - len(text) % 4)
+        s = self.window(env={"DBUS_SESSION_BUS_ADDRESS": "unix:path=" + path})
+        peer, _ = bus.accept()
+        asked = b""
+        while not asked.endswith(b"color-scheme\0"): asked += peer.recv(4096)
+        self.assertTrue(asked.startswith(b"\0AUTH EXTERNAL\r\n"))
+        dark = s.pixel(5, 5)
+        peer.sendall(b"DATA\r\nOK 0123\r\n" + message(2, b"x", b"\x01v\0\x01u\0\0\0" + struct.pack("<I", 2)))
+        self.wait_for(lambda: s.pixel(5, 5) != dark, "the light theme")
+        light = s.pixel(5, 5)
+        peer.sendall(message(4, b"SettingChanged", word("org.freedesktop.appearance") + word("color-scheme") + b"\x01u\0\0" + struct.pack("<I", 1)))
+        self.wait_for(lambda: s.pixel(5, 5) == dark, "the dark theme")
+        peer.close(); s.settle()
+        # The bus is gone, and the window neither spins nor changes
+        spent = lambda: sum(map(int, pathlib.Path(f"/proc/{s.program.pid}/stat").read_text().split()[13:15]))
+        before = spent(); time.sleep(0.5)
+        self.assertLessEqual(spent() - before, 1)
+        self.assertNotEqual(light, s.pixel(5, 5))
 
     def test_window_reads_and_writes_curl(self):
         s = self.window()
