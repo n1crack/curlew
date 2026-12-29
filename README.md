@@ -190,7 +190,7 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **Dark or light.** It follows your system, or stays as you like it.
 - **Your editor is welcome.** Change a request's file there, and the window reads it again.
 
-It draws itself on the CPU, without a browser engine, and only what changed. The first picture is there in about 10 ms. While it waits it uses 8 MB of memory and no CPU; on a Mac with a sharp screen it's 45 MB, and 32 MB after ten seconds without work. On Windows it's 14 MB, and the first picture takes about 100 ms, a third of which Windows needs to start any program.
+It draws itself on the CPU, without a browser engine, and only what changed. The first picture is there in about 10 ms. While it waits it uses 9 MB of memory and no CPU; on a Mac with a sharp screen it's 45 MB, and 32 MB after ten seconds without work. On Windows it's 14 MB, and the first picture takes about 100 ms, a third of which Windows needs to start any program.
 
 | Key | What it does |
 |---|---|
