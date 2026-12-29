@@ -29,13 +29,13 @@ priv struct Page {
     headed: bool = false
 }
 
-priv struct Tag { name: str, close: bool, attrs: Vec<(str, str)>, end: u64 }
+struct Tag { name: str, close: bool, attrs: Vec<(str, str)>, end: u64 }
 
 priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
-priv fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
 
 /// The tag at `at`, where a `<` is. `None` when it's only that character.
-priv fn tag_at(d: [u8], at: u64) -> Option<Tag> {
+fn tag_at(d: [u8], at: u64) -> Option<Tag> {
     let i = at + 1
     let close = i < d.len() && d[i] == '/'
     if close { i += 1 }
@@ -75,15 +75,15 @@ priv fn tag_at(d: [u8], at: u64) -> Option<Tag> {
     .Some(t)
 }
 
-priv fn Tag.get(t: Tag, name: str) -> str {
+fn Tag.get(t: Tag, name: str) -> str {
     for a in t.attrs { if a.0 == name { return html.decode_entities(a.1).trim().clone() } }
     ""
 }
 
-priv fn Tag.has(t: Tag, name: str) -> bool { t.attrs.find_index({ a => a.0 == name }).is_some() }
+fn Tag.has(t: Tag, name: str) -> bool { t.attrs.find_index({ a => a.0 == name }).is_some() }
 
 /// Where the element that was opened just before `at` ends, or `None` when it never does.
-priv fn after(d: [u8], at: u64, name: str) -> Option<u64> {
+fn after(d: [u8], at: u64, name: str) -> Option<u64> {
     // Scripts hold anything, and can't hold each other
     let raw = name == "script" || name == "style"
     let deep: u64 = 1
@@ -194,7 +194,7 @@ priv fn Page.shut(mut p: Page, tag: str) {
 }
 
 /// The address of a link or a picture, or nothing when it leads nowhere else.
-priv fn resolved(base: str, to: str) -> str {
+fn resolved(base: str, to: str) -> str {
     let low = curlew.request.lower(to)
     if to.is_empty() || to.starts_with("#") || low.starts_with("javascript:") || low.starts_with("data:") { return "" }
     if low.starts_with("mailto:") || low.starts_with("tel:") || low.contains("://") { return to.replace(" ", "%20").replace(")", "%29") }
@@ -374,6 +374,8 @@ priv fn Page.finish(mut p: Page, name: str) {
 priv const SILENT: [str; 18] = ["script", "style", "head", "title", "template", "noscript", "svg", "math", "nav", "iframe", "object", "canvas", "audio", "video", "select", "button", "textarea", "dialog"]
 priv const VOID: [str; 8] = ["br", "hr", "img", "input", "meta", "link", "source", "wbr"]
 
+fn is_void(name: str) -> bool { one_of(VOID, name) }
+
 priv fn one_of(all: [str], name: str) -> bool { all.find_index({ n => n == name }).is_some() }
 
 priv fn written(d: [u8], base: str) -> str {
@@ -450,7 +452,82 @@ pub fn markdown(body: [u8], base: str) -> str {
     "# $title\n\n$all"
 }
 
+/// Every address that the page in `body` links to, once and in full, each with the words of its first link.
+pub fn links(body: [u8], base: str) -> str {
+    let seen: std.Set<str> = std.Set.new()
+    let out = ""
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find_byte(body, at, body.len(), '<')
+        if at + 3 >= body.len() { break }
+        let c = body[at + 1]
+        if c == '!' && body[at + 2] == '-' && body[at + 3] == '-' {
+            at = std.num.min(std.bytes.find(body, at + 2, body.len(), b"-->") + 3, body.len())
+            continue
+        }
+        // Only what can matter is read closely
+        let script = c == 's' || c == 'S'
+        let link = (c == 'a' || c == 'A') && (blank(body[at + 2]) || body[at + 2] == '/')
+        if !link && !script {
+            at += 1
+            continue
+        }
+        let .Some(t) = tag_at(body, at) else {
+            at += 1
+            continue
+        }
+        at = t.end
+        if t.name == "script" || t.name == "style" {
+            if after(body, at, t.name) is .Some(end) { at = end }
+            continue
+        }
+        if !link { continue }
+        let to = resolved(base, t.get("href"))
+        if to.is_empty() || seen.contains(to) { continue }
+        seen.insert(to.clone())
+        let words = label(body, at)
+        if words.is_empty() { words = t.get("aria-label") }
+        if words.is_empty() { words = t.get("title") }
+        out.push(to)
+        if !words.is_empty() { out.push("  ${std.text.join(words.split_whitespace(), " ")}") }
+        out.push("\n")
+    }
+    std.text.trim_end(out).clone()
+}
+
+/// The words of the link that starts before `from`, or those of its picture.
+priv fn label(d: [u8], from: u64) -> str {
+    let out = ""
+    let alt = ""
+    let at = from
+    // Longer ones have half the page in them
+    let most = std.num.min(from + 4_000, d.len())
+    while at < most {
+        let next = std.bytes.find_byte(d, at, most, '<')
+        out.push(std.text.from_utf8_lossy(d[at..next]))
+        if next >= most { break }
+        let .Some(t) = tag_at(d, next) else {
+            at = next + 1
+            continue
+        }
+        if t.name == "a" { break }
+        if t.name == "img" { alt = t.get("alt") }
+        // What stands in two boxes isn't one word
+        out.push(" ")
+        at = t.end
+        if t.name == "svg" || t.name == "style" { if !t.close && after(d, at, t.name) is .Some(end) { at = end } }
+    }
+    let words = std.text.join(html.decode_entities(out).split_whitespace(), " ")
+    if words.is_empty() { alt } else { words }
+}
+
 // ---------------------------------------------------------------- tests
+
+test "the links of a page, each once" {
+    let page = "<script>'<a href=/no>'</script><nav><a href='/a?x=1&amp;y=2'>A <b>b</b>\n c</a></nav><!-- <a href=/no> --><a href=#top>t</a><A HREF=https://y.dev><img alt=Y></A><a href=/a?x=1&y=2>again</a><a href=mailto:a@b.c aria-label=Mail><svg><title>no</title></svg></a><a name=x>n</a><abbr>z</abbr><a href=/last"
+    assert links(std.bytes.of_str(page), "https://x.dev/d/") == "https://x.dev/a?x=1&y=2  A b c\nhttps://y.dev  Y\nmailto:a@b.c  Mail\nhttps://x.dev/last"
+    for odd in ["", "<a", "<a href", "<a href=x", "<a href='", "<a href=/ş>ş", "<a href=/x><svg>", "<style>", "<!--", "<a href=/x><"] { let _ = links(std.bytes.of_str(odd), "https://x.dev/") }
+}
 
 priv fn read(page: str) -> str { markdown(std.bytes.of_str(page), "https://x.dev/a/b") }
 

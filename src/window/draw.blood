@@ -192,7 +192,7 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let y = l.field.y + 9
     let cols = std.num.max((l.field.w - LINE_X - 12) / CELL, 1).to_u64()
     if a.list is .Some(list) && asking {
-        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .Method => "Method", .Find => "Find", .KeepAnswer => "File", _ => "" }
+        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .Method => "Method", .Find => "Find", .Pick => "Pick", .KeepAnswer => "File", _ => "" }
         c.round(l.method, 6, t.accent)
         c.fill(rect(l.method.x + 8, l.method.y, l.method.w - 8, l.method.h), t.accent)
         let _ = c.text(.Bold, l.method.x + (METHOD_W - c.width(.Bold, label)) / 2, y + 1, label, t.ink)
@@ -250,7 +250,7 @@ priv fn App.draw_env(a: App, mut c: Canvas, t: Theme, l: Layout) {
 priv fn hint_of(ask: Ask) -> str {
     match ask {
         .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .KeepAnswer => "Where to put it",
-        .Commands => "Search commands, requests and environments", .Find => "Text in the answer",
+        .Commands => "Search commands, requests and environments", .Find => "Text in the answer", .Pick => "ul>li.item   a.title@href   article>(h2+.price+a@href)",
         .NewEnv => "Name, like staging", .NewVar => "Name, like token", .NewMethod => "Like PURGE", .Import => "Path of a Postman, OpenAPI or HAR file", .Export => "Where to put it", _ => "",
     }
 }
@@ -709,12 +709,12 @@ priv fn App.draw_status(a: App, mut c: Canvas, t: Theme, l: Layout) {
     if a.asks() { return }
     if a.state is .Answered {
         c.round(a.answer_views(), 5, t.side)
-        for i in 0u64..4 {
+        for i in 0u64..6 {
             let r = a.answer_view(i)
             if r.is_empty() { continue }
             let on = a.view_now() == i || (i == 0 && a.view_now() == 2 && a.answer.is_page())
             if on { c.round(r.inset(2), 4, t.select) }
-            let word = match i { 0 => if a.answer.is_page() { "HTML" } else { "Body" }, 1 => "Headers ${a.answer.headers.len()}", 2 => "Raw", _ => "Markdown" }
+            let word = match i { 0 => if a.answer.is_page() { "HTML" } else { "Body" }, 1 => if a.answer.is_page() { "Headers" } else { "Headers ${a.answer.headers.len()}" }, 2 => "Raw", 3 => "Markdown", 4 => "Links", _ => "Pick" }
             let _ = c.text(.Text, r.x + (r.w - c.width(.Text, word)) / 2, r.y + 3, word, if on || a.hover == .View(i) { t.text } else { t.muted })
         }
         let r = a.answer_copy()
@@ -993,7 +993,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         return
     }
     if l.rows.is_empty() {
-        let text = match l.ask { .SaveAs => "Enter saves it under this name", .KeepAnswer => "The body, exactly as it was received", .Import => "Its requests go into a folder of their own", .Export => "Your saved requests, without the values of variables",
+        let text = match l.ask { .SaveAs => "Enter saves it under this name", .KeepAnswer => "The body, exactly as it was received", .Import => "Its requests go into a folder of their own", .Pick => "Emmet or CSS: > is inside, @href an attribute, (a+b) columns, *5 the first five", .Export => "Your saved requests, without the values of variables",
             .Method => "Curlew can't send this one", .Find => if a.shown.is_empty() { "There is no answer to look in" } else if l.query.text.trim().is_empty() { "Capital letters don't matter" } else { "The answer doesn't have it" }, _ => "Nothing matches" }
         let _ = c.text(.Text, r.x + 16, first + 5, text, t.muted)
     }

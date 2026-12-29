@@ -44,6 +44,8 @@ pub const HELP: str = """
       -b, --body           print only the body (the default when piped)
       -i, --include        print the status and headers too (the default in a terminal)
       -m, --markdown       print a web page as readable Markdown
+          --links          print the links of a web page, one per line
+          --pick 'ul>li'   print only these parts: a.title@href, or article>(h2+.price+a@href)
           --junit FILE     with test, also write a report for a CI server
           --fail           exit with 4 or 5 for a 4xx or 5xx answer
       -h, --help           this text
@@ -69,6 +71,8 @@ pub struct Line {
     body: bool = false
     include: bool = false
     readable: bool = false
+    links: bool = false
+    pick: str = ""
     fail_status: bool = false
     write: bool = false
     junit: str = ""
@@ -97,7 +101,7 @@ pub fn read(args: Vec<str>) -> Line fails { curlew.request.Problem } {
 
 priv fn takes_value(option: str) -> bool {
     match option {
-        "-g" | "--graphql" | "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" | "-x" | "--proxy" => true,
+        "-g" | "--graphql" | "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" | "-x" | "--proxy" | "--pick" => true,
         _ => false,
     }
 }
@@ -112,6 +116,7 @@ priv fn set_switch(mut l: Line, option: str) fails { curlew.request.Problem } {
         "-b" | "--body" => l.body = true,
         "-i" | "--include" => l.include = true,
         "-m" | "--markdown" => l.readable = true,
+        "--links" => l.links = true,
         "--fail" => l.fail_status = true,
         "--write" => l.write = true,
         "-h" | "--help" => l.help = true,
@@ -132,6 +137,7 @@ priv fn set_value(mut l: Line, option: str, value: str) fails { curlew.request.P
         "--bearer" => l.auth = "Bearer $value",
         "--basic" => l.auth = curlew.curl.basic(value),
         "--save" => l.save = value.clone(),
+        "--pick" => l.pick = value.clone(),
         "-x" | "--proxy" => l.proxy = value.clone(),
         "--junit" => l.junit = value.clone(),
         _ => {

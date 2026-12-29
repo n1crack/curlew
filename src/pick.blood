@@ -1,0 +1,346 @@
+/// Pulls data out of a web page, in the shorthand that Emmet and CSS share.
+///
+///     ul.menu>li>a                    the text of every match, one per line
+///     a.title@href                    an attribute; addresses come in full
+///     li{Sale}*5                      the first five that have this text
+///     article>(h2+.price+a@href)      a line for every article, its parts between tabs
+///
+/// A tag, `#id`, `.class` and `[name=value]` say what it is; `>` is a child, a space is anywhere below, `+` is right after.
+namespace curlew.pick
+
+/// The line of a request's file.
+pub const LINE: str = "# Pick"
+
+/// How a step stands to the one before it.
+@derive(Copy, std.Eq)
+priv enum How { Below, Child, Next }
+
+/// `has` are attributes: name, how it's compared (`=`, `*`, `^`, `$` or nothing for any value), and the value.
+priv struct Step { how: How = How.Below, tag: str = "", id: str = "", classes: Vec<str> = [], has: Vec<(str, str, str)> = [], text: str = "" }
+
+/// What to look for, and which attribute to give instead of the text.
+priv struct Path { steps: Vec<Step> = [], attr: str = "" }
+
+pub struct Picker { path: Path, columns: Vec<Path> = [], most: u64 = 0 }
+
+priv fn wrong(text: str) -> curlew.request.Problem { curlew.request.problem("Can't read this: $text. It looks like ul>li.item, a@href, or article>(h2+a@href)") }
+
+priv fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' || c >= 0x80 }
+
+/// The word at `i`, which moves behind it.
+priv fn word(s: str, mut i: u64) -> str {
+    let from = i
+    while i < s.len() && is_word(s.byte(i)) { i += 1 }
+    s[from..i].clone()
+}
+
+priv fn path_of(s: str) -> Path fails { curlew.request.Problem } {
+    let p = Path {}
+    let step = Step {}
+    let (i, begun) = (0u64, false)
+    while i < s.len() {
+        let c = s.byte(i)
+        match c {
+            ' ' | '\t' | '\n' | '\r' | '>' | '+' => {
+                let how = How.Below
+                while i < s.len() && " \t\r\n>+".contains(s[i..i + 1]) {
+                    if s.byte(i) == '>' || s.byte(i) == '+' {
+                        if how != .Below { fail wrong(s) }
+                        how = if s.byte(i) == '>' { .Child } else { .Next }
+                    }
+                    i += 1
+                }
+                if !begun && how != .Below { fail wrong(s) }
+                if i >= s.len() {
+                    if how != .Below { fail wrong(s) }
+                    break
+                }
+                if s.byte(i) == '@' { continue }
+                if begun { p.steps.push(std.mem.replace(mut step, Step { how })) }
+                begun = false
+                continue
+            }
+            '.' | '#' => {
+                i += 1
+                let w = word(s, mut i)
+                if w.is_empty() { fail wrong(s) }
+                if c == '.' { step.classes.push(w) } else { step.id = w }
+            }
+            '[' => {
+                let end = s.find_from("]", i) catch { std.NotFound {} => fail wrong(s) }
+                let inside = s[i + 1..end].trim().clone()
+                let eq = inside.find("=") ?? inside.len()
+                let name = inside[..eq].trim().clone()
+                let kind = if eq == inside.len() { "" } else if name.ends_with("*") || name.ends_with("^") || name.ends_with("$$") { name[name.len() - 1..].clone() } else { "=" }
+                if kind.len() == 1 && kind != "=" { name = name[..name.len() - 1].trim().clone() }
+                if name.is_empty() { fail wrong(s) }
+                let value = if eq == inside.len() { "" } else { inside[eq + 1..].trim().clone() }
+                if value.len() > 1 && (value.starts_with("\"") || value.starts_with("'")) { value = value[1..value.len() - 1].clone() }
+                step.has.push((curlew.request.lower(name), kind, value))
+                i = end + 1
+            }
+            '{' => {
+                let end = s.find_from("}", i) catch { std.NotFound {} => fail wrong(s) }
+                step.text = curlew.request.lower(s[i + 1..end].trim())
+                i = end + 1
+            }
+            '@' => {
+                i += 1
+                p.attr = curlew.request.lower(word(s, mut i))
+                if p.attr.is_empty() || !s[i..].trim().is_empty() { fail wrong(s) }
+                break
+            }
+            '*' => {
+                i += 1
+                step.tag = ""
+            }
+            _ => {
+                if begun { fail wrong(s) }
+                step.tag = curlew.request.lower(word(s, mut i))
+                if step.tag.is_empty() { fail wrong(s) }
+            }
+        }
+        begun = true
+    }
+    if begun { p.steps.push(step) }
+    p
+}
+
+pub fn read(text: str) -> Picker fails { curlew.request.Problem } {
+    let s = text.trim().clone()
+    let most: u64 = 0
+    // Emmet's way to say how many
+    let star = s.rfind("*") ?? 0
+    if star > 0 {
+        most = std.text.parse_u64(s[star + 1..].trim()) ?? 0
+        if most > 0 { s = s[..star].trim().clone() }
+    }
+    if !s.ends_with(")") {
+        let path = path_of(s)?
+        if path.steps.is_empty() { fail wrong(text) }
+        return Picker { path, most }
+    }
+    let open = s.find("(") catch { std.NotFound {} => fail wrong(text) }
+    let before = std.text.trim_end(s[..open]).clone()
+    if before.ends_with(">") { before = before[..before.len() - 1].clone() }
+    let path = path_of(before)?
+    let columns = [path_of(one.trim().clone())? for one in s[open + 1..s.len() - 1].clone().split("+")]
+    if path.steps.is_empty() || columns.find_index({ c => c.steps.is_empty() && c.attr.is_empty() }).is_some() { fail wrong(text) }
+    Picker { path, columns, most }
+}
+
+// ---------------------------------------------------------------- the page
+
+/// An element: where its tag starts, and where what is in it starts and ends.
+priv struct Node { tag: str, id: str, class: str, at: u64, from: u64, end: u64, parent: u64, before: u64 }
+
+priv const NONE: u64 = 0xffff_ffff
+/// Deeper pages are only made to be deep.
+priv const DEEP: u64 = 500
+
+/// Elements that end where another of their kind starts, because nobody has to write their end.
+priv fn ends(old: str, new: str) -> bool {
+    match old {
+        "li" => new == "li",
+        "td" | "th" => new == "td" || new == "th" || new == "tr" || new == "tbody" || new == "tfoot",
+        "tr" => new == "tr" || new == "tbody" || new == "tfoot",
+        "thead" | "tbody" => new == "tbody" || new == "tfoot",
+        "dt" | "dd" => new == "dt" || new == "dd",
+        "option" => new == "option" || new == "optgroup",
+        "p" => ["p", "div", "ul", "ol", "dl", "table", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "form", "hr", "header", "footer", "main", "nav", "aside", "figure"].find_index({ n => n == new }).is_some(),
+        _ => false,
+    }
+}
+
+priv fn nodes_of(d: [u8]) -> Vec<Node> {
+    let out: Vec<Node> = []
+    // The open ones, each with its last child
+    let open: Vec<(u64, u64)> = [(NONE, NONE)]
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find_byte(d, at, d.len(), '<')
+        if at + 1 >= d.len() { break }
+        if d[at + 1] == '!' || d[at + 1] == '?' {
+            let note = at + 4 <= d.len() && d[at + 2] == '-' && d[at + 3] == '-'
+            at = if note { std.num.min(std.bytes.find(d, at + 2, d.len(), b"-->") + 3, d.len()) } else { std.num.min(std.bytes.find_byte(d, at, d.len(), '>') + 1, d.len()) }
+            continue
+        }
+        let .Some(t) = curlew.readable.tag_at(d, at) else {
+            at += 1
+            continue
+        }
+        if t.close {
+            let i = open.len()
+            while i > 1 && out[open[i - 1].0].tag != t.name { i -= 1 }
+            // An end without a start means nothing
+            if i > 1 { while open.len() >= i { if (try open.pop()) is .Ok(one) { out[one.0].end = at } } }
+            at = t.end
+            continue
+        }
+        while open.len() > 1 && ends(out[open[open.len() - 1].0].tag, t.name) { if (try open.pop()) is .Ok(one) { out[one.0].end = at } }
+        let top = open.len() - 1
+        let n = out.len()
+        out.push(Node { tag: t.name.clone(), id: t.get("id"), class: t.get("class"), at, from: t.end, end: t.end, parent: open[top].0, before: open[top].1 })
+        open[top].1 = n
+        at = t.end
+        if t.name == "script" || t.name == "style" {
+            at = curlew.readable.after(d, at, t.name) ?? d.len()
+            out[n].end = at
+        } else if !curlew.readable.is_void(t.name) && open.len() < DEEP { open.push((n, NONE)) }
+    }
+    for i in 1..open.len() { out[open[i].0].end = d.len() }
+    out
+}
+
+/// What a person reads there, on one line.
+priv fn said(d: [u8], n: Node) -> str {
+    let out = ""
+    let at = n.from
+    while at < n.end {
+        let next = std.bytes.find_byte(d, at, n.end, '<')
+        out.push(std.text.from_utf8_lossy(d[at..next]))
+        if next >= n.end { break }
+        if next + 3 < n.end && d[next + 1] == '!' && d[next + 2] == '-' {
+            at = std.num.min(std.bytes.find(d, next + 2, n.end, b"-->") + 3, n.end)
+            continue
+        }
+        let .Some(t) = curlew.readable.tag_at(d, next) else {
+            if next + 1 >= n.end || d[next + 1] != '!' { out.push("<") }
+            at = next + 1
+            continue
+        }
+        at = t.end
+        // Words in two boxes aren't one word, but `H<sub>2</sub>O` is
+        if ["b", "i", "em", "strong", "span", "a", "sub", "sup", "code", "small", "mark", "u", "s", "wbr", "font", "abbr"].find_index({ x => x == t.name }).is_none() { out.push(" ") }
+        if !t.close && (t.name == "script" || t.name == "style") && curlew.readable.after(d, at, t.name) is .Some(end) { at = end }
+    }
+    std.text.join(html.decode_entities(out).split_whitespace(), " ")
+}
+
+priv fn attribute(d: [u8], n: Node, name: str) -> Option<str> {
+    let .Some(t) = curlew.readable.tag_at(d, n.at) else { return .None }
+    if t.has(name) { .Some(t.get(name)) } else { .None }
+}
+
+priv fn Step.fits(s: Step, d: [u8], n: Node) -> bool {
+    if (!s.tag.is_empty() && s.tag != n.tag) || (!s.id.is_empty() && s.id != n.id) { return false }
+    if !s.classes.is_empty() {
+        let own = n.class.split_whitespace()
+        for c in s.classes { if own.find_index({ o => o == c }).is_none() { return false } }
+    }
+    for (name, how, value) in s.has {
+        let .Some(v) = attribute(d, n, name) else { return false }
+        if !(match how { "" => true, "=" => v == value, "*" => v.contains(value), "^" => v.starts_with(value), _ => v.ends_with(value) }) { return false }
+    }
+    s.text.is_empty() || curlew.request.lower(said(d, n)).contains(s.text)
+}
+
+/// Whether the path up to step `k` leads to node `n`, below `root`.
+priv fn leads(d: [u8], all: Vec<Node>, steps: Vec<Step>, k: u64, n: u64, root: u64) -> bool {
+    if !steps[k].fits(d, all[n]) { return false }
+    if k == 0 { return true }
+    match steps[k].how {
+        .Child => all[n].parent != root && all[n].parent != NONE && leads(d, all, steps, k - 1, all[n].parent, root),
+        .Next => all[n].before != NONE && leads(d, all, steps, k - 1, all[n].before, root),
+        .Below => {
+            let at = all[n].parent
+            while at != NONE && at != root {
+                if leads(d, all, steps, k - 1, at, root) { return true }
+                at = all[at].parent
+            }
+            false
+        }
+    }
+}
+
+priv fn value(d: [u8], n: Node, attr: str, base: str) -> str {
+    if !attr.is_empty() {
+        let v = attribute(d, n, attr) ?? ""
+        if attr != "href" && attr != "src" { return std.text.join(v.split_whitespace(), " ") }
+        let full = curlew.readable.resolved(base, v)
+        return if full.is_empty() { v } else { full }
+    }
+    let text = said(d, n)
+    if !text.is_empty() { return text }
+    // A picture or a field has no text, but something to say
+    for name in ["content", "value", "alt", "src"] { if curlew.readable.is_void(n.tag) && attribute(d, n, name) is .Some(v) && !v.is_empty() { return value(d, n, name, base) } }
+    ""
+}
+
+/// The data that a request asks for with `# Pick`, or nothing when it doesn't, or when the answer isn't a page.
+pub fn of(r: curlew.request.Request, vars: curlew.request.Vars, a: curlew.send.Answer) -> Option<str> fails { curlew.request.Problem } {
+    let .Some(text) = r.header(LINE) else { return .None }
+    let p = read(curlew.request.expand(text, vars)?)?
+    if a.is_page() { .Some(p.from_page(a.body, a.url)) } else { .None }
+}
+
+/// The data, a line for every match.
+pub fn Picker.from_page(p: Picker, body: [u8], base: str) -> str {
+    let all = nodes_of(body)
+    let out = ""
+    let found: u64 = 0
+    let last = p.path.steps.len() - 1
+    for n in 0..all.len() {
+        if !leads(body, all, p.path.steps, last, n, NONE) { continue }
+        let line = value(body, all[n], p.path.attr, base)
+        if !p.columns.is_empty() {
+            let cells: Vec<str> = []
+            for c in p.columns {
+                let cell = ""
+                if c.steps.is_empty() { cell = value(body, all[n], c.attr, base) } else {
+                    // Everything inside stands right behind it
+                    let i = n + 1
+                    while i < all.len() && all[i].at < all[n].end {
+                        if leads(body, all, c.steps, c.steps.len() - 1, i, n) {
+                            cell = value(body, all[i], c.attr, base)
+                            break
+                        }
+                        i += 1
+                    }
+                }
+                cells.push(cell)
+            }
+            line = std.text.join(cells, "\t")
+        }
+        if line.trim().is_empty() { continue }
+        out.push(line)
+        out.push("\n")
+        found += 1
+        if found == p.most { break }
+    }
+    std.text.trim_end(out).clone()
+}
+
+// ---------------------------------------------------------------- tests
+
+priv const SHOP: str = """
+    <!-- <li>no</li> --><script>"<li>no</li>"</script>
+    <ul id=menu class="big menu"><li>One<li class=on>T<b>w</b>o <span>&amp; half</span><ul><li>Deep</ul><li><a href=/c title=' C '>Three</a></ul>
+    <article class="card new"><h2>Lamp</h2><p class=price>10<p>old<div><a href="/lamp">more</a></div></article>
+    <article class=card><h2>Table</h2><p class=price>20 <a href=https://y.dev/t>more</a></article>
+    <img src=a.png><img alt=Cat src=c.png><meta name=k content=v>
+    """
+
+priv fn got(text: str) -> str fails { curlew.request.Problem } { read(text)?.from_page(std.bytes.of_str(SHOP), "https://x.dev/d/") }
+
+test "parts of a page by what they are and where they stand" {
+    assert got("#menu>li")? == "One\nTwo & half Deep\nThree"
+    assert got("ul ul li")? == "Deep" && got("UL.menu.big > li.on")? == "Two & half Deep"
+    assert got("li.on+li")? == "Three" && got("li > a@href")? == "https://x.dev/c" && got("[title]@title")? == "C"
+    assert got("h2+.price")? == "10\n20 more" && got("article a[href^=https]@href")? == "https://y.dev/t"
+    assert got("li{three}")? == "Three" && got("li*2")? == "One\nTwo & half Deep" && got("*[name='k']")? == "v"
+    assert got("img")? == "https://x.dev/d/a.png\nCat" && got("video")?.is_empty() && got("article[class=card]")? == "Table 20 more"
+}
+
+test "a line for each, with its parts" {
+    assert got("article.card>(h2+.price+a@href)")? == "Lamp\t10\thttps://x.dev/lamp\nTable\t20 more\thttps://y.dev/t"
+    assert got("article(h2 + b + @class)*1")? == "Lamp\t\tcard new"
+}
+
+test "what can't be read is refused, and odd pages end" {
+    for bad in ["", ">a", "a>", "a>>b", "a[b", "a{b", "a.", "#", "a@", "a@b c", "(a)", "a>()", "a>(b+)", "a)", "a*x", "&"] { assert (try read(bad)).is_err() }
+    let p = read("a>(b+c@d)")?
+    for odd in ["", "<", "<a", "<a>", "</a>", "<a><b", "<a><b></a></b>", "<script>", "<!", "<!--", "<a><b><!", "<a><b><", "ş<a><b>ş"] { let _ = p.from_page(std.bytes.of_str(odd), "") }
+    let deep = "<a>".repeat(3000)
+    assert read("a a a")?.from_page(std.bytes.of_str("$deep<b>x"), "").starts_with("x")
+}

@@ -42,6 +42,11 @@ priv fn complete(mut r: curlew.request.Request, s: curlew.store.Store, l: curlew
     }
     if !l.auth.is_empty() { r.set_header("Authorization", l.auth) }
     if l.any { r.set_header(curlew.secure.CERTIFICATE, "any") }
+    if !l.pick.is_empty() {
+        // With variables in it, only sending shows whether it can be read
+        if !l.pick.contains("{{") { let _ = curlew.pick.read(l.pick)? }
+        r.set_header(curlew.pick.LINE, l.pick)
+    }
     if l.two { r.set_header(curlew.secure.HTTP, "2") }
     if !l.proxy.is_empty() { r.set_header(curlew.proxy.LINE, l.proxy) }
 }
@@ -123,9 +128,10 @@ priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request)
     ready = curlew.upload.attached(ready, s.base, true)?
     if curlew.ws.is_socket(ready.url) { return chat(s, l, r, ready) }
     let tty = std.sys.Stdio.is_tty(1)
+    let picks = r.header(curlew.pick.LINE).is_some() && !l.readable && !l.links && !l.include
     // Redirects and the status line need the whole answer first; a plain pipe doesn't
-    let streams = !l.follow && !l.include && !tty && !l.readable
-    let view = curlew.output.View { tty, head: l.include || (tty && !l.body), readable: l.readable }
+    let streams = !l.follow && !l.include && !tty && !l.readable && !l.links && !picks
+    let view = curlew.output.View { tty, head: l.include || (tty && !l.body), readable: l.readable, links: l.links }
     let o = curlew.send.Options { live: true, ..options_of(l) }
     let trouble: Option<std.sys.IoError> = Option.None
     let a = if streams { curlew.send.stream(ready, o)? } else { curlew.send.watch(ready, o, { a, data => curlew.output.piece(a, data, view) catch { e => {
@@ -133,6 +139,14 @@ priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request)
         false
     } } })? }
     if trouble is .Some(e) { fail e.clone() }
+    if picks && a.status < 400 && curlew.pick.of(r, vars_of(s, l)?, a)? is .Some(data) {
+        if data.is_empty() { std.sys.Stdio.eprintln("curlew: Nothing on the page is like ${r.header(curlew.pick.LINE) ?? ""}") } else {
+            let text = std.bytes.of_str("$data\n")
+            let _ = if tty { std.sys.Stdio.write_out_or_broken_pipe(curlew.paint.safe(text))? } else { std.sys.Stdio.write_out_or_broken_pipe(text)? }
+        }
+        s.note(r, a, "cli")
+        return if data.is_empty() { 1 } else { curlew.cli.exit_code(l, a.status) }
+    }
     if !streams { if a.is_events() && a.size > 0 { if tty { std.sys.Stdio.write_out("\n")? } } else { curlew.output.write(a, view)? } }
     s.note(r, a, "cli")
     curlew.cli.exit_code(l, a.status)

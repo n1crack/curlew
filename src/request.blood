@@ -68,7 +68,7 @@ pub fn Request.header(r: Request, name: str) -> Option<str> {
 /// A comment that means something to Curlew. A header that is switched off never has such a name.
 pub fn is_setting(name: str) -> bool {
     let low = lower(name)
-    low == "body-file" || low == "certificate" || low == "proxy" || low == "http" || low.starts_with("expect-")
+    low == "body-file" || low == "certificate" || low == "proxy" || low == "pick" || low == "http" || low.starts_with("expect-")
 }
 
 /// Replaces the header of that name, or adds it.

@@ -136,16 +136,22 @@ pub fn App.shift_lines(mut a: App, back: bool) {
     a.sheet.go(from + text.len(), true)
 }
 
-/// Adds a line that is a wish of the request, or takes it away again. It's saved with it.
-priv fn App.turn_wish(mut a: App, name: str, value: str) -> bool {
+/// Gives the request a line that is a wish, or takes it away when `value` is empty. It's saved with it.
+pub fn App.set_wish(mut a: App, name: str, value: str) {
     let (heads, body) = parts_of(a.request_text())
     let low = "${curlew.request.lower(name)}:"
     let lines = [l.clone() for l in heads.lines() if !curlew.request.lower(l).starts_with(low)]
-    let on = lines.len() == [l.clone() for l in heads.lines()].len()
-    if on { lines.push("$name: $value") }
+    if !value.is_empty() { lines.push("$name: $value") }
     a.put(joined(std.text.join(lines, "\n"), body))
     a.fresh()
     a.touch_all()
+}
+
+/// The wish when it isn't there, and not any more when it is.
+priv fn App.turn_wish(mut a: App, name: str, value: str) -> bool {
+    let low = "${curlew.request.lower(name)}:"
+    let on = [1u64 for l in parts_of(a.request_text()).0.lines() if curlew.request.lower(l).starts_with(low)].is_empty()
+    a.set_wish(name, if on { value } else { "" })
     on
 }
 

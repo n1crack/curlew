@@ -6,7 +6,7 @@
 It makes its own certificates with openssl, and puts its own authority in the place of this machine's list for the
 program only, in a mount namespace. Without openssl or unshare it's skipped. Nothing outside the temporary folder changes.
 """
-import base64, http.server, os, random, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
+import base64, concurrent.futures, http.server, os, random, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
 
 import sockets
 
@@ -498,6 +498,54 @@ class Https(unittest.TestCase):
             with self.subTest(answer[:20]):
                 got, out, err = self.chat(f"ws://localhost:{self.socket(answer=answer)[0]}/", b"")
                 self.assertEqual((got, out), (1, b"")); self.assertIn(words, err)
+
+    # ------------------------------------------------------------ the same care on every way to a server
+
+    def ways(self):
+        """Options that make it use connections of its own, also for TLS 1.3."""
+        way, _ = self.proxy()
+        return ["--http2"], ["-x", f"127.0.0.1:{way}"], ["-x", f"127.0.0.1:{way}", "--http2"]
+
+    def test_certificates_on_every_way(self):
+        for args in self.ways():
+            for cert, words in (("other", "for another name"), ("old", "out of date"), ("self", "doesn't know who signed")):
+                for most in ("TLSv1_2", "TLSv1_3"):
+                    with self.subTest(args=args[-1], cert=cert, most=most):
+                        Handler.seen.clear()
+                        self.refused(self.server(cert, most=most), words, *args)
+                        self.assertEqual(Handler.seen, [])
+        for cert, words in (("other", "for another name"), ("old", "out of date"), ("self", "doesn't know who signed")):
+            with self.subTest("wss", cert=cert):
+                port, seen, heads = self.socket(cert)
+                code, out, err = self.chat(f"wss://localhost:{port}/", b"secret\n", ca="ca.pem")
+                self.assertEqual((code, out, heads), (1, b"", [])); self.assertIn(words, err)
+
+    def test_nobody_can_make_it_use_less_on_every_way(self):
+        def lie(n, back, data): return (b"\x15\x03\x03\x00\x02\x02\x46" if back else data) if n == 0 else data
+        for args in self.ways():
+            with self.subTest(args=args[-1]): self.refused(self.between(self.server("ec", most="TLSv1_3"), lie), "keeps it from being used", *args)
+
+    def test_no_changed_byte_gets_through_the_newest_tls(self):
+        port, dice = self.server("ec", most="TLSv1_3"), random.Random(11)
+        def one(i, args):
+            at, bit, passed, turned = dice.randrange(1, 3000), 1 << dice.randrange(8), [0], [False]
+            def flip(n, back, data):
+                if n or not back: return data
+                p, passed[0] = passed[0], passed[0] + len(data)
+                if p <= at < p + len(data): data = bytearray(data); data[at - p] ^= bit; turned[0] = True
+                return bytes(data)
+            code, out, err = self.get(self.between(port, flip), *args, path="/big", seconds="3")
+            return at, turned[0], code, BIG.startswith(out), err
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for at, turned, code, whole, err in pool.map(lambda i: one(i, [["--http2"], []][i % 2]), range(32)):
+                with self.subTest(at=at): self.assertTrue(turned); self.assertNotEqual(code, 0, "a changed byte was taken"); self.assertTrue(whole); self.assertNotIn("panic", err)
+
+    def test_a_password_for_the_proxy_stays_there(self):
+        way, seen = self.proxy(login=b"ada:pw")
+        Handler.seen.clear()
+        self.assertEqual(self.get(self.server("ec"), "-x", f"http://ada:pw@127.0.0.1:{way}")[0], 0)
+        self.assertIn(b"Proxy-Authorization: Basic ", seen[0])
+        self.assertFalse([h for h in Handler.seen[-1][3] if h.lower().startswith("proxy")])
 
 
 if __name__ == "__main__": unittest.main(warnings="ignore")

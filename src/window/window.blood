@@ -51,7 +51,7 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a.rail_w = std.text.parse_i64(kept.get("rail") ?? "") ?? 0
     a.card_w = std.text.parse_i64(kept.get("card") ?? "") ?? 0
     a.grid = kept.get("view") != Option.Some("text")
-    a.readable = kept.get("pages") == Option.Some("markdown")
+    a.pages = match kept.get("pages") ?? "" { "markdown" => 3, "links" => 4, "pick" => 5, _ => 0 }
     a.wrap = kept.get("wrap") != Option.Some("no")
     a.follow = options.follow || kept.get("follow") != Option.Some("no")
     a.looks = kept.get("updates") != Option.Some("no")
@@ -471,7 +471,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.touch_all()
                         }
                         let (open, at) = a.open_names()
-                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size * 25}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.readable { "pages = markdown\n" } else { "" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
+                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size * 25}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${match a.pages { 3 => "pages = markdown\n", 4 => "pages = links\n", 5 => "pages = pick\n", _ => "" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
                         s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
                     }
                     .Cancel(job) => {

@@ -271,6 +271,15 @@ class Commands(Base):
         for name in (self.at + "/graphql", "q"): self.assertEqual(self.run_it("schema", name).stdout, b"type Query {\n  me: ID\n}\n")
         self.assertIn(b"doesn't show its schema", self.run_it("schema", self.at + "/echo", code=1).stderr)
 
+    def test_a_page_as_markdown_or_links(self):
+        self.assertEqual(self.run_it(self.at + "/page", "-m").stdout.decode(), f"# Hi\n\nOne **two** [three](http://localhost{self.at}/b)\n")
+        self.assertEqual(self.run_it(self.at + "/page", "--links").stdout.decode(), f"http://localhost{self.at}/b  three\n")
+        self.assertEqual(self.run_it(self.at + "/page", "--pick", "main>(h1+a@href)").stdout.decode(), f"Hi\thttp://localhost{self.at}/b\n")
+        self.run_it(self.at + "/page", "--pick", "p {{tag}}", "--save", "scrape")
+        self.assertEqual(self.run_it("run", "scrape", "--var", "tag=b").stdout, b"two\n")
+        self.assertIn(b"Nothing on the page", self.run_it(self.at + "/page", "--pick", "h5", code=1).stderr)
+        self.assertIn(b"Can't read this", self.run_it(self.at + "/page", "--pick", "a>>b", code=1).stderr)
+
     def test_stdin_body(self):
         self.assertEqual(self.echo(self.at + "/echo", "-d", "@-", stdin="çay".encode())["body"], "çay")
 
@@ -422,6 +431,7 @@ class Window(Base):
         s = self.window()  # It stays that way
         s.type(f"127.0.0.1{self.at}/page\n"); time.sleep(0.3)
         s.press("Ctrl", "Shift", "b"); self.assertEqual(s.copied(), text)
+        s.press("Alt", "x"); s.type("p b\n"); s.settle(); s.press("Ctrl", "Shift", "b"); self.assertEqual(s.copied(), "two")
         # A method of one's own, from the end of the list
         s.press("Alt", "m")
         for _ in range(9): s.press("Down")

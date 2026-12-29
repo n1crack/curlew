@@ -293,8 +293,8 @@ pub fn Canvas.text(mut c: Canvas, f: Font, left: i64, above: i64, s: str, color:
             if seen && pen + g.left + g.w > clip.x { c.glyph(f, g, pen + g.left, y + g.top, color) }
             pen += g.advance
         } else {
-            // A character the font lacks: a box of one cell
-            if seen { c.shape(rect(pen + px(1, c.scale), y + c.scale, px(6, c.scale), line - 2 * c.scale), 0, px(1, c.scale), color) }
+            // A character the font lacks: a box of one cell. A tab is only its room
+            if seen && code != 9 { c.shape(rect(pen + px(1, c.scale), y + c.scale, px(6, c.scale), line - 2 * c.scale), 0, px(1, c.scale), color) }
             pen += 2 * c.scale
         }
     }

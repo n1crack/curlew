@@ -27,6 +27,8 @@ priv fn schema_of(arg: str) -> str {
     match arg {
         "headers" => "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}",
         "limit" => "{\"type\":\"integer\"}",
+        "pick" => "{\"type\":\"string\",\"description\":\"Give only parts of a web page, in Emmet or CSS shorthand: ul>li.item gives texts, a@href an attribute, article>(h2+.price+a@href) a line for each article with tabs between its parts\"}",
+        "links" => "{\"type\":\"boolean\",\"description\":\"Give only the links of a web page, one per line with its text\"}",
         "readable" => "{\"type\":\"boolean\",\"description\":\"Give a web page as Markdown, which is much shorter\"}",
         "max_chars" => "{\"type\":\"integer\",\"description\":\"Longest body to return\"}",
         _ => "{\"type\":\"string\"}",
@@ -46,13 +48,13 @@ pub fn tools(write: bool) -> str {
         Tool {
             name: "send_request",
             about: "Send an HTTP request and get its status, headers, time and body. With a ws:// or wss:// address, the body is sent as a message, and the answer is what comes back. Variables aren't available here; use run_saved for requests that need keys.",
-            args: ["url", "method", "headers", "body", "readable", "max_chars"],
+            args: ["url", "method", "headers", "body", "readable", "links", "pick", "max_chars"],
             required: ["url"],
         },
         Tool {
             name: "run_saved",
             about: "Send a saved request by name, with this session's environment filled in.",
-            args: ["name", "readable", "max_chars"],
+            args: ["name", "readable", "links", "pick", "max_chars"],
             required: ["name"],
         },
         Tool { name: "list_saved", about: "List the saved requests and the names of the variables they can use.", reads: true },
@@ -90,7 +92,7 @@ priv fn request_from(args: std.json.Cursor) -> curlew.request.Request fails { st
     r
 }
 
-priv fn told(a: curlew.send.Answer, most: u64, readable: bool) -> str {
+priv fn told(a: curlew.send.Answer, most: u64, readable: bool, links: bool, pick: str = "") -> str {
     let out = "HTTP ${a.status} in ${a.ms} ms, ${a.body.len()} bytes\n"
     for h in a.headers { out.push("${h.0}: ${h.1}\n") }
     out.push("\n")
@@ -98,7 +100,7 @@ priv fn told(a: curlew.send.Answer, most: u64, readable: bool) -> str {
         out.push("(binary body)")
         return out
     }
-    let text = if readable && a.is_page() { curlew.readable.markdown(a.body, a.url) } else { std.text.from_utf8_lossy(a.body) }
+    let text = if !pick.is_empty() && a.is_page() { if (try curlew.pick.read(pick)) is .Ok(p) { p.from_page(a.body, a.url) } else { "(can't read the selector $pick)" } } else if links && a.is_page() { curlew.readable.links(a.body, a.url) } else if readable && a.is_page() { curlew.readable.markdown(a.body, a.url) } else { std.text.from_utf8_lossy(a.body) }
     let end = text.floor_char_boundary(std.num.min(most, text.len()))
     out.push(text[..end])
     if end < text.len() { out.push("\n(cut: ${text.len() - end} more bytes)") }
@@ -113,7 +115,7 @@ pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Clie
             r.url = curlew.request.full_url(r.url)
             let a = curlew.ws.answer(curlew.upload.attached(r, "", false)?, s.options)?
             s.store.note(r, a, "mcp")
-            told(a, args.u64_or("max_chars", BODY_CHARS)?, args.bool_or("readable", false)?)
+            told(a, args.u64_or("max_chars", BODY_CHARS)?, args.bool_or("readable", false)?, args.bool_or("links", false)?, args.str_or("pick", r.header(curlew.pick.LINE) ?? "")?)
         }
         "run_saved" => {
             let r = s.store.load(args.field("name")?.as_str()?)?
@@ -121,7 +123,7 @@ pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Clie
             s.store.note(r, a, "mcp")
             let all = curlew.checks.run(r, s.vars, a)
             let checks = if !curlew.checks.any(r) { "" } else if curlew.checks.good(all) { "The answer is what the request expects\n" } else { "Not as expected: ${std.text.join(curlew.checks.wrong(all), "; ")}\n" }
-            "$checks${told(a, args.u64_or("max_chars", BODY_CHARS)?, args.bool_or("readable", false)?)}"
+            "$checks${told(a, args.u64_or("max_chars", BODY_CHARS)?, args.bool_or("readable", false)?, args.bool_or("links", false)?, args.str_or("pick", r.header(curlew.pick.LINE) ?? "")?)}"
         }
         "list_saved" => {
             let out = "Saved requests:\n"
@@ -270,7 +272,7 @@ test "variables stay out of an agent's own requests, and long bodies are cut" {
 
 test "an agent can ask for a page as Markdown" {
     let a = curlew.send.Answer { status: 200, url: "https://x.dev/p", headers: [("Content-Type", "text/html")], body: b"<script>x</script><h1>Hi</h1>".to_vec() }
-    assert told(a, 99, true).ends_with("\n\n# Hi") && told(a, 99, false).ends_with("<h1>Hi</h1>")
+    assert told(a, 99, true, false).ends_with("\n\n# Hi") && told(a, 99, false, false).ends_with("<h1>Hi</h1>")
 }
 
 test "wrong calls get an error, not silence" {
