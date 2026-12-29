@@ -6,9 +6,11 @@ pub const HELP: str = """
 
     Usage
       curlew [METHOD] URL [ITEM...]     send a request
+      curlew wss://URL                  open a WebSocket; each line you type is a message
       curlew run NAME [ITEM...]         send a saved request
       curlew run FOLDER/                send all requests in a folder at once
       curlew test [NAME | FOLDER]       send saved requests and check their answers
+      curlew schema URL                 what a GraphQL server has
       curlew list                       saved requests and environments
       curlew show NAME                  print a saved request
       curlew import NAME 'curl ...'     save a cURL command
@@ -27,6 +29,7 @@ pub const HELP: str = """
     Options
       -d, --data TEXT      body; @file reads a file, @- reads stdin
       -f, --form           send key=value items as a form
+      -g, --graphql QUERY  a GraphQL query, or @file; key=value items are its variables
       -e, --env NAME       environment for {{variables}}
           --var NAME=TEXT  one variable
           --bearer TOKEN   Authorization: Bearer
@@ -52,6 +55,7 @@ pub struct Line {
     words: Vec<str> = []
     data: Option<str> = Option.None
     form: bool = false
+    graphql: str = ""
     env: str = ""
     vars: Vec<(str, str)> = []
     auth: str = ""
@@ -93,7 +97,7 @@ pub fn read(args: Vec<str>) -> Line fails { curlew.request.Problem } {
 
 priv fn takes_value(option: str) -> bool {
     match option {
-        "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" | "-x" | "--proxy" => true,
+        "-g" | "--graphql" | "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" | "-x" | "--proxy" => true,
         _ => false,
     }
 }
@@ -118,6 +122,7 @@ priv fn set_switch(mut l: Line, option: str) fails { curlew.request.Problem } {
 
 priv fn set_value(mut l: Line, option: str, value: str) fails { curlew.request.Problem } {
     match option {
+        "-g" | "--graphql" => l.graphql = value.clone(),
         "-d" | "--data" => l.data = .Some(value.clone()),
         "-e" | "--env" => l.env = value.clone(),
         "--var" => {

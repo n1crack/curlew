@@ -1,0 +1,339 @@
+/// WebSocket: a connection that stays open, with messages in both directions.
+///
+/// `Wire` holds the connections. `talk` runs one conversation; its answer's body is what was said, a line for each message.
+namespace curlew.ws
+
+/// What happens on a connection.
+pub enum Heard { Nothing, Text(str), Binary(Vec<u8>), Closed(str) }
+
+pub shareable service Wire {
+    /// Opens a connection. The answer has the headers the server agreed with.
+    fn open(r: curlew.request.Request, timeout_ms: u64) -> (u64, curlew.send.Answer) fails { curlew.request.Problem }
+    /// The next message, or `Nothing` after `wait_ms`.
+    fn next(id: u64, wait_ms: u64) -> Heard fails { curlew.request.Problem }
+    fn say(id: u64, text: str) fails { curlew.request.Problem }
+    /// Tells the server that this was all. What it still sends can be read until it says goodbye, too.
+    fn finish(id: u64)
+    fn drop(id: u64)
+}
+
+pub fn is_socket(url: str) -> bool {
+    let low = curlew.request.lower(url.trim())
+    low.starts_with("ws://") || low.starts_with("wss://")
+}
+
+// ---------------------------------------------------------------- a conversation
+
+/// What the user does: says something, nothing, has said everything, or goes.
+pub enum Next { Say(str), Wait, End, Leave }
+
+/// How often it looks whether there is something to say.
+priv const STEP_MS: u64 = 40
+/// After the last message it waits this long for an answer, and this long for one more.
+priv const PATIENCE_MS: u64 = 5_000
+priv const QUIET_MS: u64 = 200
+
+/// A message as a line of the conversation.
+pub fn line(mine: bool, text: str) -> str { "${if mine { "→" } else { "←" }} $text\n" }
+
+/// The conversation until the server ends it, or until `next` says so. The request's body is the first message.
+/// `each` gets the answer so far and the newest message, first an empty one when the connection is there. It says false to go.
+pub fn talk(r: curlew.request.Request, o: curlew.send.Options, next: () -> Next, each: (curlew.send.Answer, bool, Heard) -> bool) -> curlew.send.Answer needs { Wire, std.sys.Clock } fails { curlew.request.Problem } {
+    let started = std.sys.Clock.now()
+    let (id, a) = Wire.open(r, o.timeout_ms)?
+    defer Wire.drop(id)
+    a.ms = (std.sys.Clock.now() - started) / 1_000_000
+    let patience = std.num.min(o.timeout_ms, PATIENCE_MS)
+    let first = first_message(r)?
+    let stays = each(a, false, .Nothing)
+    let (ended, closing, waiting, calm) = (false, false, true, true)
+    let last = std.sys.Clock.now()
+    while stays {
+        let wait = if calm { STEP_MS } else { 0 }
+        // First it hears everything there is. With much to say, both sides could wait for each other otherwise
+        if !ended && calm {
+            let what: Next = if !first.is_empty() { .Say(std.mem.take(mut first)) } else { next() }
+            match move what {
+                .Say(text) => {
+                    Wire.say(id, text)?
+                    waiting = true
+                    last = std.sys.Clock.now()
+                    a.body.push_str(line(true, text))
+                    a.size = a.body.len()
+                    stays = each(a, true, .Text(text))
+                    if a.size > o.max_bytes { break }
+                    wait = 0
+                }
+                .End => {
+                    ended = true
+                    last = std.sys.Clock.now()
+                }
+                .Leave => {
+                    Wire.finish(id)
+                    break
+                }
+                .Wait => {}
+            }
+        }
+        let quiet = (std.sys.Clock.now() - last) / 1_000_000
+        if closing && quiet >= patience { break }
+        if ended && !closing && quiet >= (if waiting { patience } else { QUIET_MS }) {
+            Wire.finish(id)
+            closing = true
+            last = std.sys.Clock.now()
+        }
+        let heard = Wire.next(id, wait)?
+        calm = heard is .Nothing
+        match heard {
+            .Nothing => { continue }
+            .Text(text) => a.body.push_str(line(false, text)),
+            .Binary(data) => a.body.push_str(line(false, "(binary, ${curlew.paint.size(data.len())})")),
+            // Closing without trouble needs no words
+            .Closed(why) => {
+                if !why.is_empty() { a.body.push_str("Closed: $why\n") }
+                stays = false
+            }
+        }
+        waiting = false
+        last = std.sys.Clock.now()
+        a.size = a.body.len()
+        if !each(a, false, heard) || a.size > o.max_bytes { stays = false }
+    }
+    a.ms = (std.sys.Clock.now() - started) / 1_000_000
+    a
+}
+
+priv fn first_message(r: curlew.request.Request) -> str fails { curlew.request.Problem } {
+    if r.raw.is_empty() { return r.body.trim().clone() }
+    std.text.from_utf8(r.raw) catch { std.Malformed { .. } => fail curlew.request.problem("Curlew sends messages of text only, and this file isn't text") }
+}
+
+/// Sends a request of any kind. Over a WebSocket, that is its body, and the answer is what comes back.
+pub fn answer(r: curlew.request.Request, o: curlew.send.Options) -> curlew.send.Answer needs { http.Client, Wire, std.sys.Clock } fails { curlew.request.Problem } {
+    if is_socket(r.url) { talk(r, o, { => Next.End }, { _, _, _ => true })? } else { curlew.send.send(r, o)? }
+}
+
+// ---------------------------------------------------------------- the connection
+
+priv struct Open { id: u64, talk: curlew.tls12.Talk, client: http.WsClient, heard: Vec<Heard> = [], over: bool = false }
+priv struct State { next: u64 = 1, open: Vec<Open> = [] }
+
+priv fn taken(state: std.sync.Mutex<State>, id: u64) -> Option<Open> {
+    std.sync.Mutex.with(state, { mut s => match s.open.find_index({ o => o.id == id }) {
+        .Some(i) => try s.open.swap_remove(i),
+        .None => .None,
+    } })
+}
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { curlew.request.Problem } { std.sys.Random.bytes(n) catch { _ => fail curlew.request.problem("No random numbers") } }
+
+priv fn mask() -> [u8; 4] needs { std.sys.Random } fails { curlew.request.Problem } {
+    let r = random(4)?
+    [r[0], r[1], r[2], r[3]]
+}
+
+priv fn soon(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms * 1_000_000 }
+
+priv fn Open.flush(mut o: Open) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { curlew.request.Problem } {
+    if !o.client.has_tx() { return }
+    let out = o.client.tx_view().to_vec()
+    o.client.consume_tx(out.len())
+    o.talk.write(out, soon(10_000)) catch { b => fail curlew.request.problem("The connection broke: ${b.text}") }
+}
+
+/// What a broken rule is in words.
+priv fn words(e: http.WsError) -> str {
+    match e {
+        .BadUpgrade { status, .. } if status != 101 => "The server didn't open a WebSocket. It answered $status",
+        .BadUpgrade { why, .. } => "The server didn't open a WebSocket: $why",
+        .BadAcceptKey => "The server didn't open a WebSocket: its key is wrong",
+        .BadHeader { why } => "A header isn't allowed: $why",
+        .HeaderTooLarge { .. } => "The server's headers are too long",
+        .TooLarge { len, max } => "A message is too large: ${curlew.paint.size(len)}, and the most is ${curlew.paint.size(max)}",
+        .InvalidUtf8 => "The server sent text that isn't UTF-8",
+        _ => "The server broke a rule of WebSocket",
+    }
+}
+
+/// Takes in what came, and answers what has to be answered.
+priv fn Open.take_in(mut o: Open, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+    let events: Vec<http.WsEvent> = []
+    let got = try o.client.receive(data, mut events)
+    for e in events {
+        match e {
+            .Message(.Text(text)) => o.heard.push(.Text(text.clone())),
+            .Message(.Binary(bytes)) => o.heard.push(.Binary(bytes.clone())),
+            .Closed(how) => {
+                o.over = true
+                o.heard.push(.Closed(reason(how)))
+            }
+            _ => {}
+        }
+    }
+    while o.client.has_pending_reply() { if !o.client.encode_next_reply(mask()?) { break } }
+    // The server may be gone already, and what it said still counts
+    let sent = try o.flush()
+    if got is .Err(e) { fail curlew.request.problem(words(e)) }
+    if !o.over && sent is .Err(e) { fail e.clone() }
+}
+
+/// It went without a goodbye.
+pub const HUNG_UP: str = "the server hung up"
+
+/// Why the server closed: nothing for an ordinary end.
+priv fn reason(how: http.WsClosed) -> str {
+    match how {
+        .Abnormal => HUNG_UP.clone(),
+        .Clean(.NoStatus) => "",
+        .Clean(.Status { code, reason }) => if code == 1000 || code == 1001 { reason.clone() } else { "$code${if reason.is_empty() { "" } else { " $reason" }}" },
+    }
+}
+
+/// Opens the connection and agrees with the server that it's a WebSocket.
+priv fn meet(proxies: curlew.proxy.Proxies, r: curlew.request.Request, timeout_ms: u64) -> (Open, Vec<(str, str)>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { curlew.request.Problem } {
+    let until = soon(timeout_ms)
+    // `ws` is http with another name, and `wss` is https
+    let url = curlew.send.encoded(r.url.trim())
+    let u = http.parse_url("http${url[2..]}") catch { _ => fail curlew.request.problem("This isn't an address: ${r.url}") }
+    let extra: Vec<(str, str)> = []
+    let (host, protocol) = (curlew.secure.site_of(u), Option<str>.None)
+    if r.header("user-agent").is_none() { extra.push(("User-Agent", "curlew/${curlew.VERSION}")) }
+    for h in r.headers {
+        let low = curlew.request.lower(h.0)
+        if low == "host" { host = h.1.clone() } else if low == "sec-websocket-protocol" { protocol = .Some(h.1.clone()) } else if !curlew.secure.is_kept_back(low) && low != "content-type" && !low.starts_with("sec-websocket-") { extra.push((h.0.clone(), h.1.clone())) }
+    }
+    let nonce: [u8; 16] = [0; 16]
+    let some = random(16)?
+    for i in 0..16 { nonce[i] = some[i] }
+    let client = http.WsClient.connect(host, u.target, nonce, extra, protocol, http.WsClientConfig { max_frame_bytes: curlew.send.MOST_BYTES, max_message_bytes: curlew.send.MOST_BYTES }) catch { e => fail curlew.request.problem(words(e)) }
+    let how = curlew.secure.How { any: r.any, proxy: curlew.proxy.pick(proxies, r.proxy, u)? }
+    let (talk, _) = curlew.secure.connect(u, how, until) catch { e => fail curlew.request.problem(curlew.send.plain(curlew.secure.failed(.Get, r.url, e).describe())) }
+    let o = Open { id: 0, talk: move talk, client: move client }
+    let heads = try { o.shake(until)? } catch { e => {
+        o.shut()
+        fail e
+    } }
+    (o, heads)
+}
+
+/// Asks, and reads the headers of the answer.
+priv fn Open.shake(mut o: Open, until: u64) -> Vec<(str, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+    o.flush()?
+    let rx = std.bytes.Bytes.new()
+    while std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n") == rx.len() {
+        if rx.len() > 65_536 { fail curlew.request.problem("The server's headers are too long") }
+        let more = o.talk.read(mut rx, until) catch { b => fail curlew.request.problem(if b.late { "The server doesn't answer" } else { "The connection broke: ${b.text}" }) }
+        if !more { fail curlew.request.problem("The server hung up without an answer") }
+    }
+    let .Ok(h) = try http.parse_reply_head(rx.view_of(), false) else { fail curlew.request.problem("The server's answer isn't HTTP") }
+    let heads = [(one.name.clone(), std.text.from_utf8_lossy(one.value)) for one in curlew.secure.headers_of(h.headers).entries()]
+    // Messages may have come right behind the headers
+    o.take_in(rx.view_of())?
+    heads
+}
+
+priv fn Open.shut(move o: Open) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Open { talk, .. } = move o
+    talk.close()
+}
+
+priv fn Open.next(mut o: Open, wait_ms: u64) -> Heard needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+    if o.heard.is_empty() && !o.over {
+        let rx = std.bytes.Bytes.new()
+        // With no time at all it wouldn't even look
+        let until = if wait_ms == 0 { std.sys.Clock.now() + 100_000 } else { soon(wait_ms) }
+        match try o.talk.read(mut rx, until) {
+            .Ok(true) => o.take_in(rx.view_of())?,
+            .Ok(false) => {
+                o.over = true
+                o.heard.push(.Closed(reason(.Abnormal)))
+            }
+            .Err(b) => if !b.late { fail curlew.request.problem("The connection broke: ${b.text}") },
+        }
+    }
+    o.heard.remove(0) ?? .Nothing
+}
+
+priv fn shut(move state: std.sync.Mutex<State>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let State { open, .. } = std.sync.Mutex.into_inner(move state)
+    for o in move open { o.shut() }
+}
+
+pub layer Real(proxies: curlew.proxy.Proxies): Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let state: std.sync.Mutex<State> = std.sync.Mutex.new(State {})
+    defer shut(move state)
+
+    fn open(r: curlew.request.Request, timeout_ms: u64) -> (u64, curlew.send.Answer) fails { curlew.request.Problem } {
+        let (o, headers) = meet(proxies, r, timeout_ms)?
+        let id = std.sync.Mutex.with(state, { mut s => {
+            o.id = s.next
+            s.next += 1
+            s.open.push(move o)
+            s.next - 1
+        } })
+        (id, curlew.send.Answer { status: 101, url: r.url.clone(), headers })
+    }
+
+    fn next(id: u64, wait_ms: u64) -> Heard fails { curlew.request.Problem } {
+        let .Some(o) = taken(state, id) else { return .Closed("") }
+        let r = try o.next(wait_ms)
+        std.sync.Mutex.with(state, { mut s => s.open.push(move o) })
+        r?
+    }
+
+    fn say(id: u64, text: str) fails { curlew.request.Problem } {
+        let .Some(o) = taken(state, id) else { return }
+        // Once the server has closed there is nobody to hear it
+        let r: std.Result<(), curlew.request.Problem> = if o.over { .Ok(()) } else { try {
+            let m = mask()?
+            o.client.send_text(text, m) catch { e => fail curlew.request.problem(words(e)) }
+            o.flush()?
+        } }
+        std.sync.Mutex.with(state, { mut s => s.open.push(move o) })
+        r?
+    }
+
+    fn finish(id: u64) {
+        let .Some(o) = taken(state, id) else { return }
+        if !o.over {
+            let done: Option<()> = try {
+                o.client.close(http.WsClose.normal(), mask()?)?
+                o.flush()?
+            }
+            if done.is_none() { o.over = true }
+        }
+        std.sync.Mutex.with(state, { mut s => s.open.push(move o) })
+    }
+
+    fn drop(id: u64) { if taken(state, id) is .Some(o) { o.shut() } }
+}
+
+// ---------------------------------------------------------------- tests
+
+priv fn unheard(move heard: std.sync.Mutex<Vec<Heard>>) { let _ = std.sync.Mutex.into_inner(move heard) }
+
+/// A server for tests: it greets, says everything back in capitals, and closes at `bye`.
+pub layer Echo: Wire {
+    let heard: std.sync.Mutex<Vec<Heard>> = std.sync.Mutex.new([])
+    defer unheard(move heard)
+
+    fn open(r: curlew.request.Request, _: u64) -> (u64, curlew.send.Answer) fails { curlew.request.Problem } {
+        std.sync.Mutex.with(heard, { mut h => h.push(.Text("hello")) })
+        (1, curlew.send.Answer { status: 101, url: r.url.clone(), headers: [("upgrade", "websocket")] })
+    }
+    fn next(_: u64, _: u64) -> Heard fails { curlew.request.Problem } { std.sync.Mutex.with(heard, { mut h => h.remove(0) ?? Heard.Nothing }) }
+    fn say(_: u64, text: str) fails { curlew.request.Problem } { std.sync.Mutex.with(heard, { mut h => h.push(if text == "bye" { .Closed("4000 bye") } else { .Text(curlew.request.upper(text)) }) }) }
+    fn finish(_: u64) { std.sync.Mutex.with(heard, { mut h => h.push(.Closed("")) }) }
+    fn drop(_: u64) {}
+}
+
+test "a conversation is written down line by line" {
+    provide { Echo, std.sys.Clock.Fixed } {
+        let left: Vec<str> = ["one", "bye"]
+        let a = talk(curlew.request.Request { url: "ws://x", body: "first" }, curlew.send.Options {}, { => if (try left.remove(0)) is .Ok(text) { Next.Say(text) } else { Next.Wait } }, { _, _, _ => true })?
+        assert a.status == 101 && std.text.from_utf8_lossy(a.body) == "→ first\n← hello\n← FIRST\n→ one\n← ONE\n→ bye\nClosed: 4000 bye\n"
+        assert talk(curlew.request.Request { url: "ws://x" }, curlew.send.Options {}, { => Next.Leave }, { _, _, _ => true })?.body.is_empty()
+    }
+}
+
+test "only WebSocket addresses are" { assert is_socket(" WSS://x") && is_socket("ws://x") && !is_socket("https://ws://x") && !is_socket("ws.dev") }

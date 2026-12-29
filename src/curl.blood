@@ -172,7 +172,8 @@ pub fn basic(pair: str) -> str { "Basic ${std.enc.base64_str(std.bytes.of_str(pa
 
 priv fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
-pub fn write(r: curlew.request.Request) -> str {
+pub fn write(asked: curlew.request.Request) -> str {
+    let r = curlew.graphql.ready(asked)
     let out = "curl"
     let form = curlew.upload.is_open_form(r.header("content-type") ?? "")
     let empty = r.body.is_empty() && r.file.is_empty()
@@ -192,7 +193,8 @@ pub fn write(r: curlew.request.Request) -> str {
 priv fn literal(s: str) -> str { std.json.encode(s) }
 
 /// The request as code: JavaScript's `fetch`, or Python with `requests`.
-pub fn write_code(r: curlew.request.Request, python: bool) -> str {
+pub fn write_code(asked: curlew.request.Request, python: bool) -> str {
+    let r = curlew.graphql.ready(asked)
     let url = literal(curlew.request.full_url(r.url))
     let heads = std.text.join(["    ${literal(h.0)}: ${literal(h.1)}" for h in r.headers], ",\n")
     if python {

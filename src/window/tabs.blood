@@ -195,7 +195,7 @@ pub fn App.close_tab(mut a: App, i: u64) {
     if t.state is .Sending {
         a.tabs[i].state = .Cancelled
         if i == a.tab { a.state = .Cancelled }
-        a.effects.push(.Cancel)
+        a.effects.push(.Cancel(if i == a.tab { a.job } else { t.job }))
     }
     if t.edited || !t.name.is_empty() {
         if a.closed.len() >= MOST_CLOSED { drop_first(mut a.closed) }

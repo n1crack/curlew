@@ -51,6 +51,7 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a.rail_w = std.text.parse_i64(kept.get("rail") ?? "") ?? 0
     a.card_w = std.text.parse_i64(kept.get("card") ?? "") ?? 0
     a.grid = kept.get("view") != Option.Some("text")
+    a.readable = kept.get("pages") == Option.Some("markdown")
     a.wrap = kept.get("wrap") != Option.Some("no")
     a.follow = options.follow || kept.get("follow") != Option.Some("no")
     a.looks = kept.get("updates") != Option.Some("no")
@@ -100,7 +101,7 @@ priv fn App.keep_drafts(a: App, s: curlew.store.Store, last: str) -> str needs {
     text
 }
 
-pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { curlew.ws.Wire, std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let home = curlew.store.home()
     let scale = std.sys.Env.var("CURLEW_SCALE") ?? ""
     let source = curlew.update.source()
@@ -176,7 +177,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
 }
 
 /// Everything between the display's first word and its last.
-priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, desk: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool) needs { http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, desk: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool) needs { curlew.ws.Wire, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<Done> = std.sync.Channel.new(0)
@@ -184,6 +185,9 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
     // Jobs whose tab is gone while events still come
     let gone: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([])
     defer { let _ = std.sync.Mutex.into_inner(move gone) }
+    // Messages for conversations that are open, each with its job
+    let says: std.sync.Mutex<Vec<(u64, str)>> = std.sync.Mutex.new([])
+    defer { let _ = std.sync.Mutex.into_inner(move says) }
     let poller = std.sys.Poll.open() catch { e => fail lost(e) }
     defer { let _ = (try std.sys.Poll.close(mut poller)).is_ok() }
     let waker = poller.waker(ANSWER) catch { e => fail lost(e) }
@@ -201,18 +205,20 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
     let ended = scope {
         // Requests of different tabs don't wait for each other
         let ear = fork { listen(waker) }
-        let w1 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let w2 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let w3 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let w4 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let w5 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let w6 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let w7 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let w8 = fork { work(s.base, gone, jobs, done, waker, source) }
-        let ended = try { run(mut a, mut d, s, fd, files, desk, mut poller, gone, jobs, done, options, automatic)? }
+        let w1 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let w2 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let w3 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let w4 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let w5 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let w6 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let w7 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let w8 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let ended = try { run(mut a, mut d, s, fd, files, desk, mut poller, gone, says, jobs, done, options, automatic)? }
         std.sync.Channel.close(jobs)
         http.ClientReactorCtrl.cancel_all()
         if std.os.target() is .Windows { Win.stop() }
+        // A request over a connection of our own can't be called back, and nobody waits for it any more
+        if ended.is_ok() && (a.state is .Sending || a.others_wait()) { std.sys.Process.exit(0) }
         std.tasks.Task.join_ok(move ear)
         std.tasks.Task.join_ok(move w1)
         std.tasks.Task.join_ok(move w2)
@@ -228,7 +234,7 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
 }
 
 /// Sends requests away from the window, so the window never waits.
-priv fn work(base: str, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker, source: curlew.update.Source) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn work(base: str, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker, source: curlew.update.Source) needs { curlew.ws.Wire, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     while true {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let id = job.id
@@ -236,6 +242,25 @@ priv fn work(base: str, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<J
             if id == LOOK_UP { Done { id, answer: .None, version: curlew.update.look(source)? } } else if id == INSTALL {
                 curlew.update.install(source)?
                 Done { id, answer: .None }
+            } else if curlew.ws.is_socket(job.request.url) {
+                let answer = curlew.ws.talk(curlew.upload.attached(job.request, base, true)?, job.options, { =>
+                    if jobs.is_closed() || std.sync.Mutex.with(gone, { mut g => g.contains(id) }) { curlew.ws.Next.Leave } else {
+                        match std.sync.Mutex.with(says, { mut all => if all.find_index({ s => s.0 == id }) is .Some(i) && (try all.remove(i)) is .Ok(one) { Option.Some(one.1) } else { Option.None } }) {
+                            .Some(text) => .Say(text),
+                            .None => .Wait,
+                        }
+                    }
+                }, { a, mine, heard => {
+                    let text = match heard {
+                        .Text(text) => curlew.ws.line(mine, text),
+                        .Binary(data) => curlew.ws.line(mine, "(binary, ${curlew.paint.size(data.len())})"),
+                        _ => "",
+                    }
+                    let _ = done.try_send(Done { id, answer: .Some(curlew.send.Answer { status: a.status, url: a.url.clone(), headers: a.headers.clone(), body: std.bytes.of_str(text), size: a.size, ms: a.ms }), more: true })
+                    waker.wake()
+                    true
+                } })?
+                Done { id, answer: .Some(answer) }
             } else {
                 let answer = curlew.send.watch(curlew.upload.attached(job.request, base, true)?, job.options, { a, data => {
                     let _ = done.try_send(Done { id, answer: .Some(curlew.send.Answer { body: curlew.send.just(data), ..a.clone() }), more: true })
@@ -255,7 +280,7 @@ priv fn work(base: str, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<J
 /// Ten seconds.
 priv const NAP: u64 = 10_000_000_000
 
-priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, desk: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, desk: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let c = Canvas.blank(1, 1, 4)
     let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
@@ -446,10 +471,11 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.touch_all()
                         }
                         let (open, at) = a.open_names()
-                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size * 25}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
+                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size * 25}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.readable { "pages = markdown\n" } else { "" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
                         s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
                     }
-                    .Cancel => {
+                    .Cancel(job) => {
+                        std.sync.Mutex.with(gone, { mut g => if !g.contains(job) { g.push(job) } })
                         // ponytail: this can only stop everything, so while another tab waits the answer is just ignored
                         if !a.others_wait() && !(a.state is .Sending) { http.ClientReactorCtrl.cancel_all() }
                     }
@@ -590,11 +616,12 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.say("$path is already there. Nothing was written")
                             continue
                         }
-                        std.sys.Fs.write_atomic(path, a.answer.body) catch { std.sys.IoError { path, kind } => {
+                        let data = if a.view_now() == 3 && path.ends_with(".md") { std.bytes.of_str(a.shown) } else { a.answer.body.clone() }
+                        std.sys.Fs.write_atomic(path, data) catch { std.sys.IoError { path, kind } => {
                             a.say("Nothing was written. $path: ${kind.message()}")
                             continue
                         } }
-                        a.say("Saved ${curlew.paint.size(a.answer.body.len())} to $path")
+                        a.say("Saved ${curlew.paint.size(data.len())} to $path")
                     }
                     .Save { name, text } => {
                         let r = curlew.request.parse(text) catch { curlew.request.Problem { text } => {
@@ -639,6 +666,13 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         } }
                         let job = Job { id: a.sweep_job(n), request: ready, options: curlew.send.Options { follow: a.follow, ..options } }
                         let _ = jobs.try_send(move job)
+                    }
+                    .Say(r) => {
+                        let ready = try { curlew.upload.attached(r.filled(s.vars(a.env)?)?, s.base, true)? } catch { curlew.request.Problem { text } => {
+                            a.say(text)
+                            continue
+                        } }
+                        if ready.body.trim().is_empty() { a.say("Write the message as the body first") } else { std.sync.Mutex.with(says, { mut all => all.push((a.job, ready.body.trim().clone())) }) }
                     }
                     .Send(r) => {
                         let ready = try { r.filled(s.vars(a.env)?)? } catch { curlew.request.Problem { text } => {

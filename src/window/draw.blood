@@ -199,7 +199,7 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
         a.draw_line(mut c, t, x, y, list.query, hint_of(list.ask), cols, 0, true, [])
         return
     }
-    let word = a.word()
+    let word = c.cut(.Mono, a.word(), METHOD_W - 24)
     if a.hover == .Method { c.round(l.method.inset(2), 4, t.select) }
     // The arrows beside it say that there is a choice
     let mx = c.text(.Mono, l.method.x + (METHOD_W - c.width(.Mono, word) - 13) / 2, y, word, t.method(word)) + 9
@@ -226,7 +226,7 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let _ = c.text(.Bold, l.save.x + (l.save.w - c.width(.Bold, "Save")) / 2, 18, "Save", t.text)
     }
 
-    if a.slow {
+    if a.slow && !a.talks() {
         if a.hover == .Send { c.round(l.send, 6, t.select) }
         c.outline(l.send, 6, 1, t.line)
         c.fill(rect(l.send.x + 14, 24, 8, 8), t.text)
@@ -251,7 +251,7 @@ priv fn hint_of(ask: Ask) -> str {
     match ask {
         .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .KeepAnswer => "Where to put it",
         .Commands => "Search commands, requests and environments", .Find => "Text in the answer",
-        .NewEnv => "Name, like staging", .NewVar => "Name, like token", .Import => "Path of a Postman, OpenAPI or HAR file", .Export => "Where to put it", _ => "",
+        .NewEnv => "Name, like staging", .NewVar => "Name, like token", .NewMethod => "Like PURGE", .Import => "Path of a Postman, OpenAPI or HAR file", .Export => "Where to put it", _ => "",
     }
 }
 
@@ -712,9 +712,9 @@ priv fn App.draw_status(a: App, mut c: Canvas, t: Theme, l: Layout) {
         for i in 0u64..4 {
             let r = a.answer_view(i)
             if r.is_empty() { continue }
-            let on = a.view_now() == i
+            let on = a.view_now() == i || (i == 0 && a.view_now() == 2 && a.answer.is_page())
             if on { c.round(r.inset(2), 4, t.select) }
-            let word = match i { 0 => "Body", 1 => "Headers ${a.answer.headers.len()}", 2 => "Raw", _ => "Text" }
+            let word = match i { 0 => if a.answer.is_page() { "HTML" } else { "Body" }, 1 => "Headers ${a.answer.headers.len()}", 2 => "Raw", _ => "Markdown" }
             let _ = c.text(.Text, r.x + (r.w - c.width(.Text, word)) / 2, r.y + 3, word, if on || a.hover == .View(i) { t.text } else { t.muted })
         }
         let r = a.answer_copy()
@@ -737,7 +737,7 @@ priv fn App.draw_state(a: App, mut c: Canvas, t: Theme, s: Rect) {
     let y = s.y + 5
     let spent = (a.now - std.num.min(a.started, a.now)) / 100_000_000
     if a.slow {
-        let after = plate(mut c, x, y, if a.flows { "Receiving" } else { "Sending" }, t.accent, t.ink)
+        let after = plate(mut c, x, y, if a.talks() { "Connected" } else if a.flows { "Receiving" } else { "Sending" }, t.accent, t.ink)
         let _ = c.text(.Bold, after + 12, y + 3, "${spent / 10}.${spent % 10} s", t.text)
         let _ = c.text(.Text, after + 70, y + 3, if a.flows { "Esc stops" } else { "Esc cancels" }, t.muted)
         return
@@ -974,7 +974,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         c.fill(rect(r.x + 1, r.y + 47, r.w - 2, 1), t.line)
     }
     if is_typed(l.ask) {
-        let title = match l.ask { .NewEnv => "New environment", .NewVar => "Save ${c.cut(.Small, a.taken, 90)} as", _ => "" }
+        let title = match l.ask { .NewEnv => "New environment", .NewMethod => "Method", .NewVar => "Save ${c.cut(.Small, a.taken, 90)} as", _ => "" }
         let _ = c.text(.Small, r.x + 14, r.y + 9, c.cut(.Small, title, r.w - 28), t.muted)
         let f = rect(r.x + 12, r.y + 31, r.w - 24, 32)
         c.round(f, 4, t.desk)
@@ -988,7 +988,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         let go = a.box_button(true)
         let ready = !l.query.text.trim().is_empty()
         c.round(go, 4, if !ready { t.select } else if a.hover == .Accept { t.bright } else { t.accent })
-        let word = if l.ask == .NewVar { "Save" } else { "Create" }
+        let word = if l.ask == .NewVar { "Save" } else if l.ask == .NewMethod { "Use" } else { "Create" }
         let _ = c.text(.Text, go.x + (go.w - c.width(.Text, word)) / 2, go.y + 3, word, if ready { t.ink } else { t.muted })
         return
     }
@@ -1018,7 +1018,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         let keys = (l.ask == .Commands || l.ask == .Add || l.ask == .More) && row.kind == 0 && !row.note.is_empty()
         let note = if row.kind == 2 { "environment" } else { c.cut(.Small, row.note, r.w * 6 / 10) }
         let nw = if keys { keycaps_width(c, row.note) } else { c.width(.Small, note) }
-        let ink = if l.ask == .Method { t.method(row.name) } else if l.ask == .Color && row.at > 0 { paints(t)[row.at - 1] } else if (l.ask == .Forget || l.ask == .Delete) && i == 1 { t.red } else { t.text }
+        let ink = if l.ask == .Method { if row.at > 0 { t.muted } else { t.method(row.name) } } else if l.ask == .Color && row.at > 0 { paints(t)[row.at - 1] } else if (l.ask == .Forget || l.ask == .Delete) && i == 1 { t.red } else { t.text }
         let name = c.cut(if mono { .Mono } else { .Text }, row.name, r.x + r.w - 32 - nw - x)
         let _ = c.text(if mono { .Mono } else { .Text }, x, y + if mono { 4 } else { 5 }, name, ink)
         if keys { let _ = keycaps(mut c, t, r.x + r.w - 14 - nw, y + 6, row.note, if on { t.edge } else { t.line }) } else {

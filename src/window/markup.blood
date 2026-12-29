@@ -119,7 +119,7 @@ priv fn marks_in(mut out: Vec<Mark>, text: str, start: u64, end: u64, script: bo
     }
 }
 
-/// The headings of a page that is shown as text, and where its links lead.
+/// The signs of Markdown, quieter than the words, and its headings and code.
 pub fn marks_in_text(text: str) -> Vec<Mark> {
     let out: Vec<Mark> = []
     let d = std.bytes.of_str(text)
@@ -127,21 +127,47 @@ pub fn marks_in_text(text: str) -> Vec<Mark> {
     let code = false
     while at < d.len() {
         let end = std.bytes.find_byte(d, at, d.len(), '\n')
-        if std.bytes.starts_with(d[at..end], b"```") { code = !code } else if !code {
-            if d[at] == '#' { mark(mut out, at, end, .Word) } else {
-                let i = at
-                while i < end {
-                    i = std.bytes.find(d, i, end, b"](")
-                    if i >= end { break }
-                    let to = std.num.min(std.bytes.find_byte(d, i, end, ')') + 1, end)
-                    mark(mut out, i + 1, to, .Quiet)
-                    i = to
-                }
-            }
+        let i = at
+        while i < end && (d[i] == ' ' || d[i] == '>') { i += 1 }
+        if std.bytes.starts_with(d[i..end], b"```") {
+            code = !code
+            mark(mut out, at, end, .Quiet)
+        } else if code { mark(mut out, i, end, .Text) } else if i < end && d[i] == '#' { mark(mut out, i, end, .Word) } else {
+            // The dot or the number of a list
+            let sign = i
+            while sign < end && d[sign] >= '0' && d[sign] <= '9' { sign += 1 }
+            if sign + 1 < end && (if sign > i { d[sign] == '.' } else { d[sign] == '-' }) && d[sign + 1] == ' ' {
+                mark(mut out, at, sign + 1, .Attribute)
+                i = sign + 1
+            } else { mark(mut out, at, i, .Quiet) }
+            marks_in_line(d, i, end, mut out)
         }
         at = end + 1
     }
     out
+}
+
+priv fn marks_in_line(d: [u8], from: u64, end: u64, mut out: Vec<Mark>) {
+    let i = from
+    while i < end {
+        match d[i] {
+            '`' => {
+                let to = std.num.min(std.bytes.find_byte(d, i + 1, end, '`') + 1, end)
+                mark(mut out, i, to, .Text)
+                i = to
+            }
+            ']' if i + 1 < end && d[i + 1] == '(' => {
+                let to = std.num.min(std.bytes.find_byte(d, i, end, ')') + 1, end)
+                mark(mut out, i, to, .Quiet)
+                i = to
+            }
+            '|' => {
+                mark(mut out, i, i + 1, .Quiet)
+                i += 1
+            }
+            _ => i += 1,
+        }
+    }
 }
 
 /// The parts between two places, counted from the first of them.
@@ -175,6 +201,12 @@ test "a page can be read as text" {
     // Nothing else has such a view
     a.answered(curlew.send.Answer { status: 200, url: "https://x.dev", body: b"x".to_vec() })
     assert a.answer_view(3).is_empty() && a.answer_view(0).w == 50
+}
+
+test "Markdown has quiet signs" {
+    let text = "# A\n- b `c`\n12. d\n> e\n```\n| f\n```\n| [g](h) |"
+    let parts = ["${text[m.from.to_u64()..m.to.to_u64()]}" for m in marks_in_text(text)]
+    assert std.text.join(parts, "~") == "# A~-~`c`~12.~> ~```~| f~```~|~](h)~|"
 }
 
 test "what is shown as received has no colours" {

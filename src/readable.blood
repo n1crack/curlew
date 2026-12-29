@@ -400,7 +400,8 @@ priv fn written(d: [u8], base: str) -> str {
             p.finish(t.name)
             continue
         }
-        let unseen = (t.has("hidden") || t.get("aria-hidden") == "true" || t.get("role") == "navigation") && !one_of(VOID, t.name)
+        // The last one is Wikipedia's hundred languages
+        let unseen = (t.has("hidden") || t.get("aria-hidden") == "true" || t.get("role") == "navigation" || t.get("class").contains("interlanguage-link")) && !one_of(VOID, t.name)
         if (one_of(SILENT, t.name) || unseen) && !endless.contains(t.name) {
             if after(d, at, t.name) is .Some(end) {
                 at = end
@@ -470,6 +471,7 @@ test "lists, quotes, code and tables" {
 test "nothing empty stays, and the title helps where there is no heading" {
     assert read("<title>My\n page</title><p><b> </b><a href=/x><img src=i.png></a>a<a href='#top'>b</a></p><div></div><h2></h2><img alt='A  cat' src=/c.png>") == "# My page\n\nab\n\n![A cat](https://x.dev/c.png)"
     assert read("<div role=navigation>no<div>no</div></div>yes") == "yes"
+    assert read("<li class='interlanguage-link x'>no</li>yes") == "yes"
     assert read("<p hidden>no</p><p aria-hidden=true>no</p>yes") == "yes"
     assert read("<main>${"word ".repeat(50)}</main><footer>out</footer>").contains("out") == false
     assert read("<main>short</main><footer>in</footer>").contains("in")

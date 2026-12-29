@@ -21,7 +21,7 @@ pub fn sheet_of(r: curlew.request.Request) -> str {
 pub fn first_of(line: str) -> Option<(str, str)> {
     let l = line.trim()
     let gap = l.find(" ") ?? l.len()
-    let .Some(word) = curlew.request.method_of(l[..gap]) else { return .None }
+    let .Some(word) = curlew.request.method_of(l[..gap].clone()) else { return .None }
     .Some((word, l[gap..].trim().replace(" ", "%20")))
 }
 
@@ -79,7 +79,7 @@ pub fn type_name(heads: str, body: str) -> str {
     for line in heads.lines() {
         let l = curlew.request.lower(line)
         if !l.starts_with("content-type:") { continue }
-        return if l.contains("json") { "JSON" } else if l.contains("form-urlencoded") { "Form" } else if l.contains("multipart/form-data") && !l.contains("boundary=") { "Files" } else if l.contains("xml") { "XML" } else if l.contains("text/") { "Text" } else { "Other" }
+        return if l.contains("graphql") { "GraphQL" } else if l.contains("json") { "JSON" } else if l.contains("form-urlencoded") { "Form" } else if l.contains("multipart/form-data") && !l.contains("boundary=") { "Files" } else if l.contains("xml") { "XML" } else if l.contains("text/") { "Text" } else { "Other" }
     }
     if curlew.request.looks_like_json(body) { "JSON" } else if body.trim().is_empty() { "No body" } else { "Other" }
 }
@@ -87,7 +87,7 @@ pub fn type_name(heads: str, body: str) -> str {
 /// The request from the line and the sheet, read exactly as a saved file is.
 pub fn request_of(method: str, address: str, sheet: str) -> curlew.request.Request fails { curlew.request.Problem } {
     let (_, body) = parts_of(sheet)
-    let word = if !method.is_empty() { method.clone() } else if body.trim().is_empty() { "GET" } else { "POST" }
+    let word = if !method.is_empty() { method.clone() } else if body.trim().is_empty() || curlew.ws.is_socket(address) { "GET" } else { "POST" }
     curlew.request.parse("$word $address\n$sheet")?
 }
 
@@ -211,7 +211,7 @@ test "what is wrong is found, and where" {
 test "a first line is read as it is typed" {
     assert first_of("post x.dev/a b") == Option.Some(("POST", "x.dev/a%20b"))
     assert first_of("GET") == Option.Some(("GET", ""))
-    assert first_of("POS x.dev").is_none()
+    assert first_of("pos x.dev").is_none() && first_of("PURGE x.dev") == Option.Some(("PURGE", "x.dev"))
 }
 
 test "a body that isn't an object is left alone" {

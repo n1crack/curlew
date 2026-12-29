@@ -8,6 +8,8 @@ program only, in a mount namespace. Without openssl or unshare it's skipped. Not
 """
 import base64, http.server, os, random, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
 
+import sockets
+
 sys.argv, PROGRAM = sys.argv[:1] + sys.argv[2:], os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "curlew")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 PLACE = "/etc/ssl/certs/ca-certificates.crt"
@@ -418,6 +420,84 @@ class Https(unittest.TestCase):
                 code, out, err = self.run_it("--http2", "-t", "3", f":{self.two(act=act)[0]}/")
                 self.assertNotEqual(code, 0); self.assertTrue(err.startswith("curlew: "), err); self.assertNotIn("panic", err)
                 if act is not noise: self.assertIn(words, err)
+
+    # ------------------------------------------------------------ WebSocket
+
+    def socket(self, cert=None, answer=None, most="TLSv1_3"):
+        """A WebSocket server; `answer` is what it says to the handshake instead."""
+        l, seen, heads = socket.create_server(("127.0.0.1", 0)), [], []
+        self.addCleanup(l.close)
+        context = None
+        if cert:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(f"{self.f}/{cert}.pem", f"{self.f}/{cert}.key"); context.maximum_version = getattr(ssl.TLSVersion, most)
+        def one(c):
+            if context: c = context.wrap_socket(c, server_side=True)
+            c.settimeout(9)
+            f = c.makefile("rb")
+            head = b""
+            while not head.endswith(b"\r\n\r\n"):
+                more = f.readline()
+                if not more: return
+                head += more
+            heads.append(head.decode())
+            if answer is not None: c.sendall(answer); return c.close()
+            key = [line.split(": ")[1] for line in heads[-1].split("\r\n") if line.startswith("Sec-WebSocket-Key: ")][0]
+            c.sendall(b"HTTP/1.1 101 Go\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-A: b\r\nSec-WebSocket-Accept: " + sockets.accept(key).encode() + b"\r\n\r\n")
+            def read(n):
+                data = f.read(n)
+                if len(data) < n: raise OSError
+                return data
+            sockets.talk(read, c.sendall, seen)
+            f.close(); c.close()
+        def quiet(c):
+            try: one(c)
+            except OSError: pass
+        def serve():
+            while True:
+                try: c, _ = l.accept()
+                except OSError: return
+                threading.Thread(target=quiet, args=(c,), daemon=True).start()
+        threading.Thread(target=serve, daemon=True).start()
+        return l.getsockname()[1], seen, heads
+
+    def chat(self, url, said, *args, ca=None):
+        run = [*RUN, f"{self.f}/{ca}"] if ca else []
+        r = subprocess.run([*run, PROGRAM, *args, url], input=said, capture_output=True, timeout=20, env={**os.environ, "CURLEW_HOME": self.f})
+        self.assertNotIn(b"panic", r.stderr)
+        return r.returncode, r.stdout, r.stderr.decode()
+
+    def test_web_socket(self):
+        port, seen, heads = self.socket()
+        code, out, err = self.chat(f"ws://localhost:{port}/a?b", b"one\ntwo \xc4\x9f\n\nsplit\nping\nlast", "-d", "first")
+        self.assertEqual((code, out.decode(), err), (0, "hello\nfirst\none\ntwo ğ\nin two parts\nlast\nlast words\n", ""))
+        self.assertEqual([d for k, d in seen if k == 1], [b"first", b"one", "two ğ".encode(), b"split", b"ping", b"last"])
+        self.assertIn((10, b"are you there"), seen); self.assertEqual(seen[-1], (8, b"\x03\xe8"))
+        self.assertTrue(heads[0].startswith(f"GET /a?b HTTP/1.1\r\nHost: localhost:{port}\r\n"), heads[0]); self.assertNotIn("curlew-", heads[0].lower())
+        self.assertEqual(self.chat(f"ws://localhost:{port}", b"binary\nbig\n")[1], b"hello\n" + bytes(range(8)) + b"\n" + b"x" * 3_000_000 + b"\nlast words\n")
+        many = [b"%d " % i + b"z" * 9000 for i in range(1500)]
+        self.assertEqual(self.chat(f"ws://localhost:{port}", b"\n".join(many))[1].split(b"\n")[1:-2], many)
+        code, out, err = self.chat(f"ws://localhost:{port}", b"bye\nnever\n", "-i")
+        self.assertEqual((code, out.split(b"  ")[0], b"\nX-A: b\n" in out and out.endswith(b"\n\nhello\n"), err), (0, b"HTTP 101", True, "curlew: Closed: 4000 enough\n"), out)
+
+    def test_web_socket_over_tls_and_proxies(self):
+        for most in ("TLSv1_2", "TLSv1_3"):
+            port, seen, _ = self.socket("ec", most=most)
+            with self.subTest(most): self.assertEqual(self.chat(f"wss://localhost:{port}/", b"hi\n", ca="ca.pem")[:2], (0, b"hello\nhi\nlast words\n"))
+        self.assertIn("doesn't know who signed", self.chat(f"wss://localhost:{port}/", b"", ca="self.pem")[2])
+        self.assertEqual(self.chat(f"wss://localhost:{port}/", b"hi\n", "-k", ca="self.pem")[0], 0)
+        for kind in ("http", "socks5"):
+            way, asked = self.proxy(kind)
+            with self.subTest(kind): self.assertEqual((self.chat(f"ws://a.test:{self.socket()[0]}/", b"hi\n", "-x", f"{kind}://127.0.0.1:{way}")[1], len(asked)), (b"hello\nhi\nlast words\n", 1))
+
+    def test_web_socket_gone_wrong(self):
+        for said, words, code in ((b"cut", "hung up", 1), (b"noise", "broke a rule", 1), (b"bad", "isn't UTF-8", 1)):
+            with self.subTest(said):
+                got, out, err = self.chat(f"ws://localhost:{self.socket()[0]}/", said + b"\n")
+                self.assertEqual((got, out), (code, b"hello\n"), err); self.assertIn(words, err)
+        for answer, words in ((b"HTTP/1.1 401 No\r\n\r\n", "It answered 401"), (b"", "hung up"), (b"what\r\n\r\n", "isn't HTTP"), (b"HTTP/1.1 101 Go\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n", "key is wrong"), (b"x" * 99999, "too long")):
+            with self.subTest(answer[:20]):
+                got, out, err = self.chat(f"ws://localhost:{self.socket(answer=answer)[0]}/", b"")
+                self.assertEqual((got, out), (1, b"")); self.assertIn(words, err)
 
 
 if __name__ == "__main__": unittest.main(warnings="ignore")

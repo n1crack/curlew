@@ -119,7 +119,7 @@ pub fn attached(r: curlew.request.Request, base: str, allowed: bool) -> curlew.r
         out.default_header("Content-Type", kind_of(r.file))
         return out
     }
-    if !is_open_form(kind) { return r.clone() }
+    if !is_open_form(kind) { return curlew.graphql.ready(r) }
     let parts: Vec<Part> = []
     for f in fields(r.body) {
         let head = "Content-Disposition: form-data; name=\"${quoted(f.name)}\""

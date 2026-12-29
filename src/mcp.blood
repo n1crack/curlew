@@ -45,7 +45,7 @@ pub fn tools(write: bool) -> str {
     let all: Vec<Tool> = [
         Tool {
             name: "send_request",
-            about: "Send an HTTP request and get its status, headers, time and body. Variables aren't available here; use run_saved for requests that need keys.",
+            about: "Send an HTTP request and get its status, headers, time and body. With a ws:// or wss:// address, the body is sent as a message, and the answer is what comes back. Variables aren't available here; use run_saved for requests that need keys.",
             args: ["url", "method", "headers", "body", "readable", "max_chars"],
             required: ["url"],
         },
@@ -80,7 +80,7 @@ pub fn tools(write: bool) -> str {
 
 priv fn request_from(args: std.json.Cursor) -> curlew.request.Request fails { std.json.Bad, curlew.request.Problem } {
     let word = args.str_or("method", "GET")?
-    let .Some(method) = curlew.request.method_of(word) else { fail curlew.request.Problem { text: "Unknown method: $word" } }
+    let .Some(method) = curlew.request.method_of(curlew.request.upper(word)) else { fail curlew.request.Problem { text: "Unknown method: $word" } }
     let r = curlew.request.Request { method: method.clone(), url: args.field("url")?.as_str()?, body: args.str_or("body", "")? }
     if args.opt_field("headers")? is .Some(found) {
         let h = found
@@ -106,18 +106,18 @@ priv fn told(a: curlew.send.Answer, most: u64, readable: bool) -> str {
 }
 
 /// Runs one tool and gives its text.
-pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } fails { std.json.Bad, curlew.request.Problem } {
+pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Client, curlew.ws.Wire, std.sys.Clock, std.sys.Fs } fails { std.json.Bad, curlew.request.Problem } {
     match name {
         "send_request" => {
             let r = request_from(args)?
             r.url = curlew.request.full_url(r.url)
-            let a = curlew.send.send(curlew.upload.attached(r, "", false)?, s.options)?
+            let a = curlew.ws.answer(curlew.upload.attached(r, "", false)?, s.options)?
             s.store.note(r, a, "mcp")
             told(a, args.u64_or("max_chars", BODY_CHARS)?, args.bool_or("readable", false)?)
         }
         "run_saved" => {
             let r = s.store.load(args.field("name")?.as_str()?)?
-            let a = curlew.send.send(curlew.upload.attached(r.filled(s.vars)?, s.store.base, true)?, s.options)?
+            let a = curlew.ws.answer(curlew.upload.attached(r.filled(s.vars)?, s.store.base, true)?, s.options)?
             s.store.note(r, a, "mcp")
             let all = curlew.checks.run(r, s.vars, a)
             let checks = if !curlew.checks.any(r) { "" } else if curlew.checks.good(all) { "The answer is what the request expects\n" } else { "Not as expected: ${std.text.join(curlew.checks.wrong(all), "; ")}\n" }
@@ -155,7 +155,7 @@ priv fn bad(id: str, code: i64, text: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\"
 priv fn content(text: str, failed: bool) -> str { "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$failed}" }
 
 /// The answer to one message; `None` for a notification.
-pub fn answer(s: Setup, line: str) -> Option<str> needs { http.Client, std.sys.Clock, std.sys.Fs } {
+pub fn answer(s: Setup, line: str) -> Option<str> needs { http.Client, curlew.ws.Wire, std.sys.Clock, std.sys.Fs } {
     let bytes = std.bytes.of_str(line)
     let _ = std.json.Doc.parse(line) catch { std.json.Bad { .. } => return .Some(bad("null", -32700, "Not valid JSON")) }
     let id = "null"
@@ -189,7 +189,7 @@ pub fn answer(s: Setup, line: str) -> Option<str> needs { http.Client, std.sys.C
 }
 
 /// Answers until the client closes stdin.
-pub fn serve(s: Setup) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn serve(s: Setup) needs { http.Client, curlew.ws.Wire, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let buf = std.bytes.Bytes.new()
     let from: u64 = 0
     while true {
@@ -215,7 +215,7 @@ priv fn setup(write: bool) -> Setup {
 }
 
 test "the handshake, and silence for notifications" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
         let hi = answer(setup(false), "{\"jsonrpc\":\"2.0\",\"id\":\"a1\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}") ?? ""
         assert hi.contains("\"id\":\"a1\"")
         assert hi.contains("\"protocolVersion\":\"2024-11-05\"")
@@ -226,12 +226,12 @@ test "the handshake, and silence for notifications" {
 }
 
 /// Calls a tool and gives the whole reply.
-priv fn called(s: Setup, tool: str, args: str) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } {
+priv fn called(s: Setup, tool: str, args: str) -> str needs { http.Client, curlew.ws.Wire, std.sys.Clock, std.sys.Fs } {
     answer(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}") ?? ""
 }
 
 test "agents can't read variable values or save without permission" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
         let s = setup(false)
         s.store.save("me", curlew.request.Request { url: "https://x.dev/me", headers: [("Authorization", "Bearer {{token}}")] })?
         http.ClientStubCtrl.on_get("/me", 200, "hello")
@@ -248,7 +248,7 @@ test "agents can't read variable values or save without permission" {
 }
 
 test "an agent with --write can save, but not outside the store" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
         let s = setup(true)
         assert called(s, "save_request", "{\"name\":\"a/b\",\"url\":\"https://x.dev\",\"method\":\"post\",\"body\":\"{}\"}").contains("Saved a/b")
         assert s.store.load("a/b")?.header("content-type") == Option.Some("application/json")
@@ -257,7 +257,7 @@ test "an agent with --write can save, but not outside the store" {
 }
 
 test "variables stay out of an agent's own requests, and long bodies are cut" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
         let s = setup(false)
         http.ClientStubCtrl.on_get("/long", 200, "0123456789")
         let got = called(s, "send_request", "{\"url\":\"https://x.dev/long\",\"headers\":{\"X-A\":\"{{token}}\"},\"max_chars\":4}")
@@ -274,7 +274,7 @@ test "an agent can ask for a page as Markdown" {
 }
 
 test "wrong calls get an error, not silence" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
         let s = setup(false)
         assert called(s, "send_request", "{}").contains("\"isError\":true")
         assert called(s, "nope", "{}").contains("Unknown tool")
@@ -284,7 +284,7 @@ test "wrong calls get an error, not silence" {
 }
 
 test "messages are read line by line until stdin closes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
         std.sys.Stdio.Capture.feed_text("{\"id\":1,\"method\":\"ping\"}\n\n{\"id\":2,\"method\":\"ping\"}\n")
         serve(setup(false))?
         assert std.sys.Stdio.Capture.stdout_text()?.lines().len() == 2

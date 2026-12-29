@@ -125,8 +125,8 @@ priv fn body_of(c: std.json.Cursor, mut r: curlew.request.Request, mut lost: Vec
         }
         "graphql" => if at(b, "graphql") is .Some(g) {
             let vars = word(g, "variables").trim().clone()
-            r.body = "{\"query\": ${std.json.encode(word(g, "query"))}, \"variables\": ${if vars.is_empty() { "{}" } else { vars }}}"
-            r.default_header("Content-Type", "application/json")
+            r.body = curlew.graphql.joined(word(g, "query"), vars)
+            r.set_header("Content-Type", curlew.graphql.KIND)
         },
         "formdata" => {
             let all: Vec<str> = []
@@ -318,7 +318,10 @@ priv fn items_text(all: Vec<(str, curlew.request.Request)>, prefix: str) -> str 
         let body = if !files.is_empty() && r.body.is_empty() { ", \"body\": {\"mode\": \"file\", \"file\": {\"src\": ${std.json.encode(files[0])}}}" } else if curlew.upload.is_open_form(r.header("content-type") ?? "") {
             let rows = ["{\"key\": ${std.json.encode(f.name)}, ${if f.file { "\"type\": \"file\", \"src\"" } else { "\"type\": \"text\", \"value\"" }}: ${std.json.encode(f.value)}}" for f in curlew.upload.fields(r.body)]
             ", \"body\": {\"mode\": \"formdata\", \"formdata\": [${std.text.join(rows, ", ")}]}"
-        } else if r.body.is_empty() { "" } else { ", \"body\": {\"mode\": \"raw\", \"raw\": ${std.json.encode(r.body)}$json}" }
+        } else if r.body.is_empty() { "" } else if curlew.graphql.is_query(r.header("content-type") ?? "") {
+            let (query, vars) = curlew.graphql.parts(r.body)
+            ", \"body\": {\"mode\": \"graphql\", \"graphql\": {\"query\": ${std.json.encode(query)}, \"variables\": ${std.json.encode(vars)}}}"
+        } else { ", \"body\": {\"mode\": \"raw\", \"raw\": ${std.json.encode(r.body)}$json}" }
         out.push("{\"name\": ${std.json.encode(rest)}, \"request\": {\"method\": ${std.json.encode(r.method)}, \"header\": [${std.text.join(heads, ", ")}], \"url\": ${std.json.encode(r.url)}$body$auth}}")
     }
     std.text.join(out, ", ")
@@ -347,7 +350,7 @@ test "a Postman collection comes in with its folders, sign-in and bodies" {
             {"name": "add", "request": {"method": "POST", "auth": {"type": "basic", "basic": {"username": "u", "password": "p"}}, "url": "{{host}}/f", "body": {"mode": "urlencoded", "urlencoded": [{"key": "a b", "value": "{{v}}&"}]}}}
           ]},
           {"name": "file", "request": {"method": "POST", "url": "{{host}}/up", "body": {"mode": "formdata", "formdata": [{"key": "a", "value": "1"}, {"key": "f", "type": "file", "src": "/x/b c.png"}]}}},
-          {"name": "odd", "request": {"method": "PURGE", "url": "{{host}}"}}
+          {"name": "odd", "request": {"method": "PURGE IT", "url": "{{host}}"}}
         ]}
         """
     let b = read(text)?

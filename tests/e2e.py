@@ -10,6 +10,7 @@ import pathlib, gzip, http.server, json, os, random, shutil, signal, socket, str
 try: import pty
 except ImportError: pty = None  # Windows; tests/win.py looks at the window there
 
+import sockets
 from screen import Screen
 
 PROGRAM = os.path.abspath(sys.argv.pop(1)) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.abspath("curlew")
@@ -30,7 +31,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def answer(self):
         sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        path = self.path.split("?")[0]
+        path = self.path.split("?")[0].replace("http://a.test", "")
+        if path == "/ws":
+            self.wfile.write(b"HTTP/1.1 101 Go\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + sockets.accept(self.headers["Sec-WebSocket-Key"]).encode() + b"\r\n\r\n")
+            def read(n):
+                data = self.rfile.read(n)
+                if len(data) < n: raise ConnectionError
+                return data
+            self.close_connection = True
+            Handler.said = []
+            try: return sockets.talk(read, self.wfile.write, Handler.said)
+            except ConnectionError: return
+            finally: Handler.left = time.time()
+        if path == "/page": return self.reply(200, b"<title>T</title><nav>no</nav><main><h1>Hi</h1><p>One <b>two</b> <a href=/b>three</a></main>", Content_Type="text/html")
+        if path == "/graphql":
+            asked = json.loads(sent)
+            text = {"data": {"__schema": {"queryType": {"name": "Query"}, "types": [{"kind": "OBJECT", "name": "Query", "fields": [{"name": "me", "args": [], "type": {"kind": "SCALAR", "name": "ID"}}]}]}}} if "__schema" in asked["query"] else {"data": asked}
+            return self.reply(200, json.dumps(text).encode(), Content_Type="application/json")
         if path == "/raw": return self.reply(200, self.headers.get("Content-Type", "").encode() + b"\n" + sent)
         if path == "/big": return self.reply(200, BIG)
         if path == "/slow": time.sleep(3)
@@ -56,7 +73,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(200, json.dumps(told).encode(), Content_Type="application/json")
 
     protocol_version = "HTTP/1.1"
-    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = answer
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_PURGE = do_LINK = answer
 
 
 class Base(unittest.TestCase):
@@ -203,6 +220,28 @@ class Commands(Base):
         self.assertFalse(reply["isError"], reply); self.assertIn("event-1", reply["content"][0]["text"])
         self.assertIn(b"timed out", self.run_it(self.at + "/slow", "-t", "1", code=1).stderr)
 
+    def test_web_socket_in_a_terminal_and_for_agents(self):
+        if pty:
+            main, side = pty.openpty()
+            child = subprocess.Popen([PROGRAM, f"ws://127.0.0.1{self.at}/ws"], stdin=side, stdout=side, stderr=side, env=self.env)
+            os.close(side)
+            out = b""
+            def until(words):
+                nonlocal out
+                while words not in out: out += os.read(main, 65536)
+            until(b"hello\r\n"); self.assertIn(b"Connected. ", out)
+            os.write(main, b"one\n"); until(b"one\r\none\r\n")
+            os.write(main, b"bye\n"); until(b"Closed: 4000 enough")
+            self.assertEqual(child.wait(5), 0)  # though nobody pressed Ctrl D
+            os.close(main)
+        ask = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_request", "arguments": {"url": f"ws://127.0.0.1{self.at}/ws", "body": "hi"}}})
+        reply = json.loads(self.run_it("mcp", stdin=ask.encode() + b"\n").stdout)["result"]
+        self.assertFalse(reply["isError"], reply); self.assertTrue(reply["content"][0]["text"].endswith("\n→ hi\n← hello\n← hi\n← last words\n"), reply)
+        # A saved one works like every other, also with the rest of its folder
+        self.run_it(f"ws://127.0.0.1{self.at}/ws", "-d", "{{word}}", "--save", "live/a")
+        self.assertEqual(self.run_it("run", "live/a", "--var", "word=saved").stdout, b"hello\nsaved\nlast words\n")
+        self.assertIn(b"1 of 1 good", self.run_it("run", "live/", "--var", "word=saved").stdout)
+
     def test_items_become_json(self):
         got = self.echo(self.at + "/echo", "name=Ada", "age:=36", "q==a b", "X-Team:core")
         self.assertEqual((got["method"], got["path"]), ("POST", "/echo?q=a+b"))
@@ -214,6 +253,23 @@ class Commands(Base):
         for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             self.assertEqual(self.echo(method, self.at + "/echo")["method"], method)
         self.assertEqual(self.run_it("HEAD", self.at + "/echo").stdout, b"")
+
+    def test_methods_of_ones_own(self):
+        got = self.echo("PURGE", self.at + "/echo?a", "k=v")
+        self.assertEqual((got["method"], got["path"], got["body"]), ("PURGE", "/echo?a", '{"k":"v"}')); self.assertNotIn("curlew-", str(got["headers"]))
+        self.assertIn(b"-X LINK", self.run_it("LINK", "x.dev", "--curl").stdout)
+        self.assertIn(b"PURGE :", self.run_it("history").stdout)
+
+    def test_graphql(self):
+        q = "query($id: ID!) {\n\n  me(id: $id)\n}"
+        got = self.echo(self.at + "/graphql", "-g", q, "id:=7", "name=Ada", "X-A:1")["data"]
+        self.assertEqual(got, {"query": q, "variables": {"id": 7, "name": "Ada"}})
+        with open(self.home + "/q.graphql", "w") as f: f.write("{ me }\n")
+        self.run_it(self.at + "/graphql", "-g", f"@{self.home}/q.graphql", "--save", "q")
+        self.assertIn(b"Content-Type: application/graphql\n\n{ me }", self.run_it("show", "q").stdout)
+        self.assertEqual(self.echo("run", "q")["data"], {"query": "{ me }"})
+        for name in (self.at + "/graphql", "q"): self.assertEqual(self.run_it("schema", name).stdout, b"type Query {\n  me: ID\n}\n")
+        self.assertIn(b"doesn't show its schema", self.run_it("schema", self.at + "/echo", code=1).stderr)
 
     def test_stdin_body(self):
         self.assertEqual(self.echo(self.at + "/echo", "-d", "@-", stdin="çay".encode())["body"], "çay")
@@ -355,6 +411,53 @@ class Window(Base):
         s.press("Ctrl", "w"); s.settle()
         s.press("d")  # it isn't saved, and needn't be
         self.wait_for(lambda: Handler.left, "the end of the events")
+
+    def test_window_shows_a_page_as_markdown(self):
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/page\n"); time.sleep(0.3)
+        s.press("Ctrl", "Shift", "r"); s.settle(); s.press("Ctrl", "Shift", "b")
+        text = f"# Hi\n\nOne **two** [three](http://127.0.0.1{self.at}/b)"
+        self.assertEqual(s.copied(), text)
+        self.assertEqual(s.close(), 0)
+        s = self.window()  # It stays that way
+        s.type(f"127.0.0.1{self.at}/page\n"); time.sleep(0.3)
+        s.press("Ctrl", "Shift", "b"); self.assertEqual(s.copied(), text)
+        # A method of one's own, from the end of the list
+        s.press("Alt", "m")
+        for _ in range(9): s.press("Down")
+        s.press("Enter"); s.type("purge\n")
+        s.press("Ctrl", "Enter")
+        self.wait_for(lambda: b"PURGE" in self.run_it("history").stdout, "the PURGE")
+
+    def test_window_holds_a_conversation(self):
+        s = self.window()
+        s.type(f"ws://127.0.0.1{self.at}/ws\n")
+        self.wait_for(lambda: Handler.said == [], "the connection")
+        s.press("Alt", "2"); s.type("\none")
+        s.press("Ctrl", "Enter")
+        self.wait_for(lambda: Handler.said == [(1, b"one")], "the first message")
+        s.press("Back"); s.press("Back"); s.press("Back"); s.type("two")
+        s.press("Ctrl", "Enter")
+        self.wait_for(lambda: Handler.said[1:] == [(1, b"two")], "the second message")
+        time.sleep(0.2); s.press("Ctrl", "Shift", "b")
+        self.assertEqual(s.copied(), "← hello\n→ one\n← one\n→ two\n← two\n")
+        if "CURLEW_PICTURE" in os.environ: s.settle(); s.png(os.environ["CURLEW_PICTURE"])
+        Handler.left = 0
+        s.press("Escape")
+        self.wait_for(lambda: Handler.left, "the end of the conversation")
+        self.assertEqual(Handler.said[-1], (8, b"\x03\xe8"))
+        s.settle(); s.press("Ctrl", "Shift", "b"); self.assertIn("← two", s.copied())
+        # An open one doesn't keep the window from closing
+        Handler.said = None
+        s.press("Ctrl", "Enter"); self.wait_for(lambda: Handler.said, "the connection")
+        started = time.time()
+        self.assertEqual((s.close(), s.errors), (0, "")); self.assertLess(time.time() - started, 2)
+
+    def test_window_closes_while_a_proxy_is_slow(self):
+        s = self.window(env={"http_proxy": f"http://127.0.0.1{self.at}"})
+        s.type("http://a.test/slow\n"); time.sleep(0.3)
+        started = time.time()
+        self.assertEqual((s.close(), s.errors), (0, "")); self.assertLess(time.time() - started, 1.5)
 
     def test_window_brings_back_what_was_not_saved(self):
         self.run_it("import", "a", "curl https://x.dev/a")

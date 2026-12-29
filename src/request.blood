@@ -39,8 +39,23 @@ pub fn method_of(word: str) -> Option<str> {
     let up = upper(word)
     match up {
         "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "QUERY" | "TRACE" => .Some(up),
-        _ => .None,
+        // Some servers have methods of their own, like PURGE. In small letters it could be anything
+        _ => if is_custom(word) { .Some(word.clone()) } else { .None },
     }
+}
+
+/// A method that isn't one of the usual ones: capitals, and perhaps numbers and dashes.
+pub fn is_custom(word: str) -> bool {
+    if word.len() < 2 || word.len() > 24 || word == "CONNECT" || !is_capital(word.byte(0)) { return false }
+    for c in std.bytes.of_str(word) { if !is_capital(c) && !(c >= '0' && c <= '9') && c != '-' && c != '_' { return false } }
+    !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "QUERY", "TRACE"].find_index({ m => m == word }).is_some()
+}
+
+priv fn is_capital(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+test "a server's own methods are methods, in capitals" {
+    assert method_of("purge").is_none() && method_of("PURGE") == Option.Some("PURGE") && method_of("get") == Option.Some("GET")
+    assert is_custom("VERSION-CONTROL") && !is_custom("GET") && !is_custom("CONNECT") && !is_custom("X-A:") && !is_custom("1A") && !is_custom("A")
 }
 
 pub fn Request.header(r: Request, name: str) -> Option<str> {
@@ -248,7 +263,7 @@ test "comments and blank lines before the request are skipped" {
 
 test "broken files are refused" {
     assert (try parse("")).is_err()
-    assert (try parse("FETCH https://x.dev")).is_err()
+    assert (try parse("fetch https://x.dev")).is_err()
     assert (try parse("GET https://x.dev\nno colon here")).is_err()
 }
 

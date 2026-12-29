@@ -96,7 +96,7 @@ priv fn method(name: str) -> http.Method {
 }
 
 /// Letters outside ASCII and spaces in the way of an address, as `%C5%9F`. The host stays as it is.
-priv fn encoded(url: str) -> str {
+pub fn encoded(url: str) -> str {
     let from: u64 = if (try url.find("://")) is .Ok(at) { at + 3 } else { 0 }
     while from < url.len() && url.byte(from) != '/' && url.byte(from) != '?' { from += 1 }
     let out = url[..from].clone()
@@ -130,6 +130,7 @@ priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fa
     // Curlew's own marks aren't anybody else's to set
     for h in r.headers { if !curlew.secure.is_own(h.0) { q = q.with_added_header(h.0, h.1)? } }
     if r.any { q = q.with_header(curlew.secure.ANY, "1")? }
+    if curlew.request.is_custom(r.method) { q = q.with_header(curlew.secure.METHOD, r.method)? }
     if r.two { q = q.with_header(curlew.secure.TWO, "1")? }
     if !r.proxy.is_empty() { q = q.with_header(curlew.proxy.HEADER, r.proxy)? }
     q
@@ -137,8 +138,14 @@ priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fa
 
 const BAD_HEADER: str = "A header has a character that isn't allowed"
 
+/// What went wrong. The library doesn't know methods of one's own.
+priv fn told(r: curlew.request.Request, e: http.ClientError) -> str {
+    let text = plain(e.describe())
+    if curlew.request.is_custom(r.method) && text.starts_with("GET ") { "${r.method}${text[3..]}" } else { text }
+}
+
 /// The library's words for a failed secure connection, in words that help. Everything else stays as it is.
-priv fn plain(text: str) -> str {
+pub fn plain(text: str) -> str {
     let end = text.find(": tls ") catch { std.NotFound {} => return text.clone() }
     let what = text[..end]
     if text.contains("cacerts") { return "$what: this machine has no list of trusted certificates. Install the ca-certificates package" }
@@ -219,8 +226,11 @@ pub fn watch(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> bool
     a
 }
 
+/// The conversation over a WebSocket.
+pub fn Answer.is_talk(a: Answer) -> bool { a.status == 101 }
+
 /// Events come one by one for as long as the server likes.
-pub fn Answer.is_events(a: Answer) -> bool { curlew.request.lower(a.header("content-type")).contains("text/event-stream") }
+pub fn Answer.is_events(a: Answer) -> bool { a.is_talk() || curlew.request.lower(a.header("content-type")).contains("text/event-stream") }
 
 priv fn too_late(url: str, o: Options) -> curlew.request.Problem { curlew.request.problem("$url: the answer took longer than ${o.timeout_ms / 1000} seconds. --timeout gives it more") }
 
@@ -229,7 +239,7 @@ priv fn too_late(url: str, o: Options) -> curlew.request.Problem { curlew.reques
 priv fn receive(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> bool) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
     let started = std.sys.Clock.now()
     let q = prepared(r, o) catch { _ => fail curlew.request.Problem { text: BAD_HEADER } }
-    let opened = http.Client.open(q) catch { e => fail curlew.request.Problem { text: plain(e.describe()) } }
+    let opened = http.Client.open(q) catch { e => fail curlew.request.Problem { text: told(r, e) } }
     let (status, headers, handle) = http.OpenedResponse.into_parts(move opened)
     defer http.Client.close_body_quiet(move handle)
     let a = Answer { status: status.to_u64(), url: r.url.clone() }
@@ -239,7 +249,7 @@ priv fn receive(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> b
         let part = http.Client.read_body(mut handle, 262_144) catch { e => {
             // What came of the events is worth keeping
             if events && a.size > 0 { break }
-            fail curlew.request.Problem { text: plain(e.describe()) }
+            fail curlew.request.Problem { text: told(r, e) }
         } }
         a.size += part.data.len()
         a.ms = (std.sys.Clock.now() - started) / 1_000_000

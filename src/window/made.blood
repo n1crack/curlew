@@ -195,7 +195,7 @@ pub fn App.made(a: App) -> Made {
         names.push(curlew.request.lower(name))
         own.push((name, value, true))
     }
-    let word = if a.word().is_empty() { if body.trim().is_empty() { "GET" } else { "POST" } } else { a.word() }
+    let word = if a.word().is_empty() { if body.trim().is_empty() || curlew.ws.is_socket(full) { "GET" } else { "POST" } } else { a.word() }
     let all: Vec<(str, str, bool)> = []
     // The first line has the host already
     for h in [("User-Agent", "curlew/${curlew.VERSION}"), ("Accept", "*/*")] { if !names.contains(curlew.request.lower(h.0)) { all.push((h.0.clone(), h.1.clone(), false)) } }

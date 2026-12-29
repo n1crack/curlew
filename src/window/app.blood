@@ -13,13 +13,13 @@ pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelle
 pub enum Cmd { AnyCertificate, Two, Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Readable, Rail, Follow, Theme, Larger, Smaller, Fit, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, Color, Import, Export, Tabs }
+pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, NewMethod, Forget, Color, Import, Export, Tabs }
 
 /// Asked in a small box at the button it belongs to. The others take the whole bar.
-pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .Forget | .Delete | .Color | .Tabs => true, _ => false } }
+pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .NewMethod | .Forget | .Delete | .Color | .Tabs => true, _ => false } }
 
 /// Small boxes with nothing but a line to type in.
-pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar }
+pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar || ask == .NewMethod }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
@@ -37,7 +37,10 @@ pub struct Branch { folder: bool, name: str, at: u64 = 0, depth: i64 = 0 }
 /// Work for the loop around the window.
 pub enum Effect {
     Send(curlew.request.Request),
-    Cancel,
+    /// One more message for the conversation that is open.
+    Say(curlew.request.Request),
+    /// The job that nobody waits for any more.
+    Cancel(u64),
     Clip(str),
     Paste,
     Forget,
@@ -483,12 +486,13 @@ pub fn App.answer_views(a: App) -> Rect {
 pub fn App.answer_view(a: App, i: u64) -> Rect {
     let r = a.answer_views()
     if r.is_empty() { return r }
-    let more = a.text_w()
-    match i { 0 => rect(r.x, r.y, 50, r.h), 1 => rect(r.x + 50 + more, r.y, 96, r.h), 2 => rect(r.x + 146 + more, r.y, 46, r.h), _ => rect(r.x + 50, r.y, more, r.h) }
+    // A web page comes as Markdown or as its HTML, which is always as it was received
+    if a.answer.is_page() { return match i { 0 => rect(r.x + 82, r.y, 54, r.h), 1 => rect(r.x + 136, r.y, 96, r.h), 2 => Rect {}, _ => rect(r.x, r.y, 82, r.h) } }
+    match i { 0 => rect(r.x, r.y, 50, r.h), 1 => rect(r.x + 50, r.y, 96, r.h), 2 => rect(r.x + 146, r.y, 46, r.h), _ => Rect {} }
 }
 
-/// Only a web page can also be read as text.
-priv fn App.text_w(a: App) -> i64 { if a.answer.is_page() { 46 } else { 0 } }
+/// A web page has a wider switch.
+priv fn App.text_w(a: App) -> i64 { if a.answer.is_page() { 40 } else { 0 } }
 
 /// Which of the four it is.
 pub fn App.view_now(a: App) -> u64 { if a.headers { 1 } else if a.raw { 2 } else if a.readable && a.answer.is_page() { 3 } else { 0 } }
@@ -665,7 +669,7 @@ pub fn App.renamed(mut a: App, from: str, to: str) {
 priv fn App.word_for(a: App, rest: str) -> str {
     if !a.method.is_empty() { return a.method.clone() }
     let (_, body) = parts_of(rest)
-    if body.trim().is_empty() { "GET" } else { "POST" }
+    if body.trim().is_empty() || curlew.ws.is_socket(a.address()) { "GET" } else { "POST" }
 }
 
 /// Puts headers and body on the card, below the first line.
@@ -728,8 +732,19 @@ priv fn App.add_item(mut a: App) -> bool {
     true
 }
 
+/// A conversation over a WebSocket is open here.
+pub fn App.talks(a: App) -> bool { a.flows && a.answer.is_talk() }
+
 pub fn App.submit(mut a: App) {
-    if a.state is .Sending || a.page != .Request { return }
+    if a.page != .Request { return }
+    if a.state is .Sending {
+        if a.talks() {
+            a.sync()
+            let r = request_of(a.method, a.address(), a.request_text()) catch { curlew.request.Problem { text } => return a.say(text) }
+            a.effects.push(.Say(r))
+        }
+        return
+    }
     // What comes of it is shown there
     a.hide_answer(false)
     a.half = .None
@@ -821,7 +836,7 @@ pub fn App.cancel(mut a: App) {
     // Events that came are an answer, and stopping is how it ends
     a.state = if a.flows { .Answered } else { .Cancelled }
     a.flows = false
-    a.effects.push(.Cancel)
+    a.effects.push(.Cancel(a.job))
     a.slow = false
     a.touch_all()
 }
@@ -1174,7 +1189,7 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
         ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit variables", "Ctrl Shift E", Cmd.EditEnv), ("Settings", "Ctrl ,", Cmd.Settings),
         ("History", "Ctrl H", Cmd.History),
         ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman, OpenAPI or HAR file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header off or on", "Ctrl /", Cmd.Turn), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
-        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw), ("Read a web page as text", "Ctrl Shift R", Cmd.Readable),
+        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw), ("Show a web page as Markdown, or as HTML", "Ctrl Shift R", Cmd.Readable),
         ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Older in the history", "Alt Up", Cmd.Older), ("Newer in the history", "Alt Down", Cmd.Newer), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Take any certificate, or only trusted ones", "", Cmd.AnyCertificate), ("Use HTTP/2, or not", "", Cmd.Two), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Show or hide the answer", "Alt R", Cmd.Answer), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
         ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Normal size", "Ctrl 0", Cmd.Fit), ("Check for a new version", "", Cmd.Update), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
@@ -1187,7 +1202,7 @@ priv fn fits(s: str, q: str) -> bool {
     true
 }
 
-priv const TYPES: [(str, str); 6] = [("JSON", "application/json"), ("Form", "application/x-www-form-urlencoded"), ("Files", "multipart/form-data"), ("Text", "text/plain"), ("XML", "application/xml"), ("No body", "")]
+priv const TYPES: [(str, str); 7] = [("JSON", "application/json"), ("GraphQL", "application/graphql"), ("Form", "application/x-www-form-urlencoded"), ("Files", "multipart/form-data"), ("Text", "text/plain"), ("XML", "application/xml"), ("No body", "")]
 
 priv const ADDS: [(str, str); 4] = [("Header", "Alt A"), ("Query parameter", "Alt P"), ("Variable", "Alt V"), ("Format the body", "Alt J")]
 
@@ -1253,14 +1268,19 @@ priv fn App.refill(mut a: App) {
         .Auth => for i in 0..AUTHS.len() { if hit(AUTHS[i].0, q) { rows.push(Choice { name: AUTHS[i].0.clone(), note: AUTHS[i].1.clone(), at: i }) } },
         .Add => for i in 0..ADDS.len() { if hit(ADDS[i].0, q) { rows.push(Choice { name: ADDS[i].0.clone(), note: ADDS[i].1.clone(), at: i }) } },
         .More => for i in 0..MORE.len() { if hit(MORE[i].0, q) { rows.push(Choice { name: MORE[i].0.clone(), note: MORE[i].1.clone(), at: i }) } },
-        .KeepAnswer | .NewEnv | .NewVar | .Import | .Export => {}
+        .KeepAnswer | .NewEnv | .NewVar | .NewMethod | .Import | .Export => {}
         .Delete => {
             let count = [n.0.clone() for n in a.names if is_folder(a.doomed) && n.0.starts_with(a.doomed)].len()
             for one in ["Keep it", if count == 0 { "Delete it" } else { "Delete it and $count request${if count == 1 { "" } else { "s" }}" }] { rows.push(Choice { name: one.clone() }) }
         }
         .Color => for i in 0..COLORS.len() { if hit(COLORS[i], q) { rows.push(Choice { name: COLORS[i].clone(), at: i }) } },
         .Copy => for i in 0..COPIES.len() { if hit(COPIES[i], q) { rows.push(Choice { name: COPIES[i].clone(), at: i }) } },
-        .Method => for m in METHODS { if hit(m, q) { rows.push(Choice { name: m.clone() }) } },
+        .Method => {
+            for m in METHODS { if hit(m, q) { rows.push(Choice { name: m.clone() }) } }
+            let own = curlew.request.upper(q)
+            if curlew.request.is_custom(own) { rows.push(Choice { name: own }) }
+            if q.is_empty() { rows.push(Choice { name: "Custom…", at: 1 }) }
+        }
     }
     a.list = .Some(List { ask: l.ask, query: l.query.clone(), rows, at: 0, top: 0 })
 }
@@ -1433,6 +1453,13 @@ priv fn App.choose(mut a: App, send: bool) {
         a.effects.push(.SetVar { name: typed, value: std.mem.take(mut a.taken) })
         return a.touch_all()
     }
+    if ask == .NewMethod {
+        if typed.is_empty() { return }
+        let .Some(m) = curlew.request.method_of(curlew.request.upper(typed)) else { return a.say("A method has only letters, numbers and dashes, like PURGE") }
+        a.list = .None
+        a.method = m
+        return a.touch_all()
+    }
     if (ask == .NewEnv || (ask == .Env && (if row is .Some(one) { one.at == 3 } else { false }))) && !typed.is_empty() {
         curlew.store.check_name(typed) catch { curlew.request.Problem { text } => return a.say(text) }
         a.list = .None
@@ -1455,7 +1482,10 @@ priv fn App.choose(mut a: App, send: bool) {
             a.env = if row.name == "none" { "" } else { row.name.clone() }
             a.effects.push(.Values)
         }
-        .Method => a.method = row.name.clone(),
+        .Method => {
+            if row.at > 0 { return a.ask(.NewMethod) }
+            a.method = row.name.clone()
+        }
         .Find => {
             a.needle = typed.clone()
             a.reveal(row.at)
@@ -1497,7 +1527,7 @@ priv fn App.choose(mut a: App, send: bool) {
             a.touch_all()
         }
         .Delete => if at == 1 { a.effects.push(if is_folder(a.doomed) { .RemoveFolder(bare_key(a.doomed)) } else { .Remove(a.doomed.clone()) }) },
-        .SaveAs | .KeepAnswer | .NewEnv | .NewVar | .Import | .Export => {}
+        .SaveAs | .KeepAnswer | .NewEnv | .NewVar | .NewMethod | .Import | .Export => {}
     }
 }
 
@@ -1595,8 +1625,9 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.rebuild()
         }
         .Readable => {
-            if !(a.state is .Answered) || !a.answer.is_page() { return a.say("Only a web page can be read as text") }
+            if !(a.state is .Answered) || !a.answer.is_page() { return a.say("Only a web page can be Markdown") }
             a.readable = a.view_now() != 3
+            a.effects.push(.Settings)
             a.headers = false
             a.raw = false
             a.rebuild()
@@ -2405,7 +2436,7 @@ pub fn App.list_box(a: App) -> Rect {
         let at = a.layout()
         let w = std.num.min(match list.ask { .Method => 230, .Tabs => 380, .Type => 380, .Auth => 340, .Copy | .Add | .Forget => 240, .More => 230, .Delete => if list.rows.len() > 1 && list.rows[1].name.len() > 9 { 230 } else { 160 }, _ => 260 }, a.w - 24)
         let (x, y) = if a.vars_open() && list.ask == .NewEnv && a.side_rect(0).w > 0 { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
-            .Method => (at.method.x, l.y),
+            .Method | .NewMethod => (at.method.x, l.y),
             .Tabs => (std.num.min(a.tab_more().x, a.w - w - 12), a.tab_more().y + 32),
             .Forget => (a.past_clear().x + a.past_clear().w - w, a.past_clear().y + 30),
             .NewVar => (at.body.x + 12, at.body.y + 8),
@@ -2682,7 +2713,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         return
     }
     match z {
-        .Send => if a.state is .Sending { a.cancel() } else { a.submit() },
+        .Send => if a.state is .Sending && !a.talks() { a.cancel() } else { a.submit() },
         // A second click closes the box again
         .Env => if was != .Some(.Env) { a.ask(.Env) },
         .Method => if was != .Some(.Method) { a.ask(.Method) },
@@ -2750,7 +2781,10 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .View(i) => if i != a.view_now() {
             a.headers = i == 1
             a.raw = i == 2
-            if i != 1 && i != 2 { a.readable = i == 3 }
+            if a.answer.is_page() && i != 1 {
+                a.readable = i == 3
+                a.effects.push(.Settings)
+            }
             a.rebuild()
             a.touch_all()
         },
@@ -3175,7 +3209,7 @@ test "the card has the whole request, and the line at the top follows it" {
     assert a.address() == "y.dev/b" && a.word() == "PUT" && a.request_text() == "X-B: 2"
     // Half a method changes nothing yet, and leaving the card puts it right
     a.sheet.all()
-    a.pasted("PU y.dev/c")
+    a.pasted("pu y.dev/c")
     assert a.address() == "y.dev/b"
     a.focus(.Line)
     a.note_tip()

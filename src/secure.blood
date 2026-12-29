@@ -9,12 +9,14 @@ namespace curlew.secure
 /// The second is also in an answer that came that way.
 pub const ANY: str = "Curlew-Any-Certificate"
 pub const TWO: str = "Curlew-Http2"
+/// A method that the library doesn't have.
+pub const METHOD: str = "Curlew-Method"
 
 /// The same wishes in a request's file: `# Certificate: any` and `# HTTP: 2`.
 pub const CERTIFICATE: str = "# Certificate"
 pub const HTTP: str = "# HTTP"
 
-pub fn is_own(name: str) -> bool { [ANY, TWO, curlew.proxy.HEADER].find_index({ n => std.text.eq_ignore_ascii_case(n, name) }).is_some() }
+pub fn is_own(name: str) -> bool { [ANY, TWO, METHOD, curlew.proxy.HEADER].find_index({ n => std.text.eq_ignore_ascii_case(n, name) }).is_some() }
 
 pub fn takes_any(r: curlew.request.Request) -> bool { curlew.request.lower((r.header(CERTIFICATE) ?? "").trim()) == "any" }
 pub fn wants_two(r: curlew.request.Request) -> bool { (r.header(HTTP) ?? "").trim().starts_with("2") }
@@ -47,7 +49,7 @@ priv struct State {
     old: Vec<str> = []
 }
 
-priv fn failed(method: http.Method, url: str, move kind: http.RequestError) -> http.ClientError { http.ClientError.Request { method, url: url.clone(), kind } }
+pub fn failed(method: http.Method, url: str, move kind: http.RequestError) -> http.ClientError { http.ClientError.Request { method, url: url.clone(), kind } }
 
 /// The server answered the first message with a no, or not at all. Nothing of the request was sent by then.
 priv fn is_turned_down(detail: str) -> bool { detail.contains("Phase.ServerHello") && (detail.contains("code: 70") || detail.contains("code: 40") || detail.contains("Truncated")) }
@@ -64,14 +66,16 @@ priv fn cut_off(method: http.Method, url: str, b: curlew.tls12.Broken, phase: ht
 
 priv fn at_most(ms: u64) -> u64 needs { std.sys.Clock } { if ms == 0 { std.u64.MAX } else { std.sys.Clock.now() + ms * 1_000_000 } }
 
+priv fn verb(q: http.ClientRequest) -> str { q.headers.get(METHOD) ?? q.method.name() }
+
 /// The host, with its port when it isn't the usual one.
-priv fn site_of(u: http.Url) -> str {
+pub fn site_of(u: http.Url) -> str {
     let host = if u.host.contains(":") && !u.host.starts_with("[") { "[${u.host}]" } else { u.host.clone() }
     if u.port == (if u.scheme is .Https { 443 } else { 80 }) { host } else { "$host:${u.port}" }
 }
 
 /// Headers that follow from the connection and the body, and our own.
-priv fn is_kept_back(name: str) -> bool {
+pub fn is_kept_back(name: str) -> bool {
     is_own(name) || ["connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "proxy-connection"].find_index({ n => n == curlew.request.lower(name) }).is_some()
 }
 
@@ -80,7 +84,7 @@ priv fn is_kept_back(name: str) -> bool {
 priv fn head(q: http.ClientRequest, u: http.Url, size: u64, via: Option<curlew.proxy.Proxy>) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     let site = site_of(u)
-    b.push_str("${q.method.name()} ${if via.is_some() { "http://$site" } else { "" }}${u.target} HTTP/1.1\r\n")
+    b.push_str("${verb(q)} ${if via.is_some() { "http://$site" } else { "" }}${u.target} HTTP/1.1\r\n")
     if !q.headers.contains("Host") { b.push_str("Host: $site\r\n") }
     if via is .Some(p) { b.push_str(p.pass()) }
     for h in q.headers.entries() {
@@ -211,7 +215,7 @@ priv fn ask(mut t: curlew.tls12.Talk, q: http.ClientRequest, u: http.Url, via: O
     fail failed(q.method, q.url, .Transport { detail: "never" })
 }
 
-priv fn headers_of(text: str) -> http.ClientHeaders {
+pub fn headers_of(text: str) -> http.ClientHeaders {
     let h = http.ClientHeaders.new()
     for line in text.lines() {
         let colon = line.find(":") catch { std.NotFound {} => continue }
@@ -288,7 +292,7 @@ priv fn field(name: str, value: str) -> http.H2Field { http.H2Field.new(std.byte
 priv fn Open.ask_two(mut o: Open, q: http.ClientRequest, u: http.Url, until: u64) -> (u16, http.ClientHeaders) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
     let body = body_of(q)
     let host = if q.headers.get("Host") is .Some(h) { h } else { site_of(u) }
-    let fields: Vec<http.H2Field> = [field(":method", q.method.name()), field(":scheme", if u.scheme is .Https { "https" } else { "http" }), field(":authority", host), field(":path", u.target)]
+    let fields: Vec<http.H2Field> = [field(":method", verb(q)), field(":scheme", if u.scheme is .Https { "https" } else { "http" }), field(":authority", host), field(":path", u.target)]
     for h in q.headers.entries() {
         if is_kept_back(h.name) || std.text.eq_ignore_ascii_case(h.name, "host") { continue }
         fields.push(http.H2Field.new(std.bytes.of_str(curlew.request.lower(h.name)), h.value))
@@ -429,7 +433,7 @@ pub layer Secure(proxies: curlew.proxy.Proxies): http.Client needs { http.Client
         let .Ok(u) = try http.parse_url(req.url) else { return http.Client.open(req)? }
         let own = if req.headers.get(curlew.proxy.HEADER) is .Some(text) { text } else { "" }
         let how = How { any: req.headers.contains(ANY), two: req.headers.contains(TWO), proxy: curlew.proxy.pick(proxies, own, u) catch { curlew.request.Problem { text } => fail failed(req.method, req.url, .Connect { detail: text }) } }
-        if how.two || how.proxy.is_some() { return alone(cap, state, req, u, how)? }
+        if how.two || how.proxy.is_some() || req.headers.contains(METHOD) { return alone(cap, state, req, u, how)? }
         if u.scheme is .Http {
             if !how.any && own.is_empty() { return http.Client.open(req)? }
             let q = req.clone()

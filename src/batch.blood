@@ -17,9 +17,9 @@ pub fn names_in(names: Vec<str>, folder: str) -> Vec<str> { [n.clone() for n in 
 /// Why it isn't good, a line for each reason.
 pub fn Shot.why(s: Shot) -> Vec<str> { if s.problem.is_empty() { curlew.checks.wrong(s.checks) } else { [s.problem.clone()] } }
 
-priv fn shoot(name: str, base: str, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options) -> Shot needs { http.Client, std.sys.Fs, std.sys.Clock } {
+priv fn shoot(name: str, base: str, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options) -> Shot needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock } {
     try {
-        let a = curlew.send.send(curlew.upload.attached(r.filled(vars)?, base, true)?, o)?
+        let a = curlew.ws.answer(curlew.upload.attached(r.filled(vars)?, base, true)?, o)?
         let checks = curlew.checks.run(r, vars, a)
         Shot { name: name.clone(), method: r.method.clone(), status: a.status, ms: a.ms, ok: curlew.checks.good(checks), checks }
     } catch { curlew.request.Problem { text } => Shot { name: name.clone(), method: r.method.clone(), problem: text.clone() } }
@@ -73,7 +73,7 @@ priv fn junit(all: Vec<Shot>, ms: u64) -> str {
 /// Sends them all. True when each of them is good.
 ///
 /// Without `each`, a dot stands for a good one and an X for the others, in the order they come back.
-pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o: curlew.send.Options, told: Told) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
+pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o: curlew.send.Options, told: Told) -> bool needs { http.Client, curlew.ws.Wire, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
     let all: Vec<(str, curlew.request.Request)> = []
     for n in names { all.push((n.clone(), s.load(n)?)) }
     if all.is_empty() { fail curlew.request.problem(if told.from.is_empty() { "Nothing is saved yet" } else { "There are no requests in \"${told.from}\"" }) }
