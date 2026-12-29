@@ -16,11 +16,10 @@ shareable extern service Win {
     fn watch(path: std.ffi.CStr) = "curlew_win_watch"
 }
 
-/// A window of `w` by `h` points, with the title bar that Windows gives every window.
+/// A window of `w` by `h` points. Its title bar is ours, with the tabs and the three buttons in it.
 pub fn Display.windows(title: str, w: i64, h: i64, scale: i64) -> Display {
     let d = Display.native(title, w, h, scale)
     d.shared = true
-    d.top = 0
     d
 }
 
@@ -50,16 +49,16 @@ fn win_draw(c: Canvas, r: Rect) needs { Win } {
     if std.os.target() is .Windows { Win.draw(c.rows(r.y, r.h), (c.w * c.scale).to_i32(), (c.h * c.scale).to_i32(), r.x.to_i32(), r.y.to_i32(), r.w.to_i32(), r.h.to_i32()) }
 }
 
-test "messages of Windows have no title bar of ours above them" {
+test "messages of Windows count from below the title bar" {
     let d = Display.windows("t", 1200, 760, 0)
     d.inbox.push_bytes([0, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0])
     assert d.greeting() == .Some(true)
     assert d.scale == 1
     d.inbox.push_bytes([5, 0, 0, 0, 8, 0, 0, 0, 7, 0, 0, 0, 9, 0, 0, 0])
     let .Some(.Move { x, y }) = d.next() else { assert false }
-    assert x == 7 && y == 9
+    assert x == 7 && y == 9 - TITLE
     d.inbox.push_bytes([14, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0])
     let .Some(.Expose { area }) = d.next() else { assert false }
-    assert area == rect(1, 2, 4, 5)
+    assert area == rect(1, 2 - TITLE, 4, 5)
     assert d.next() is .Some(.Files)
 }

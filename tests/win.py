@@ -225,6 +225,38 @@ class Windows(unittest.TestCase):
         user.SetWindowPos(w.HWND(s.at), None, 0, 0, 100, 100, 6)
         self.assertGreater(s.size()[0], 500)
 
+    def test_title_bar_holds_the_tabs(self):
+        s = self.open()
+        r = w.RECT()
+        k = 2 if user.GetDpiForWindow(w.HWND(s.at)) >= 144 else 1
+        def at(x, y):
+            user.GetWindowRect(w.HWND(s.at), c.byref(r))
+            p = w.POINT(x, y); user.ClientToScreen(w.HWND(s.at), c.byref(p))
+            return p.y << 16 | p.x & 0xffff
+        wide = s.size()[0]
+        spots = {"the bird": (20 * k, 18 * k), "a tab": (150 * k, 18 * k), "beside the tabs": (wide // 2 + 100 * k, 18 * k), "below": (300 * k, 60 * k), "the top edge": (400 * k, 1),
+                 "minimize": (wide - 115 * k, 18 * k), "maximize": (wide - 69 * k, 18 * k), "close": (wide - 23 * k, 18 * k)}
+        want = {"the bird": 2, "a tab": 1, "beside the tabs": 2, "below": 1, "the top edge": 12, "minimize": 8, "maximize": 9, "close": 20}
+        self.wait_for(lambda: s.send(0x84, 0, at(*spots["a tab"])) == 1, "the place of the tabs")
+        self.assertEqual({n: s.send(0x84, 0, at(*p)) for n, p in spots.items()}, want)
+        # The system has no title bar of its own above
+        user.GetWindowRect(w.HWND(s.at), c.byref(r))
+        top = w.POINT(0, 0); user.ClientToScreen(w.HWND(s.at), c.byref(top))
+        self.assertEqual(top.y, r.top)
+        def press(name, code): s.send(0xa1, code, at(*spots[name])); s.send(0xa2, code, at(*spots[name]))
+        press("maximize", 9)
+        self.assertTrue(user.IsZoomed(w.HWND(s.at)))
+        top = w.POINT(0, 0); user.ClientToScreen(w.HWND(s.at), c.byref(top))
+        info = (w.DWORD * 10)(40)
+        user.GetMonitorInfoW(w.HANDLE(user.MonitorFromWindow(w.HWND(s.at), 2)), info)
+        self.assertGreaterEqual(top.y, c.c_int(info[6]).value)
+        press("maximize", 9)
+        self.assertFalse(user.IsZoomed(w.HWND(s.at)))
+        s.send(0xa1, 20, at(*spots["close"])); s.send(0xa2, 2, at(*spots["beside the tabs"]))  # Let go beside it
+        self.assertIsNone(s.program.poll())
+        press("close", 20)
+        self.wait_for(lambda: s.program.poll() == 0, "the end")
+
     def test_hears_about_files(self):
         s = self.open()
         before = s.picture()[2]

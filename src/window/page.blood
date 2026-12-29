@@ -65,7 +65,7 @@ pub fn App.settings(a: App) -> Vec<Setting> {
         Setting { name: "Size", note: "Of everything in the window", choices: ["Normal", "Large"], on: on(a.size != 2) },
     ]
     // A Mac already knows how sharp its screen is
-    if !a.bird { let _ = out.pop() catch { std.NotFound { .. } => return out } }
+    if !a.sizes() { let _ = out.pop() catch { std.NotFound { .. } => return out } }
     out
 }
 

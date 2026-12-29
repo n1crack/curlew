@@ -67,7 +67,7 @@ fn Display.mac_point(mut d: Display, look: Cursor) { d.put([5, 4, match look { .
 fn Display.mac_rest(mut d: Display) { d.put([9, 0]) }
 
 /// Where the tabs and the environment are in the title bar. Beside them it moves the window.
-fn Display.mac_tabs(mut d: Display, r: Rect, env: Rect) { d.put([8, 16, (r.x * d.scale).to_u32(), ((r.x + r.w) * d.scale).to_u32(), (env.x * d.scale).to_u32(), ((env.x + env.w) * d.scale).to_u32()]) }
+fn Display.mac_tabs(mut d: Display, r: Rect, env: Rect) { d.put([8, 20, (r.x * d.scale).to_u32(), ((r.x + r.w) * d.scale).to_u32(), (env.x * d.scale).to_u32(), ((env.x + env.w) * d.scale).to_u32(), (TITLE * d.scale).to_u32()]) }
 
 priv fn number(m: std.bytes.Bytes, i: u64) -> i64 { if m.len() < i * 4 + 4 { 0 } else { u32_at(m, i * 4).to_i32().to_i64() } }
 
@@ -109,6 +109,7 @@ fn Display.mac_next(mut d: Display) -> Option<Event> {
             12 => return .Some(.File { save: number(m, 0) == 1, path: std.text.from_utf8_lossy(m.view_range(std.num.min(4, m.len()), m.len())) }),
             13 => return .Some(.Files),
             14 => return .Some(.Expose { area: rect(x, y, number(m, 2) / d.scale + 1, number(m, 3) / d.scale + 1) }),
+            16 => return .Some(.Frame { hot: number(m, 0), held: number(m, 1) == 1, zoomed: number(m, 2) == 1, active: number(m, 3) == 1 }),
             15 => return .Some(.Dark(number(m, 0) == 1)),
             _ => {}
         }

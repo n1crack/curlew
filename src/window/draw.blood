@@ -10,6 +10,7 @@ pub fn App.draw(a: App, mut c: Canvas) {
     c.fill(c.clip, t.desk)
     a.draw_bar(mut c, t, l)
     if !a.bird { a.draw_tabs(mut c, t) }
+    if a.win { a.draw_frame(mut c, t) }
     a.draw_env(mut c, t, l)
     // Columns on their way are covered by the one beside them
     if a.w >= NARROW { a.draw_dock(mut c, t) }
@@ -144,11 +145,35 @@ priv fn App.draw_toggles(a: App, mut c: Canvas, t: Theme, l: Layout) {
     }
 }
 
+/// Minimize, maximize and close, the way Windows draws them.
+priv fn App.draw_frame(a: App, mut c: Canvas, t: Theme) {
+    let f = a.frame_rect()
+    for i in 1i64..4 {
+        let b = rect(f.x + (i - 1) * BUTTON_W, f.y, BUTTON_W, TITLE)
+        let on = a.hot == i
+        // The red of Windows, whatever the theme
+        if on { c.fill(b, if i == 3 { if a.pressed { 0xb42a1c } else { 0xc42b1c } } else if a.pressed { t.marked } else { t.select }) }
+        let ink = if on && i == 3 { 0xffffff } else if a.active || on { t.text } else { t.muted }
+        let (x, y) = (b.x + 18, b.y + 13)
+        if i == 1 { c.fill(rect(x, y + 5, 10, 1), ink) }
+        if i == 2 && !a.zoomed { c.outline(rect(x, y, 10, 10), 1, 1, ink) }
+        if i == 2 && a.zoomed {
+            c.outline(rect(x, y + 2, 8, 8), 1, 1, ink)
+            c.fill(rect(x + 2, y, 8, 1), ink)
+            c.fill(rect(x + 9, y, 1, 8), ink)
+        }
+        if i == 3 {
+            c.stroke(x, y, x + 9, y + 9, ink)
+            c.stroke(x + 9, y, x, y + 9, ink)
+        }
+    }
+}
+
 priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
-    let (mx, my) = if a.bird { (14i64, 16i64) } else { (82i64, 4 - TITLE) }
+    let (mx, my) = if a.bird { (14i64, 16i64) } else { (if a.win { 14i64 } else { 82 }, 4 - TITLE) }
     let _ = c.text(.Mark, mx, my, "a", t.head)
     let _ = c.text(.Mark, mx, my, "b", t.bill)
-    if !a.bird { let _ = c.text(.Bold, 114, 6 - TITLE, "curlew", t.text) }
+    if !a.bird { let _ = c.text(.Bold, mx + 32, 6 - TITLE, "curlew", t.text) }
     if l.docked && a.bird {
         let left: i64 = 46
         let name = c.cut(.Bold, a.store, l.rail_to - left - 12)

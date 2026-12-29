@@ -16,7 +16,7 @@
 #include <string.h>
 #include <wchar.h>
 
-enum { HELLO, SIZE_IS, KEY, PRESS, RELEASE, MOVE, LEAVE, FOCUS, PASTED, CLOSE, WHEEL, PICKED, FILE_AT, FILES, EXPOSE, LOOK };  // To Curlew
+enum { HELLO, SIZE_IS, KEY, PRESS, RELEASE, MOVE, LEAVE, FOCUS, PASTED, CLOSE, WHEEL, PICKED, FILE_AT, FILES, EXPOSE, LOOK, FRAME };  // To Curlew
 enum { OPEN, DRAW, TITLE, COPY, PASTE, CURSOR, MENU, ASK_FILE, TABS, REST, DRESS, END };                                 // From Curlew
 enum { SHIFT = 1, CTRL = 2, ALT = 4 };
 enum { TEXT, ENTER, TAB, ESCAPE, BACK, DEL, LEFT, RIGHT, UP, DOWN, HOME, END_KEY, PAGE_UP, PAGE_DOWN, FUNCTION = 100 };
@@ -30,6 +30,8 @@ static HWND window;
 static HCURSOR cursor;
 static int least_w, least_h, wheel;
 static BOOL cloaked, inside;
+static int parts[5];        // From where to where the title bar has tabs, and the environment; and its height
+static int hot, held, told;  // The button of the title bar under the pointer, the one that is held down, and what Curlew knows
 static WCHAR half;  // The first part of a character that Windows sends in two
 
 // ---------------------------------------------------------------- messages to Curlew
@@ -89,6 +91,54 @@ static int mods(void) { return (down(VK_SHIFT) ? SHIFT : 0) | (down(VK_CONTROL) 
 static void key(int code, int with, const WCHAR *text, int count) { tell_text(KEY, (int32_t[]){with, code}, 2, text, count); }
 
 static int scale_of(UINT dpi) { return dpi >= 144 ? 2 : 1; }
+
+/// The buttons at the right of the title bar, which Curlew draws: 1 is minimize, 2 maximize, 3 close.
+static void tell_frame(void) {
+    int now = 1 | hot << 1 | (held && held == hot) << 3 | !!IsZoomed(window) << 4 | (GetActiveWindow() == window) << 5;
+    if (now == told) return;
+    told = now;
+    tell(FRAME, (int32_t[]){hot, now >> 3 & 1, now >> 4 & 1, now >> 5 & 1}, 4, NULL, 0);
+}
+
+static int edge(UINT dpi) { return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi); }
+
+/// The system's frame without its title bar; ours has the tabs in it.
+static void frame(RECT *r) {
+    int top = r->top;
+    DefWindowProcW(window, WM_NCCALCSIZE, FALSE, (LPARAM)r);
+    r->top = top;
+    if (!IsZoomed(window)) return;
+    // A maximized window reaches over the screen's edges
+    r->top += edge(GetDpiForWindow(window));
+    MONITORINFO m = {.cbSize = sizeof m};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &m)) return;
+    // A taskbar that hides itself needs a line to be found again
+    for (UINT side = ABE_LEFT; side <= ABE_BOTTOM; side++) {
+        APPBARDATA bar = {.cbSize = sizeof bar, .uEdge = side, .rc = m.rcMonitor};
+        if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar)) continue;
+        if (side == ABE_LEFT) r->left += 2;
+        if (side == ABE_TOP) r->top += 2;
+        if (side == ABE_RIGHT) r->right -= 2;
+        if (side == ABE_BOTTOM) r->bottom -= 2;
+    }
+}
+
+/// What is at a place of the screen. Windows moves the window, snaps it and shows its layouts by this answer.
+static LRESULT place(LPARAM l) {
+    LRESULT at = DefWindowProcW(window, WM_NCHITTEST, 0, l);
+    if (at != HTCLIENT) return at;
+    POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+    RECT r;
+    ScreenToClient(window, &p);
+    GetClientRect(window, &r);
+    int bar = parts[4], button = bar * 46 / 36;
+    if (p.y >= bar) return HTCLIENT;
+    if (!IsZoomed(window) && p.y < edge(GetDpiForWindow(window)) - 2) return HTTOP;
+    if (p.x >= r.right - 3 * button) return p.x >= r.right - button ? HTCLOSE : p.x >= r.right - 2 * button ? HTMAXBUTTON : HTMINBUTTON;
+    return (p.x >= parts[0] && p.x < parts[1]) || (p.x >= parts[2] && p.x < parts[3]) ? HTCLIENT : HTCAPTION;
+}
+
+static int button_of(WPARAM at) { return at == HTMINBUTTON ? 1 : at == HTMAXBUTTON ? 2 : at == HTCLOSE ? 3 : 0; }
 
 static void tell_size(void) {
     RECT r;
@@ -294,6 +344,8 @@ static void open_window(const int32_t *n) {
     least_h = n[3];
     RECT r = {0, 0, n[0] * k, n[1] * k}, desk;
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    r.top = 0;
+    parts[4] = 36 * k;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &desk, 0);
     int wide = min(r.right - r.left, desk.right - desk.left), high = min(r.bottom - r.top, desk.bottom - desk.top);
     window = CreateWindowExW(WS_EX_ACCEPTFILES, L"Curlew", L"Curlew", WS_OVERLAPPEDWINDOW, desk.left + (desk.right - desk.left - wide) / 2,
@@ -309,6 +361,7 @@ static void open_window(const int32_t *n) {
 static void obey(uint32_t kind, const Data *d) {
     WCHAR *text = kind == TITLE || kind == COPY || kind == MENU || kind == ASK_FILE ? wide(d->bytes, d->length) : NULL;
     int32_t first = 0;
+    if (kind == TABS && d && d->length >= sizeof parts) memcpy(parts, d->bytes, sizeof parts);
     if (!text && d && d->length >= 4) memcpy(&first, d->bytes, 4);
     switch (kind) {
         case TITLE: if (text) SetWindowTextW(window, text); break;
@@ -357,11 +410,51 @@ static LRESULT CALLBACK handle(HWND h, UINT what, WPARAM w, LPARAM l) {
             if (r.right > r.left && r.bottom > r.top) tell(EXPOSE, (int32_t[]){r.left, r.top, r.right - r.left, r.bottom - r.top}, 4, NULL, 0);
             return 0;
         }
-        case WM_SIZE: tell_size(); return 0;
+        case WM_NCCALCSIZE: frame(w ? &((NCCALCSIZE_PARAMS *)l)->rgrc[0] : (RECT *)l); return 0;
+        case WM_NCHITTEST: return place(l);
+        case WM_NCMOUSEMOVE:
+            TrackMouseEvent(&(TRACKMOUSEEVENT){sizeof(TRACKMOUSEEVENT), TME_LEAVE | TME_NONCLIENT, h, 0});
+            hot = button_of(w);
+            tell_frame();
+            // Otherwise Windows may draw a button of its own
+            if (hot) return 0;
+            break;
+        case WM_NCMOUSELEAVE:
+            hot = held = 0;
+            tell_frame();
+            break;
+        case WM_NCLBUTTONDOWN: case WM_NCLBUTTONDBLCLK:
+            held = button_of(w);
+            if (!held) break;
+            hot = held;
+            tell_frame();
+            return 0;
+        case WM_NCLBUTTONUP: {
+            int was = held;
+            held = 0;
+            tell_frame();
+            if (!button_of(w)) break;
+            if (was != button_of(w)) return 0;
+            if (was == 1) ShowWindow(h, SW_MINIMIZE);
+            if (was == 2) ShowWindow(h, IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE);
+            if (was == 3) PostMessageW(h, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        case WM_ACTIVATE: {
+            LRESULT done = DefWindowProcW(h, what, w, l);
+            tell_frame();
+            return done;
+        }
+        case WM_SIZE:
+            if (w == SIZE_MINIMIZED) hot = held = 0;
+            tell_frame();
+            tell_size();
+            return 0;
         case WM_GETMINMAXINFO: {
             UINT dpi = GetDpiForWindow(h);
             RECT r = {0, 0, least_w * scale_of(dpi), least_h * scale_of(dpi)};
             AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+            r.top = 0;
             ((MINMAXINFO *)l)->ptMinTrackSize = (POINT){r.right - r.left, r.bottom - r.top};
             return 0;
         }

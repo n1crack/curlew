@@ -133,6 +133,12 @@ pub struct App {
     w: i64
     h: i64
     dark: bool = true
+    /// Windows: the title bar has the window's three buttons at its right, and Curlew draws them.
+    win: bool = false
+    hot: i64 = 0
+    pressed: bool = false
+    zoomed: bool = false
+    active: bool = true
     /// The theme is the system's, which was this the last time it said so.
     system: bool = false
     dark_outside: bool = true
@@ -375,7 +381,7 @@ pub fn App.layout(a: App) -> Layout {
     let send = rect(w - 108, 8, 96, 40)
     let save = rect(send.x - 72, 8, 64, 40)
     // It counts for every request, so it's beside the tabs
-    let env = rect(w - 12 - env_w, if a.bird { 56 } else { 1 - TITLE }, env_w, 30)
+    let env = rect(w - 12 - env_w - if a.win { 3 * BUTTON_W } else { 0 }, if a.bird { 56 } else { 1 - TITLE }, env_w, 30)
     // A list takes the whole bar
     let asking = a.asks_in_bar()
     // Save is there only while there is something to save
@@ -1208,7 +1214,7 @@ priv fn App.refill(mut a: App) {
             // What starts with the text comes before what has it somewhere
             for early in [true, false] {
                 for i in 0..all.len() {
-                    if !a.bird && (all[i].2 == .Larger || all[i].2 == .Smaller) { continue }
+                    if !a.sizes() && (all[i].2 == .Larger || all[i].2 == .Smaller) { continue }
                     if fits(all[i].0, q) && curlew.request.lower(" ${all[i].0}").contains(" $q") == early { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) }
                 }
             }
@@ -1583,7 +1589,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         }
         .Larger | .Smaller => {
             // On a Mac's sharp screen the smaller size is half of what it should be
-            if !a.bird { return }
+            if !a.sizes() { return }
             a.size = if c == .Larger { 2 } else { 1 }
             a.effects.push(.Settings)
         }

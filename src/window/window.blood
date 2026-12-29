@@ -129,6 +129,8 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
             let talk = fork {
                 let ended = try {
                     let a = first(s, env, name, options, home, scale)?
+                    a.bird = false
+                    a.win = true
                     a.dialogs = true
                     let d = Display.windows(title_of(a), a.w, a.h, a.size)
                     let fd = std.os.from_raw(-1)
@@ -304,6 +306,13 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             if e is .Key { .. } || e is .Press { .. } || e is .Paste(_) { a.stir() }
             match e {
                 .Dark(dark) => a.turned(dark),
+                .Frame { hot, held, zoomed, active } => {
+                    a.hot = hot
+                    a.pressed = held
+                    a.zoomed = zoomed
+                    a.active = active
+                    a.touch(a.frame_rect())
+                }
                 .Key { key, mods } => a.key(key, mods),
                 .Press { x, y, button, mods } => a.pressed(x, y, button, mods),
                 .Release { x, y } => {

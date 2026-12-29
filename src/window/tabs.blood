@@ -32,6 +32,13 @@ priv const STRIP: i64 = 36
 /// The part of a Mac's window that lies above 0: its title bar, with the tabs in it.
 pub const TITLE: i64 = 36
 
+/// The width of a button in the title bar of Windows.
+pub const BUTTON_W: i64 = 46
+
+pub fn App.sizes(a: App) -> bool { a.bird || a.win }
+
+pub fn App.frame_rect(a: App) -> Rect { rect(a.w - 3 * BUTTON_W, -TITLE, 3 * BUTTON_W, TITLE) }
+
 pub fn App.up(a: App) -> i64 { if a.bird { 0 } else { TITLE } }
 
 /// The height that tabs take below the bar.
@@ -304,7 +311,10 @@ pub fn App.discard(mut a: App) {
 
 pub fn App.tab_strip(a: App) -> Rect {
     // After the window's own buttons, the bird and the name
-    if !a.bird { return rect(178, 1 - TITLE, a.layout().env.x - 186, STRIP - 6) }
+    if !a.bird {
+        let left: i64 = if a.win { 112 } else { 178 }
+        return rect(left, 1 - TITLE, a.layout().env.x - 8 - left, STRIP - 6)
+    }
     let left = a.seen().left
     rect(left, 56, a.layout().env.x - 8 - left, STRIP - 6)
 }
@@ -574,4 +584,13 @@ test "tabs stay reachable when there are many" {
 test "a tab says what is different about its address" {
     assert short_address("http://127.0.0.1:80/orders/7") == "/orders/7" && short_address("https://x.dev/") == "x.dev"
     assert short_address("x.dev") == "x.dev" && short_address("{{host}}/a?b=1") == "/a?b=1"
+}
+
+test "on Windows the tabs end before the window's buttons" {
+    for w in [560i64, 1200] {
+        let a = App { w, h: 724, bird: false, win: true }
+        let (s, env, f) = (a.tab_strip(), a.layout().env, a.frame_rect())
+        assert s.y < 0 && s.x + s.w < env.x && env.x + env.w < f.x && f.x + f.w == w && s.w > 100
+        assert a.tabs_reach().x + a.tabs_reach().w <= env.x && a.strip_h() == 0 && a.sizes()
+    }
 }

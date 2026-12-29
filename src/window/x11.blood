@@ -29,6 +29,8 @@ pub enum Event {
     File { save: bool, path: str },
     /// Something in the store changed; elsewhere that comes on its own socket.
     Files,
+    /// The buttons in the title bar of Windows: the one under the pointer from 1 to 3, and whether it's pressed.
+    Frame { hot: i64, held: bool, zoomed: bool, active: bool },
     /// The system turned dark or light.
     Dark(bool),
     Close,
