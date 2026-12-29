@@ -1,7 +1,7 @@
 /// The program: picks the command and runs it.
 namespace curlew
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 priv fn read_data(d: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
     if !d.starts_with("@") { return d.clone() }

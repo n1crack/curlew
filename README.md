@@ -140,7 +140,7 @@ curlew window                 # an empty request
 curlew window users/add       # a saved one
 ```
 
-It shows its first picture in about 10 ms, uses 11 MB of memory and no CPU while it waits. On a Mac with a sharp screen it takes about 45 MB, and 32 MB after ten seconds without work. There is no browser engine in it, and it doesn't need the graphics card.
+It shows its first picture in about 10 ms, uses 8 MB of memory and no CPU while it waits. On a Mac with a sharp screen it takes about 45 MB, and 32 MB after ten seconds without work. There is no browser engine in it, and it doesn't need the graphics card.
 
 Type an address and press Enter. After the address you can add the same items as on the command line: Tab adds one, Enter adds it and sends. The panel on the right shows the request as it will be sent, then the answer. Redirects are followed, and each step is listed.
 

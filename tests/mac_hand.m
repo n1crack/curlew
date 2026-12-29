@@ -1,5 +1,6 @@
 // A hand inside the Mac window, for tests/mac.py: it types, clicks and looks without permissions or the real keyboard.
 // Loaded with DYLD_INSERT_LIBRARIES. Commands come from the file CURLEW_HAND names, one per line; answers go to stdout.
+#include <dlfcn.h>
 #import <AppKit/AppKit.h>
 #import <IOSurface/IOSurfaceObjC.h>
 #import <objc/runtime.h>
@@ -68,6 +69,23 @@ static NSString *obey(NSArray<NSString *> *a) {
         e.buttonNumber = 2;
         e.locationInWindow = [w.contentView convertPoint:NSMakePoint(a[1].doubleValue, a[2].doubleValue) toView:nil];
         [w.contentView otherMouseDown:(id)e];
+    } else if ([what isEqual:@"shot"]) {
+        // The whole window with its title bar, as plain pixels. The new headers hide this function; for our own window it needs no permission
+        CGImageRef (*take)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+        CGImageRef image = take(CGRectNull, 1 << 3, (uint32_t)window().windowNumber, 1 << 0);
+        if (!image) return @"none";
+        double k = a[2].doubleValue;
+        size_t w = (size_t)(window().frame.size.width * k), h = (size_t)(window().frame.size.height * k);
+        NSMutableData *px = [NSMutableData dataWithLength:w * h * 4];
+        CGColorSpaceRef colours = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(px.mutableBytes, w, h, 8, w * 4, colours, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+        CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
+        [px writeToFile:a[1] atomically:YES];
+        CGContextRelease(c);
+        CGColorSpaceRelease(colours);
+        CGImageRelease(image);
+        return [NSString stringWithFormat:@"%zu %zu", w, h];
     } else if ([what isEqual:@"save"]) {
         IOSurface *s = window().contentView.layer.contents;
         [s lockWithOptions:kIOSurfaceLockReadOnly seed:nil];

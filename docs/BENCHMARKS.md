@@ -106,7 +106,7 @@ After 200 `send_request` calls it held 3.0 MB. The median call, including the HT
 | Memory at 1600x900, at rest (at most) | 8.6 MB (13.7 MB) |
 | CPU while nothing happens | 0% |
 
-These are from version 0.1.0. Version 0.2.0, whose window does much more, took 7.3 ms to its first picture and 11.4 MB at rest at 1200x760 on GitHub's Linux machine (`tools/window.py`, median of 15 starts).
+These are from version 0.1.0. Version 0.3.0, whose window does much more, took 6.7 ms to its first picture and 8.2 MB at rest at 1200x760 on GitHub's Linux machine (`tools/window.py`, median of 15 starts).
 
 Medians of 20 starts and 100 keys, taken on the tests' pretend display (`tests/screen.py`). A real display adds its own time to put the picture on the screen. On a real one, the memory was the same. Other desktop clients haven't been measured yet.
 
@@ -114,7 +114,7 @@ Medians of 20 starts and 100 keys, taken on the tests' pretend display (`tests/s
 
 | | Size | What it is |
 |---|---:|---|
-| **Curlew 0.2.0** | **4.0 MB** | the program, with its window |
+| **Curlew 0.3.0** | **4.0 MB** | the program, with its window |
 | curlie 1.8.2 | 2.5 MB | the program; it runs curl |
 | xh 0.26.3 | 11 MB | the program |
 | HTTPie 3.2.4 | 22 MB | Python packages; Python not included |

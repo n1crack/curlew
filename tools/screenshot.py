@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Takes the pictures of the window for the docs: tools/screenshot.py ./curlew
 
-This is the real program, driven on the tests' pretend display, against a server made up here.
+This is the real program in a real Mac window, against a server made up here. Needs a Mac and ffmpeg.
 """
 import http.server, json, os, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT + "/tests")
-from screen import Screen
+sys.path.insert(0, ROOT + "/tools")
+from mac_screen import MacScreen
 
 ORDER = {"id": 1042, "status": "packed", "customer": {"name": "Ada Lovelace", "city": "London"}, "items": [{"sku": "TEA-01", "count": 2, "price": 6.5}, {"sku": "CUP-07", "count": 1, "price": 12}],
          "total": 25, "gift": True, "note": None}
@@ -55,12 +55,10 @@ def fill(folder):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         home, _ = fill(folder)
-        s = Screen(os.path.abspath(sys.argv[1]), "orders/add", "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 760))
-        s.settle()
+        s = MacScreen(os.path.abspath(sys.argv[1]), "orders/add", "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 760))
         s.press("Enter")
         time.sleep(0.4)
-        s.settle()
         s.png(ROOT + "/docs/assets/window-dark.png")
         s.press("Ctrl", "Shift", "d")
         s.png(ROOT + "/docs/assets/window-light.png")
-        print("closed with", s.close(), s.errors)
+        s.close()

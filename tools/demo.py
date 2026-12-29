@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
 """Films the window for the README: tools/demo.py ./curlew. Needs ffmpeg.
 
-The real program on the tests' pretend display. Keys are pressed at a person's pace; the answers' speed is the program's own.
+The real program in a real Mac window. Keys are pressed at a person's pace; the answers' speed is the program's own.
 """
 import os, runpy, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT + "/tests")
-from screen import Screen
+sys.path.insert(0, ROOT + "/tools")
+from mac_screen import MacScreen
 shop = runpy.run_path(ROOT + "/tools/screenshot.py", run_name="shop")
 
 with tempfile.TemporaryDirectory() as folder:
     home, host = shop["fill"](folder)
-    s = Screen(os.path.abspath(sys.argv[1]), "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 760))
+    s = MacScreen(os.path.abspath(sys.argv[1]), "--env", "dev", env={"CURLEW_HOME": home}, size=(1200, 760))
     film = []
 
     def shot(ms):
-        s.settle()
-        film.append((bytes(s.pixels), ms))
+        px, size = s.pixels()
+        film.append((px, ms))
+        return size
 
     def type(text, ms=70):
         for c in text:
@@ -29,7 +30,7 @@ with tempfile.TemporaryDirectory() as folder:
         if keys == ("Enter",): time.sleep(0.2)
         shot(ms)
 
-    shot(1200)
+    size = shot(1200)
     press("Ctrl", "p", ms=600)
     type("add")
     press("Enter", ms=1300)
@@ -44,11 +45,11 @@ with tempfile.TemporaryDirectory() as folder:
     press("Enter", ms=2400)
     press("Ctrl", "k", ms=1800)
     press("Escape", ms=500)
-    print("closed with", s.close(), s.errors)
+    s.close()
 
 # Every frame is held for a number of 50ths of a second; one palette for all of them, so nothing flickers
 out = ROOT + "/docs/assets/demo.gif"
 raw = b"".join(pixels * max(ms // 20, 1) for pixels, ms in film)
-subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr0", "-s", "%dx%d" % s.size, "-r", "50", "-i", "-",
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr0", "-s", "%dx%d" % size, "-r", "50", "-i", "-",
                 "-vf", "mpdecimate=hi=1:lo=1:frac=0,split[a][b];[a]palettegen=128:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle", "-fps_mode", "vfr", out], input=raw, check=True)
 print(os.path.getsize(out), "bytes,", sum(ms for _, ms in film) / 1000, "seconds")
