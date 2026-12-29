@@ -499,6 +499,7 @@ class Window(Base):
         self.assertEqual(s.copied(), "y.dev/after")
 
     def test_window_follows_the_desktop(self):
+        if sys.platform != "linux": self.skipTest("only Linux says it over D-Bus")
         bus, path = socket.socket(socket.AF_UNIX), self.home + "/bus"
         self.addCleanup(bus.close)
         bus.bind(path); bus.listen(1)
@@ -608,6 +609,17 @@ class Window(Base):
         s.press("Alt", "z")
         s.press("Home")
         self.assertIsNone(s.program.poll())
+
+    def test_window_grows_and_shows_the_whole_body_again(self):
+        os.makedirs(self.home + "/requests")
+        with open(self.home + "/requests/a.req", "w") as f: f.write("POST x.dev\nContent-Type: application/json\n\n{\n" + "".join(f'  "k{i}": {i},\n' for i in range(9)) + '  "z": 1\n}\n')
+        s = self.window("a")
+        s.move(400, 260)
+        before = bytes(s.pixels)
+        s.resize(1200, 330)
+        for _ in range(6): s.click(400, 260, 5)
+        s.resize(1200, 760)
+        self.assertTrue(before == bytes(s.pixels), "the body stays scrolled")
 
     def test_window_tabs(self):
         for name in ("a", "b"): self.run_it("import", name, f"curl http://127.0.0.1{self.at}/{name}")

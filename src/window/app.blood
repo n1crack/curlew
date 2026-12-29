@@ -2038,8 +2038,13 @@ pub fn row_of(rows: Vec<Row>, caret: u64) -> u64 {
 }
 
 pub fn App.keep_caret(mut a: App) {
-    let here = row_of(a.sheet_rows(a.sheet_cols()), a.sheet.caret)
+    let rows = a.sheet_rows(a.sheet_cols())
+    let here = row_of(rows, a.sheet.caret)
     let room = a.sheet_room()
+    // A larger window has room for rows that were scrolled away
+    a.sheet_top = std.num.min(a.sheet_top, rows.len() - std.num.min(rows.len(), room))
+    let all = a.places().len()
+    a.grid_top = std.num.min(a.grid_top, all - std.num.min(all, a.grid_room()))
     if here < a.sheet_top { a.sheet_top = here }
     if here >= a.sheet_top + room { a.sheet_top = here + 1 - room }
 }
