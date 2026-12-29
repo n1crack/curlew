@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center">A small, fast API client: a desktop window, a command line and an MCP server in one file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
+<p align="center">A small, fast API client for Mac and Linux: a desktop window, a command line<br>and an MCP server for AI agents, in one 4 MB file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
 <p align="center">
   <a href="https://usecurlew.com">Website</a> ·
@@ -27,46 +27,12 @@ curl -fsSL https://usecurlew.com/install.sh | sh    # Linux, WSL2 and macOS
 
 ## Why Curlew
 
-- **Light.** One 4 MB file that runs on any Linux. No browser engine, runtime or background service.
-- **Quick.** It starts in less than a millisecond and was faster than curl in [our tests](#benchmarks).
+- **Light.** One 4 MB file for the window, the command line and the MCP server. No browser engine, no runtime, nothing left running in the background.
+- **Quick.** The window opens in about 10 ms, and a small request took a third of curl's time in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
-- **Ready for AI agents.** A built-in MCP server lets an agent call your API without ever being told your keys.
+- **Ready for AI agents.** A built-in MCP server lets an agent call your API [without being told your keys](#ai-agents-mcp).
+- **Easy to move in and out.** It reads Postman collections, OpenAPI files and cURL commands, and writes Postman and cURL.
 - **No account.** Nothing is synced, and Curlew sends no usage data. The window [looks for a new version](#updates) once a day, which you can turn off.
-
-## Benchmarks
-
-Nine command-line API clients, one machine, the same requests. Lower is better everywhere.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-time-dark.svg">
-  <img src="docs/assets/bench-time-light.svg" alt="Bar chart: time for one GET request. The numbers are in the table below." width="760">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-memory-dark.svg">
-  <img src="docs/assets/bench-memory-light.svg" alt="Bar chart: peak memory for one GET request. The numbers are in the table below." width="760">
-</picture>
-
-| | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
-|---|---:|---:|---:|---:|---:|---:|
-| **Curlew** | **1.8 ms** | **1.7 ms** | **12.0 ms** | **56.0 ms** | **3.1 MB** | **3.8 MB** |
-| wget | 3.3 ms | 3.3 ms | 16.7 ms | n/a | 6.0 MB | 6.1 MB |
-| curl | 5.9 ms | 5.8 ms | 17.9 ms | n/a | 12.5 MB | 12.6 MB |
-| xh | 6.8 ms | 6.9 ms | 53.5 ms | 539 ms | 6.7 MB | 57.3 MB |
-| curlie | 7.7 ms | 7.5 ms | 19.6 ms | 55.5 ms | 12.5 MB | 12.6 MB |
-| Restish | 27.2 ms | 26.5 ms | 960 ms | 4,196 ms | 27.9 MB | 539 MB |
-| HTTPie | 217 ms | 215 ms | 229 ms | 922 ms | 40.3 MB | 40.6 MB |
-| Newman (Postman) | 638 ms | 628 ms | n/a | n/a | 150 MB | n/a |
-| Bruno CLI | 1,032 ms | 1,025 ms | n/a | n/a | 248 MB | n/a |
-
-- **A small GET takes 1.8 ms**, start to finish: about 3 times faster than curl, 120 times faster than HTTPie and 350 times faster than Newman.
-- **A 50 MB download needs 3.8 MB of memory**, because Curlew passes the data on as it arrives.
-- **1 MB of JSON is formatted and coloured in 56 ms**, level with curlie; HTTPie takes 922 ms.
-- **The MCP server sits at 3 MB** and answers a tool call, request included, in 0.5 ms.
-
-These are medians of version 0.1.0 on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
-
-[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2026-12-28/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
 
 ## Install
 
@@ -77,13 +43,21 @@ curlew example.com
 
 This puts one file in `~/.local/bin` and, on a desktop, adds Curlew to your applications. On a Mac it's `Curlew.app` in `~/Applications`, with the command linked to it. It checks the download's SHA-256 sum and never uses `sudo`. You can [read the script](docs/install.sh) first, or take the file from the [releases](https://github.com/n1crack/curlew/releases) yourself.
 
-It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, because the program needs no system libraries. HTTPS uses your system's list of trusted certificates (`ca-certificates`). 
+It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, because the program needs no system libraries. HTTPS uses your system's list of trusted certificates (`ca-certificates`).
 
 On a **Mac** it needs an Apple chip and macOS 15 or newer. The window is a real Mac window, with a menu bar and `Cmd` in place of `Ctrl`.
 
 Windows is planned; see the [roadmap](docs/ROADMAP.md).
 
-To remove it: `rm ~/.local/bin/curlew ~/.local/share/applications/curlew.desktop`. On a Mac: `rm -r ~/.local/bin/curlew ~/Applications/Curlew.app`. Your requests stay in `~/.config/curlew`.
+To remove it, delete what the installer wrote. Your requests in `~/.config/curlew` and in your projects stay.
+
+```sh
+# Linux
+rm -f ~/.local/bin/curlew ~/.local/share/applications/curlew.desktop
+rm -f ~/.local/share/icons/hicolor/scalable/apps/curlew.svg
+# macOS
+rm -rf ~/.local/bin/curlew ~/Applications/Curlew.app
+```
 
 ### Updates
 
@@ -131,7 +105,7 @@ In a terminal you see the status, time, size, headers and a coloured body. In a 
 curlew api.github.com/repos/n1crack/curlew | jq .full_name
 ```
 
-`--fail` exits with 4 for a 4xx answer and 5 for a 5xx one, which is handy in scripts. `curlew --help` lists every option.
+Redirects are followed with `-L`. `--fail` exits with 4 for a 4xx answer and 5 for a 5xx one, which is handy in scripts. `curlew --help` lists every option.
 
 ## The window
 
@@ -140,16 +114,24 @@ curlew window                 # an empty request
 curlew window users/add       # a saved one
 ```
 
-It shows its first picture in about 10 ms, uses 8 MB of memory and no CPU while it waits. On a Mac with a sharp screen it takes about 45 MB, and 32 MB after ten seconds without work. There is no browser engine in it, and it doesn't need the graphics card.
+Type an address and press Enter. That's all a request needs; the rest is there when you want it.
 
-Type an address and press Enter. After the address you can add the same items as on the command line: Tab adds one, Enter adds it and sends. The panel on the right shows the request as it will be sent, then the answer. Redirects are followed, and each step is listed.
+- **Edit in parts or as text.** Parameters, headers, authorization and body each have a page. `</>` shows the same request as the text of its file.
+- **See what goes out.** Beside the answer, "Request" shows exactly what will be sent, with the variables filled in. Redirects are followed, and each step is listed.
+- **Type it all in one line.** After the address you can add the same items as on the command line, like `name=Ada`. Tab adds one, Enter adds it and sends.
+- **Tabs.** Each has its own request and answer. Saved requests that were open are back the next time you open the window. When they don't all fit, the number beside them lists them.
+- **Folders.** `Ctrl S` saves at once under a name made from the address. Double-click a name to change it, and drag requests and folders into the order you like.
+- **Send a whole folder at once.** "Send all" shows a square for each answer, so you see at a glance which one failed.
+- **One history.** It also lists what your terminal and your agent sent, the moment they send it.
+- **Your editor is welcome.** Change a request's file there, and the window reads it again.
 
-Requests open in tabs. `Ctrl S` saves at once under a name made from the address; double-click a name to change it, and drag requests and folders into the order you like. "Send all" sends a whole folder at once and shows a square for each answer.
+It draws itself on the CPU, without a browser engine, and only what changed. The first picture is there in about 10 ms. While it waits it uses 8 MB of memory and no CPU; on a Mac with a sharp screen it's 45 MB, and 32 MB after ten seconds without work.
 
 | Key | What it does |
 |---|---|
 | `Ctrl K` | every command |
 | `Ctrl P`, `Ctrl S`, `Ctrl N`, `Ctrl W` | open, save, new, close |
+| `Ctrl Tab`, `Ctrl Shift T` | next tab, bring back the closed one |
 | `Ctrl E`, `Alt M` | environment, method |
 | `Ctrl Shift E` | variables and environments |
 | `F2` | rename the request |
@@ -163,11 +145,10 @@ Requests open in tabs. `Ctrl S` saves at once under a name made from the address
 | `Ctrl F`, `F3` | find in the answer, next one |
 | `Ctrl I`, `Ctrl R` | answer headers, answer as received |
 | `Ctrl +`, `Ctrl -` | 200%, 100% (Linux) |
-| `F6`, `Esc` | next part, cancel or back to the address |
+| `Ctrl L` | go to the address |
+| `F6`, `Esc` | next part, cancel or close |
 
-On a Mac, `Ctrl` is `Cmd` and `Alt` is `Option`.
-
-The history also lists what your terminal and your agent sent, the moment they send it. When you change a request file in your editor, the window reads it again.
+On a Mac, `Ctrl` is `Cmd` and `Alt` is `Option`; only `Ctrl Tab` stays the same.
 
 ## Save requests
 
@@ -242,9 +223,44 @@ What this protects, and what it doesn't:
 - Without `--write`, the agent can't change a saved request through Curlew. If it can edit files in your project some other way, it can still point a saved request at a different host.
 - `send_request` reaches any address your machine can, including your local network.
 
+## Benchmarks
+
+Nine command-line API clients, one machine, the same requests. Lower is better everywhere.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-time-dark.svg">
+  <img src="docs/assets/bench-time-light.svg" alt="Bar chart: time for one GET request. The numbers are in the table below." width="760">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-memory-dark.svg">
+  <img src="docs/assets/bench-memory-light.svg" alt="Bar chart: peak memory for one GET request. The numbers are in the table below." width="760">
+</picture>
+
+| | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
+|---|---:|---:|---:|---:|---:|---:|
+| **Curlew** | **1.8 ms** | **1.7 ms** | **12.0 ms** | **56.0 ms** | **3.1 MB** | **3.8 MB** |
+| wget | 3.3 ms | 3.3 ms | 16.7 ms | n/a | 6.0 MB | 6.1 MB |
+| curl | 5.9 ms | 5.8 ms | 17.9 ms | n/a | 12.5 MB | 12.6 MB |
+| xh | 6.8 ms | 6.9 ms | 53.5 ms | 539 ms | 6.7 MB | 57.3 MB |
+| curlie | 7.7 ms | 7.5 ms | 19.6 ms | 55.5 ms | 12.5 MB | 12.6 MB |
+| Restish | 27.2 ms | 26.5 ms | 960 ms | 4,196 ms | 27.9 MB | 539 MB |
+| HTTPie | 217 ms | 215 ms | 229 ms | 922 ms | 40.3 MB | 40.6 MB |
+| Newman (Postman) | 638 ms | 628 ms | n/a | n/a | 150 MB | n/a |
+| Bruno CLI | 1,032 ms | 1,025 ms | n/a | n/a | 248 MB | n/a |
+
+- **A small GET takes 1.8 ms**, start to finish: about 3 times faster than curl, 120 times faster than HTTPie and 350 times faster than Newman.
+- **A 50 MB download needs 3.8 MB of memory**, because Curlew passes the data on as it arrives.
+- **1 MB of JSON is formatted and coloured in 56 ms**, level with curlie; HTTPie takes 922 ms.
+- **The MCP server sits at 3 MB** and answers a tool call, request included, in 0.5 ms.
+
+These are medians of version 0.1.0 on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
+
+[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2026-12-28/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
+
 ## What it stores
 
-`~/.local/state/curlew/history.jsonl` holds the time, method, address, status, duration and size of each request. The query string, user name, headers and bodies are left out.
+`~/.local/state/curlew/history.jsonl` holds the time, method, address, status, duration and size of each request. The query string, user name, headers and bodies are left out. A file named `window` beside it holds the window's settings and the names of the open tabs.
 
 ## Known limits
 
@@ -275,14 +291,18 @@ python3 bench/run.py ./curlew --quick
 | `src/output.blood` | Answers in a terminal or a pipe |
 | `src/request.blood` | Requests, their file format, variables |
 | `src/items.blood` | `key=value` items |
+| `src/batch.blood` | Whole folders at once |
 | `src/curl.blood` | cURL import and export |
+| `src/exchange.blood`, `src/openapi.blood` | Postman collections in and out, OpenAPI in |
 | `src/send.blood` | Sending and timing |
 | `src/store.blood` | Saved requests, environments, history |
 | `src/mcp.blood` | MCP server |
+| `src/update.blood` | New versions |
 | `src/paint.blood` | Colours, sizes, safe terminal text |
 | `src/window/` | The window: X11, drawing, text editing, and what keys and clicks do |
 | `src/mac/` | The Mac's own window, menus and file dialogs |
 | `tests/e2e.py` | The real program against a local server |
+| `tests/mac.py` | The real window on a real Mac |
 | `tests/screen.py` | A pretend display, so the window is tested without a real one |
 | `tools/` | All checks, the release build, the font baker, the pictures for the docs |
 | `bench/` | Benchmarks, their raw results and charts, and an installer for the other tools |
