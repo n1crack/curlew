@@ -368,6 +368,13 @@ class Window(Base):
         s.press("Alt", "2"); s.press("Ctrl", "a"); s.press("Ctrl", "c")
         self.assertIn("X-Key: s3cret", s.copied())
         self.assertEqual(s.close(), 0)
+        # Two windows keep out of each other's way
+        a, b = self.window(), self.window()
+        b.press("Ctrl", "n"); b.type("b.dev/two"); a.press("Ctrl", "n"); a.type("a.dev/one")
+        self.assertEqual((b.close(), a.close()), (0, 0))
+        kept = pathlib.Path(self.home, "drafts").read_text()
+        self.assertTrue("b.dev/two" in kept and "a.dev/one" in kept, kept)
+        os.remove(self.home + "/drafts")
         # A crash takes no more than the last second
         s = self.window()
         s.press("Ctrl", "n")

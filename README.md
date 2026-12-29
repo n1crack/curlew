@@ -24,15 +24,15 @@ irm https://usecurlew.com/install.ps1 | iex         # Windows, in PowerShell
 
 <img src="docs/assets/demo.gif" width="1200" alt="Curlew's window in use: a saved request is opened and sent, a word is found in its answer, and an address with JSON values is typed and sent.">
 
-> **Early software.** Curlew's TLS comes from Blood's own library, which has had no independent security audit. Don't send production keys through it yet.
+> **Early software.** Curlew's TLS 1.3 comes from Blood's own library, and its TLS 1.2 is part of Curlew. Neither has had an independent security audit. Don't send production keys through it yet.
 
 ## Why Curlew
 
-- **Light.** One 4 MB file for the window, the command line and the MCP server. No browser engine, no runtime, nothing left running in the background.
+- **Light.** One 5 MB file for the window, the command line and the MCP server. No browser engine, no runtime, nothing left running in the background.
 - **Quick.** The window opens in about 10 ms, and a small request took a third of curl's time in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API [without being told your keys](#ai-agents-mcp).
-- **Easy to move in and out.** It reads Postman collections, OpenAPI files and cURL commands, and writes Postman and cURL.
+- **Easy to move in and out.** It reads Postman collections, OpenAPI files, HAR recordings and cURL commands, and writes Postman and cURL.
 - **No account.** Nothing is synced, and Curlew sends no usage data. The window [looks for a new version](#updates) once a day, which you can turn off.
 
 ## Install
@@ -105,6 +105,7 @@ curlew PUT :3000/users/7 -d @user.json         # body from a file
 curlew :3000/login user=ada pass=x -f          # a form
 curlew :3000/search q==curlew page==2          # query parameters
 curlew :3000/me --bearer "$TOKEN" X-Trace:1    # a token and a header
+curlew :3000/photos title=Me file@me.png       # a form with a file
 ```
 
 | Write | To send |
@@ -113,12 +114,17 @@ curlew :3000/me --bearer "$TOKEN" X-Trace:1    # a token and a header
 | `key=text` | a JSON string, or a form field with `-f` |
 | `key:=json` | a JSON number, boolean, list or object |
 | `key==value` | a query parameter |
+| `key@path` | a file, with the other items as fields of the same form |
 
 In a terminal you see the status, time, size, headers and a coloured body. In a pipe you get the body alone, byte for byte:
 
 ```sh
 curlew api.github.com/repos/n1crack/curlew | jq .full_name
 ```
+
+Server-sent events show up as they arrive, for as long as the server sends them. `Ctrl C` stops.
+
+A server of your own may have a certificate that nobody signed. `-k` takes any certificate, for that one request.
 
 Redirects are followed with `-L`. `--fail` exits with 4 for a 4xx answer and 5 for a 5xx one, which is handy in scripts. `curlew --help` lists every option.
 
@@ -134,10 +140,12 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **Edit in parts or as text.** Parameters, headers, authorization and body each have a page. `</>` shows the same request as the text of its file.
 - **See what goes out.** Beside the answer, "Request" shows exactly what will be sent, with the variables filled in. Redirects are followed, and each step is listed.
 - **Type it all in one line.** After the address you can add the same items as on the command line, like `name=Ada`. Tab adds one, Enter adds it and sends.
-- **Tabs.** Each has its own request and answer. Saved requests that were open are back the next time you open the window. When they don't all fit, the number beside them lists them.
+- **Tabs.** Each has its own request and answer. What was open is back the next time you open the window, also what you hadn't saved. When they don't all fit, the number beside them lists them.
 - **Folders.** `Ctrl S` saves at once under a name made from the address. Double-click a name to change it, and drag requests and folders into the order you like.
 - **Send a whole folder at once.** "Send all" shows a square for each answer, so you see at a glance which one failed.
 - **One history.** It also lists what your terminal and your agent sent, the moment they send it.
+- **Live answers.** Server-sent events appear one by one. `Esc` stops them and keeps what came.
+- **Dark or light.** It follows your system, or stays as you like it.
 - **Your editor is welcome.** Change a request's file there, and the window reads it again.
 
 It draws itself on the CPU, without a browser engine, and only what changed. The first picture is there in about 10 ms. While it waits it uses 8 MB of memory and no CPU; on a Mac with a sharp screen it's 45 MB, and 32 MB after ten seconds without work. On Windows it's 14 MB, and the first picture takes about 100 ms, a third of which Windows needs to start any program.
@@ -151,7 +159,7 @@ It draws itself on the CPU, without a browser engine, and only what changed. The
 | `Ctrl Shift E` | variables and environments |
 | `F2` | rename the request |
 | `Ctrl H` | history |
-| `Ctrl O`, `Ctrl Shift O` | import a Postman or OpenAPI file, export |
+| `Ctrl O`, `Ctrl Shift O` | import a Postman, OpenAPI or HAR file, export |
 | `Ctrl B`, `Alt R` | show or hide the list, the answer |
 | `Alt S` | send all requests of the folder |
 | `Ctrl Shift A` | save the answer to a file |
@@ -197,15 +205,52 @@ A variable without a value stops the request; it is never sent empty.
 
 Curlew uses the nearest `.curlew` folder, starting in the current one and going up, so run `mkdir .curlew` once in your project. Without one, it uses `~/.config/curlew`. Add `.curlew/env/*.secret.env` to your `.gitignore`.
 
+### Send files
+
+```
+POST {{host}}/photos
+Content-Type: multipart/form-data
+
+title=Me&file=@img/me.png
+```
+
+A value that starts with `@` is a file; write `%40` for text that starts with one. When a file is the whole body, leave the body empty and name the file in a comment: `# Body-File: backup.zip`. Paths start at the folder that has `.curlew` in it. A file can have up to 512 MB, and is held in memory while it's sent.
+
+A comment is also how a request for a server of your own takes any certificate: `# Certificate: any`. In the window, `Ctrl K` has a command for it.
+
+## Check the answers
+
+Write in a saved request what you expect of its answer:
+
+```
+POST {{host}}/users
+# Expect-Status: 201
+# Expect-Header: Content-Type contains json
+# Expect-Body: name == Ada
+# Expect-Body: roles.0 exists
+# Expect-Time: 500 ms
+Content-Type: application/json
+
+{"name":"Ada"}
+```
+
+```sh
+curlew test                               # every saved request
+curlew test users/ --junit report.xml     # a folder, with a report for your CI server
+```
+
+It prints what was different and exits with 1 if anything was. A request without expectations passes with any answer below 400. A status can be `2xx` or a list like `200, 404`. Headers and values in a JSON body can be compared with `==`, `!=`, `<`, `>`, `<=`, `>=`, `contains`, `exists` and `missing`, and `.length` counts a list. `# Expect-Body: contains text` looks at the whole body.
+
 ## From Postman and OpenAPI
 
 ```sh
 curlew import shop.postman_collection.json
-curlew import openapi.json
+curlew import openapi.yaml            # or JSON
+curlew import recording.har           # what a browser recorded
 curlew export users > users.postman_collection.json
 ```
 
-The requests go into a folder of their own and their variables into an environment. Curlew names what it had to leave out, such as file uploads. OpenAPI files have to be JSON; YAML isn't read yet.
+The requests go into a folder of their own and their variables into an environment. Curlew names what it had to leave out, such as scripts. Keys and cookies in a recording become variables, so they don't end up in your Git history.
 
 ## From and to cURL
 
@@ -214,7 +259,7 @@ curlew import users/list "curl 'https://api.example.com/users' -H 'Accept: appli
 curlew run users/list --curl
 ```
 
-An option Curlew can't honour, such as a file upload, is an error instead of a request that quietly does something else. `--curl` fills in variables, so its output can contain your keys.
+An option Curlew can't honour, such as a proxy, is an error instead of a request that quietly does something else. `--curl` fills in variables, so its output can contain your keys.
 
 ## AI agents (MCP)
 
@@ -236,6 +281,7 @@ What this protects, and what it doesn't:
 
 - Curlew never tells the agent a variable's value. A server that echoes your key back in its answer still would.
 - Without `--write`, the agent can't change a saved request through Curlew. If it can edit files in your project some other way, it can still point a saved request at a different host.
+- An agent can run a saved request that sends files, but can't write one, or name a file itself. It can't turn off the check of a certificate either.
 - `send_request` reaches any address your machine can, including your local network.
 
 ## Benchmarks
@@ -275,15 +321,14 @@ These are medians of version 0.1.0 on Linux x86-64 under WSL2, against a server 
 
 ## What it stores
 
-`~/.local/state/curlew/history.jsonl` (`%LOCALAPPDATA%\curlew` on Windows) holds the time, method, address, status, duration and size of each request. The query string, user name, headers and bodies are left out. A file named `window` beside it holds the window's settings and the names of the open tabs.
+`~/.local/state/curlew/history.jsonl` (`%LOCALAPPDATA%\curlew` on Windows) holds the time, method, address, status, duration and size of each request. The query string, user name, headers and bodies are left out. A file named `window` beside it holds the window's settings and the names of the open tabs. `drafts` holds the requests you haven't saved, whole, with any key you typed into them; on Linux and a Mac only you can read it. It goes away when you save or discard them.
 
 ## Known limits
 
-- HTTPS needs a server with TLS 1.3. Servers that stop at TLS 1.2 fail with a handshake error.
-- HTTP/1.1 over IPv4 only, with a new connection for each request.
+- HTTPS works with TLS 1.3 and with the safe part of TLS 1.2: ECDHE with AES-GCM or ChaCha20. Older versions and ciphers are refused. `-k` always uses TLS 1.2.
+- HTTP/1.1 only. Requests in a folder and in the window share connections, except over TLS 1.2.
 - Answers shown in a terminal or read with `--include` or `--follow` are held in memory, up to 64 MB. Piped ones are streamed.
-- No file uploads, live streams, WebSockets, GraphQL helpers or proxies yet.
-- No way to accept a self-signed certificate yet.
+- No WebSockets, GraphQL helpers or proxies yet.
 - On Linux the window needs X11 or XWayland. On Linux and Windows it scales in whole steps, 100% or 200%, so on a screen set to 125% it looks small. Everywhere it draws Latin, Greek and Cyrillic letters only.
 
 ## Feedback
@@ -306,10 +351,13 @@ python3 bench/run.py ./curlew --quick
 | `src/output.blood` | Answers in a terminal or a pipe |
 | `src/request.blood` | Requests, their file format, variables |
 | `src/items.blood` | `key=value` items |
-| `src/batch.blood` | Whole folders at once |
+| `src/batch.blood` | Whole folders at once, `curlew test` and its report |
+| `src/checks.blood` | What a request expects of its answer |
+| `src/upload.blood` | Files in a request |
 | `src/curl.blood` | cURL import and export |
-| `src/exchange.blood`, `src/openapi.blood` | Postman collections in and out, OpenAPI in |
+| `src/exchange.blood`, `src/openapi.blood`, `src/other.blood` | Postman collections in and out; OpenAPI, YAML and HAR in |
 | `src/send.blood` | Sending and timing |
+| `src/tls12.blood`, `src/secure.blood` | TLS 1.2, and when it's used |
 | `src/store.blood` | Saved requests, environments, history |
 | `src/mcp.blood` | MCP server |
 | `src/update.blood` | New versions |
@@ -318,6 +366,7 @@ python3 bench/run.py ./curlew --quick
 | `src/window/` | The window: X11, drawing, text editing, and what keys and clicks do |
 | `src/mac/` | The Mac's own window, menus and file dialogs |
 | `tests/e2e.py` | The real program against a local server |
+| `tests/https.py` | HTTPS with good, bad and lying servers |
 | `tests/mac.py` | The real window on a real Mac |
 | `tests/win.py` | The real window on a real Windows |
 | `tests/screen.py` | A pretend display, so the window is tested without a real one |

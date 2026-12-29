@@ -22,6 +22,7 @@ pub const HELP: str = """
     Items
       Name:value     header             key=text      JSON text, or a form field with -f
       key==value     query parameter    key:=json     JSON number, list, object...
+      key@file       a file in a form
 
     Options
       -d, --data TEXT      body; @file reads a file, @- reads stdin

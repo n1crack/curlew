@@ -226,7 +226,7 @@ priv fn hint_of(ask: Ask) -> str {
     match ask {
         .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .KeepAnswer => "Where to put it",
         .Commands => "Search commands, requests and environments", .Find => "Text in the answer",
-        .NewEnv => "Name, like staging", .NewVar => "Name, like token", .Import => "Path of a Postman or OpenAPI file", .Export => "Where to put it", _ => "",
+        .NewEnv => "Name, like staging", .NewVar => "Name, like token", .Import => "Path of a Postman, OpenAPI or HAR file", .Export => "Where to put it", _ => "",
     }
 }
 
@@ -293,7 +293,7 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
     for i in 0i64..3 { c.round(rect(fx - 8 + i * 6, r.y + 13, 3, 3), 1, t.muted) }
     if shown == 0 {
         let _ = c.text(.Small, r.x + 10, first, "Nothing saved yet. Drop a", t.muted)
-        let _ = c.text(.Small, r.x + 10, first + 16, "Postman or OpenAPI file here.", t.muted)
+        let _ = c.text(.Small, r.x + 10, first + 16, "Postman, OpenAPI or HAR file.", t.muted)
     }
     let to = a.landing()
     let doomed = if a.list is .Some(open) && open.ask == .Delete { a.doomed.clone() } else { "" }

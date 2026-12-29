@@ -128,7 +128,7 @@ footer span{margin-right:auto}
     <h2>A window that opens in a blink</h2>
     <p><code>curlew window</code> shows its first picture in about 10 ms, then rests at 8 MB of memory and no CPU on Linux. There is no browser engine inside. Curlew draws every pixel itself, and only the ones that changed.</p>
     <p>The history shows what you sent, what your terminal sent and what your agent sent.</p>
-    <p>Bring your Postman collection or OpenAPI file, and send a whole folder at once.</p>
+    <p>Bring your Postman collection, OpenAPI file or HAR recording, and send a whole folder at once.</p>
   </div>
   <dl class="keys">
     <dt><kbd>Ctrl K</kbd></dt><dd>Find any command (on a Mac, <kbd>Cmd</kbd>)</dd>
@@ -202,7 +202,7 @@ Content-Type: application/json</span>
   <h2>Before you use it</h2>
   <dl class="limits">
     <div><dt>Keep production keys out of it</dt><dd>The TLS code hasn't had an independent security audit.</dd></div>
-    <div><dt>TLS 1.3 only</dt><dd>HTTPS servers that stop at TLS 1.2 don't work yet. Support is planned.</dd></div>
+    <div><dt>No old encryption</dt><dd>HTTPS needs TLS 1.3, or TLS 1.2 with a cipher that is still considered safe.</dd></div>
     <div><dt>Where it runs</dt><dd>Linux on x86-64 and ARM64, including WSL2, macOS 15 or newer on Apple chips, and 64-bit Windows 10 and 11.</dd></div>
     <div><dt>The window is new</dt><dd>On Linux it needs X11 or XWayland. On Linux and Windows it scales in whole steps: 100% or 200%.</dd></div>
   </dl>

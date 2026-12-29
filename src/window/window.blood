@@ -79,8 +79,14 @@ priv fn App.keep_drafts(a: App, s: curlew.store.Store, last: str) -> str needs {
     let own = if a.dropped { [] } else { a.drafts(s.root) }
     let text = std.text.join(["${std.json.encode(d)}\n" for d in own], "")
     if text == last { return text }
-    // Other projects have theirs in the same file
-    let others = std.text.join(["${std.json.encode(d)}\n" for d in drafts_in(s.drafts()) if d.root != s.root], "")
+    // Other projects have theirs in the same file, and so has another window that shows this one
+    let known = [l.clone() for l in last.lines()]
+    let now = [l.clone() for l in text.lines()]
+    let others = ""
+    for one in drafts_in(s.drafts()) {
+        let line = std.json.encode(one)
+        if one.root != s.root || (!known.contains(line) && !now.contains(line)) { others.push("$line\n") }
+    }
     s.keep_drafts("$others$text")?
     text
 }
@@ -243,7 +249,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
     let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
     let outside = Desk { inbox: std.bytes.Bytes.new() }
-    let drafts = "?"
+    let drafts = std.text.join(["${std.json.encode(one)}\n" for one in drafts_in(s.drafts()) if one.root == s.root], "")
     let greeted = false
     let more = false
     let id: u64 = 0
