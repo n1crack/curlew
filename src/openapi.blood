@@ -129,7 +129,7 @@ priv fn add_body(root: std.json.Value, op: std.json.Value, mut r: curlew.request
     let .Some(content) = get(real(root, b), "content") else { return }
     let all = fields(content)
     if all.is_empty() { return }
-    let i = all.find_index({ one => one.0.contains("json") }) ?? all.find_index({ one => one.0.contains("urlencoded") }) ?? 0
+    let i = all.find_index({ one => one.0.contains("json") }) ?? all.find_index({ one => one.0.contains("urlencoded") }) ?? all.find_index({ one => one.0.contains("multipart/form-data") }) ?? 0
     let kind = all[i].0.clone()
     let media = all[i].1
     if kind.contains("json") {
@@ -143,6 +143,17 @@ priv fn add_body(root: std.json.Value, op: std.json.Value, mut r: curlew.request
     } else if kind.contains("urlencoded") {
         let form: Vec<str> = []
         if get(media, "schema") is .Some(s) && get(real(root, s), "properties") is .Some(some) { for p in fields(some) { form.push("${encoded(p.0)}=") } }
+        r.body = std.text.join(form, "&")
+        r.default_header("Content-Type", kind)
+    } else if kind == curlew.upload.MULTIPART {
+        let form: Vec<str> = []
+        if get(media, "schema") is .Some(s) && get(real(root, s), "properties") is .Some(some) {
+            for p in fields(some) {
+                let own = real(root, p.1)
+                let file = said(own, "format") == "binary" || !said(own, "contentMediaType").is_empty()
+                form.push("${encoded(p.0)}=${if file { "@{{${one_line(p.0)}}}" } else { "" }}")
+            }
+        }
         r.body = std.text.join(form, "&")
         r.default_header("Content-Type", kind)
     } else { lost.push("$kind body of ${r.url}") }

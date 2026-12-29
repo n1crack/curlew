@@ -1,0 +1,183 @@
+/// Files in a request. Its text only names them; they are read when it's sent.
+///
+/// A form with files keeps its fields as any form does, and a value that starts with `@` is a file:
+///
+///     Content-Type: multipart/form-data
+///
+///     name=Ada&photo=@images/ada.png
+///
+/// A file that is the whole body is a comment: `# Body-File: backup.zip`.
+namespace curlew.upload
+
+pub const MULTIPART: str = "multipart/form-data"
+pub const BODY_FILE: str = "# Body-File"
+/// Files are in memory while they are sent.
+priv const MOST: u64 = 536_870_912
+
+/// A form that Curlew still has to put together. With a boundary, somebody did that already.
+fn is_open_form(kind: str) -> bool {
+    let low = curlew.request.lower(kind)
+    low.trim().starts_with(MULTIPART) && !low.contains("boundary=")
+}
+
+/// A field of a form without percent signs. For a file, the value is its path.
+struct Field { name: str, value: str, file: bool }
+
+fn fields(body: str) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for one in body.trim().split("&") {
+        if one.is_empty() { continue }
+        let eq = one.find("=") ?? one.len()
+        let value = one[std.num.min(eq + 1, one.len())..].clone()
+        // An @ with percent signs is only text
+        let file = value.starts_with("@")
+        out.push(Field { name: plain(one[..eq].clone()), value: if file { plain(value[1..].clone()).trim().clone() } else { plain(value) }, file })
+    }
+    out
+}
+
+/// One field of a form that is a file. A path's slashes stay, so that it can be read.
+pub fn field(name: str, path: str) -> str {
+    let out = ""
+    std.url.encode_form(mut out, name)
+    out.push("=@")
+    let way = ""
+    std.url.encode_form(mut way, path)
+    out.push(way.replace("%2F", "/"))
+    out
+}
+
+/// One field that is text, also when it starts with an @.
+pub fn text_field(name: str, value: str) -> str {
+    let out = ""
+    std.url.encode_form(mut out, name)
+    out.push("=")
+    let own = ""
+    std.url.encode_form(mut own, value)
+    out.push(if own.starts_with("@") { "%40${own[1..]}" } else { own })
+    out
+}
+
+priv fn plain(raw: str) -> str {
+    let out = ""
+    std.url.decode_component(raw.replace("+", " "), mut out) catch { std.Malformed { .. } => return raw.clone() }
+    out
+}
+
+/// The files that a request names, in its order.
+pub fn files_of(r: curlew.request.Request) -> Vec<str> {
+    if !r.file.is_empty() { return [r.file.clone()] }
+    if r.header(BODY_FILE) is .Some(file) && !file.is_empty() && r.body.is_empty() { return [file] }
+    if !is_open_form(r.header("content-type") ?? "") { return [] }
+    [f.value.clone() for f in fields(r.body) if f.file]
+}
+
+priv fn read(path: str, base: str) -> Vec<u8> needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let full = if std.path.is_abs(path) || base.is_empty() { path.clone() } else { std.path.join(base, path) }
+    let info = std.sys.Fs.stat(full) catch { std.sys.IoError { kind, .. } => fail curlew.request.problem("Can't read the file $full: ${kind.message()}") }
+    if info.len > MOST { fail curlew.request.problem("$full is too large. Curlew sends files of up to ${curlew.paint.size(MOST)}") }
+    std.sys.Fs.read(full) catch { std.sys.IoError { kind, .. } => fail curlew.request.problem("Can't read the file $full: ${kind.message()}") }
+}
+
+/// What a server is told about a file, from its name.
+priv fn kind_of(path: str) -> str {
+    match curlew.request.lower(std.path.extension(path) ?? "") {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "zip" => "application/zip",
+        "csv" => "text/csv",
+        "txt" | "log" => "text/plain",
+        "html" | "htm" => "text/html",
+        "mp4" => "video/mp4",
+        "mp3" => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A name between quotes, the way browsers write it.
+priv fn quoted(s: str) -> str { s.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A") }
+
+priv fn has(all: [u8], what: str) -> bool { std.bytes.find(all, 0, all.len(), std.bytes.of_str(what)) < all.len() }
+
+priv struct Part { head: str, data: Vec<u8> }
+
+/// The request with everything in it that its files hold. `base` is where their paths start.
+/// Without `allowed`, a request with files is refused: an agent mustn't send what it likes.
+pub fn attached(r: curlew.request.Request, base: str, allowed: bool) -> curlew.request.Request needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let kind = r.header("content-type") ?? ""
+    if !allowed && !files_of(r).is_empty() { fail curlew.request.problem("Only a saved request can send files") }
+    if !r.file.is_empty() {
+        let out = r.clone()
+        out.raw = read(r.file, base)?
+        out.file = ""
+        out.default_header("Content-Type", kind_of(r.file))
+        return out
+    }
+    if !is_open_form(kind) { return r.clone() }
+    let parts: Vec<Part> = []
+    for f in fields(r.body) {
+        let head = "Content-Disposition: form-data; name=\"${quoted(f.name)}\""
+        if f.file {
+            let path = f.value.clone()
+            let slashes = path.replace("\\", "/")
+            let name = slashes[(if (try slashes.rfind("/")) is .Ok(at) { at + 1 } else { 0 })..].clone()
+            parts.push(Part { head: "$head; filename=\"${quoted(name)}\"\r\nContent-Type: ${kind_of(path)}", data: read(path, base)? })
+        } else { parts.push(Part { head, data: std.bytes.of_str(f.value) }) }
+    }
+    // What stands between the parts mustn't be in one of them
+    let n: u64 = 0
+    let mark = "curlew-form-0"
+    while parts.find_index({ p => has(p.data, mark) || p.head.contains(mark) }).is_some() {
+        n += 1
+        mark = "curlew-form-$n"
+    }
+    let size: u64 = 64
+    for p in parts { size += p.head.len() + p.data.len() + 40 }
+    let raw: Vec<u8> = Vec.with_capacity_u8(size)
+    for p in parts {
+        raw.push_bytes(std.bytes.of_str("--$mark\r\n${p.head}\r\n\r\n"))
+        raw.push_bytes(p.data)
+        raw.push_bytes(b"\r\n")
+    }
+    raw.push_bytes(std.bytes.of_str("--$mark--\r\n"))
+    let out = r.clone()
+    out.raw = raw
+    out.set_header("Content-Type", "$MULTIPART; boundary=$mark")
+    out
+}
+
+test "a form with files is put together" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/img")?
+        std.sys.Fs.write("/p/img/a.png", b"\xff\x00curlew-form-0")?
+        let text = "POST x.dev\nContent-Type: multipart/form-data\n\nname=Ada+L&photo=@img/a.png&at=%40home"
+        let r = curlew.request.parse(text)?
+        assert files_of(r) == ["img/a.png"]
+        let sent = attached(r.filled(curlew.request.Vars {})?, "/p", true)?
+        assert sent.header("content-type") == Option.Some("multipart/form-data; boundary=curlew-form-1")
+        let all = std.text.from_utf8_lossy(sent.raw)
+        assert all.starts_with("--curlew-form-1\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda L\r\n--curlew-form-1\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n")
+        assert all.ends_with("\r\n--curlew-form-1--\r\n")
+        assert (try attached(r, "/p", false)).is_err() && (try attached(r, "/q", true)).is_err()
+    }
+}
+
+test "a file as the body" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/x.zip", b"\x50\x4b\x00")?
+        let r = curlew.request.parse("PUT x.dev\n# Body-File: {{dir}}/x.zip\n")?
+        let vars = curlew.request.Vars {}
+        vars.set("dir", "")
+        let full = r.filled(vars)?
+        assert full.file == "/x.zip" && full.headers.is_empty()
+        let sent = attached(full, "/p", true)?
+        assert sent.raw == b"\x50\x4b\x00".to_vec() && sent.header("content-type") == Option.Some("application/zip") && files_of(sent).is_empty()
+        assert attached(curlew.request.Request { url: "x", body: "a" }, "", false)?.raw.is_empty()
+    }
+}

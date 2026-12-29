@@ -3,7 +3,8 @@ namespace curlew
 
 pub const VERSION: str = "0.3.0"
 
-priv fn read_data(d: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
+/// The body that `-d` gives. A file that isn't text stays a file, and is only named.
+priv fn read_data(mut r: curlew.request.Request, s: curlew.store.Store, d: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
     if !d.starts_with("@") { return d.clone() }
     if d == "@-" {
         let b = std.bytes.Bytes.new()
@@ -11,17 +12,26 @@ priv fn read_data(d: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { cur
         return b.to_str() catch { _ => fail curlew.request.problem("stdin isn't UTF-8 text") }
     }
     let path = d[1..].clone()
-    std.sys.Fs.read_text(path) catch { _ => fail curlew.request.problem("Can't read $path as text") }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail curlew.request.problem("Can't read $path: ${kind.message()}"),
+        std.Malformed { .. } => {
+            r.set_header(curlew.upload.BODY_FILE, s.path_for(path)?)
+            ""
+        }
+    }
 }
 
 /// Everything the command line says about the request, on top of `r`.
-priv fn complete(mut r: curlew.request.Request, l: curlew.cli.Line, first: u64) needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
+priv fn complete(mut r: curlew.request.Request, s: curlew.store.Store, l: curlew.cli.Line, first: u64) needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
     if l.data is .Some(d) {
-        r.body = read_data(d)?
-        r.default_header("Content-Type", if curlew.request.looks_like_json(r.body) { "application/json" } else { "text/plain" })
+        r.body = read_data(mut r, s, d)?
+        if !r.body.is_empty() { r.default_header("Content-Type", if curlew.request.looks_like_json(r.body) { "application/json" } else { "text/plain" }) }
     }
     let items: Vec<curlew.items.Item> = []
-    for i in first..l.words.len() { items.push(curlew.items.read(l.words[i])?) }
+    for i in first..l.words.len() {
+        let it = curlew.items.read(l.words[i])?
+        items.push(if it.kind == .File { curlew.items.Item { kind: .File, key: it.key.clone(), value: s.path_for(it.value)? } } else { it })
+    }
     curlew.items.apply(mut r, items, l.form)?
     if !l.auth.is_empty() { r.set_header("Authorization", l.auth) }
 }
@@ -74,7 +84,7 @@ priv fn import(s: curlew.store.Store, l: curlew.cli.Line) needs { std.sys.Fs, st
 }
 
 /// `[METHOD] URL [ITEM...]` as a request.
-priv fn typed(l: curlew.cli.Line) -> curlew.request.Request needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
+priv fn typed(s: curlew.store.Store, l: curlew.cli.Line) -> curlew.request.Request needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
     let r = curlew.request.Request { url: l.words[0].clone() }
     let method = curlew.request.method_of(l.words[0])
     if method is .Some(m) {
@@ -82,8 +92,8 @@ priv fn typed(l: curlew.cli.Line) -> curlew.request.Request needs { std.sys.Fs, 
         r.method = m.clone()
         r.url = l.words[1].clone()
     }
-    complete(mut r, l, if method.is_some() { 2 } else { 1 })?
-    if method.is_none() && !r.body.is_empty() { r.method = "POST" }
+    complete(mut r, s, l, if method.is_some() { 2 } else { 1 })?
+    if method.is_none() && (!r.body.is_empty() || !curlew.upload.files_of(r).is_empty()) { r.method = "POST" }
     r
 }
 
@@ -99,11 +109,19 @@ priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request)
         std.sys.Stdio.write_out("${curlew.curl.write(ready)}\n")?
         return 0
     }
+    ready = curlew.upload.attached(ready, s.base, true)?
     let tty = std.sys.Stdio.is_tty(1)
     // Redirects and the status line need the whole answer first; a plain pipe doesn't
     let streams = !l.follow && !l.include && !tty
-    let a = if streams { curlew.send.stream(ready, options_of(l))? } else { curlew.send.send(ready, options_of(l))? }
-    if !streams { curlew.output.write(a, curlew.output.View { tty, head: l.include || (tty && !l.body) })? }
+    let view = curlew.output.View { tty, head: l.include || (tty && !l.body) }
+    let o = curlew.send.Options { live: true, ..options_of(l) }
+    let trouble: Option<std.sys.IoError> = Option.None
+    let a = if streams { curlew.send.stream(ready, o)? } else { curlew.send.watch(ready, o, { a, data => curlew.output.piece(a, data, view) catch { e => {
+        trouble = .Some(e.clone())
+        false
+    } } })? }
+    if trouble is .Some(e) { fail e.clone() }
+    if !streams { if a.is_events() && a.size > 0 { if tty { std.sys.Stdio.write_out("\n")? } } else { curlew.output.write(a, view)? } }
     s.note(r, a, "cli")
     curlew.cli.exit_code(l, a.status)
 }
@@ -133,10 +151,10 @@ fn act(l: curlew.cli.Line) -> u8 needs { http.Client, std.sys.Fs, std.sys.Env, s
         }
         "run" => {
             let r = s.load(name_of(l)?)?
-            complete(mut r, l, 2)?
+            complete(mut r, s, l, 2)?
             return go(s, l, r)?
         }
-        _ => return go(s, l, typed(l)?)?,
+        _ => return go(s, l, typed(s, l)?)?,
     }
     0
 }
@@ -183,7 +201,7 @@ pub fn main() -> u8 {
         curlew.window.Mac,
         curlew.window.Win,
         std.tasks.PoolTasks,
-        http.DnsLookup,
+        curlew.send.Lookup,
         http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 262_144 }),
         http.Client.Decompress(curlew.send.MOST_BYTES),
     } {

@@ -57,6 +57,22 @@ pub fn write(a: curlew.send.Answer, v: View) needs { std.sys.Stdio } fails { std
     let _ = if v.tty { std.sys.Stdio.write_out_or_broken_pipe(body(a))? } else { std.sys.Stdio.write_out_or_broken_pipe(a.body)? }
 }
 
+/// Events as they arrive, after the head. False when nobody reads any more.
+pub fn piece(a: curlew.send.Answer, data: [u8], v: View) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if a.size == data.len() && v.head && !std.sys.Stdio.write_out_or_broken_pipe(live_head(a, v.tty))? { return false }
+    if v.tty { std.sys.Stdio.write_out_or_broken_pipe(curlew.paint.safe(data))? } else { std.sys.Stdio.write_out_or_broken_pipe(data)? }
+}
+
+/// Nobody knows yet how much comes, or for how long.
+priv fn live_head(a: curlew.send.Answer, tty: bool) -> std.bytes.Bytes {
+    let all = head(a, tty).to_str() ?? ""
+    let end = all.find("\n") ?? all.len()
+    let out = std.bytes.Bytes.new()
+    out.push_str(all[..end].clone().replace("  ${curlew.paint.size(a.size)}", ""))
+    out.push_str(all[end..])
+    out
+}
+
 // ---------------------------------------------------------------- tests
 
 priv fn sample(kind: str, text: str) -> curlew.send.Answer {

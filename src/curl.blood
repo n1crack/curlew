@@ -77,6 +77,7 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
     let r = curlew.request.Request {}
     let method = ""
     let query = false
+    let form: Vec<str> = []
     let i: u64 = if !w.is_empty() && (w[0] == "curl" || w[0] == "curl.exe") { 1 } else { 0 }
     while i < w.len() {
         let flag = w[i].clone()
@@ -118,6 +119,14 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
             "-e" | "--referer" => r.set_header("Referer", value),
             "-b" | "--cookie" => r.set_header("Cookie", value),
             "-u" | "--user" => r.set_header("Authorization", basic(value)),
+            "-F" | "--form" | "--form-string" => {
+                let eq = value.find("=") catch { std.NotFound {} => fail curlew.request.problem("$flag needs name=value") }
+                let text = value[eq + 1..].clone()
+                let file = text.starts_with("@") && flag != "--form-string"
+                if flag != "--form-string" && (text.starts_with("<") || (file && (text.contains(";") || text.contains(",")))) { fail curlew.request.problem("Unsupported cURL option: $flag with $text") }
+                form.push(if file { curlew.upload.field(value[..eq], text[1..]) } else { curlew.upload.text_field(value[..eq], text) })
+            }
+            "--data-binary" if value.starts_with("@") && value != "@-" => r.set_header(curlew.upload.BODY_FILE, value[1..].clone()),
             "-d" | "--data" | "--data-raw" | "--data-ascii" | "--data-binary" | "--json" => {
                 if value.starts_with("@") && flag != "--data-raw" { fail curlew.request.problem("Reading a body from a file ($value) isn't supported when importing") }
                 if flag == "--json" { r.default_header("Content-Type", "application/json") }
@@ -138,8 +147,13 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
     if query && !r.body.is_empty() {
         r.add_query(std.mem.take(mut r.body))
     }
-    if !r.body.is_empty() { r.default_header("Content-Type", "application/x-www-form-urlencoded") }
-    let wanted = if !method.is_empty() { method } else if r.body.is_empty() { "GET" } else { "POST" }
+    if !form.is_empty() {
+        r.body = std.text.join(form, "&")
+        r.headers.retain { h => !std.text.eq_ignore_ascii_case(h.0, "content-type") }
+        r.headers.push(("Content-Type", curlew.upload.MULTIPART))
+    }
+    if !r.body.is_empty() || r.header(curlew.upload.BODY_FILE).is_some() { r.default_header("Content-Type", "application/x-www-form-urlencoded") }
+    let wanted = if !method.is_empty() { method } else if r.body.is_empty() && r.header(curlew.upload.BODY_FILE).is_none() { "GET" } else { "POST" }
     let .Some(m) = curlew.request.method_of(wanted) else { fail curlew.request.Problem { text: "Unknown method: $wanted" } }
     r.method = m
     r
@@ -151,10 +165,14 @@ priv fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
 pub fn write(r: curlew.request.Request) -> str {
     let out = "curl"
-    if r.method == "HEAD" { out.push(" -I") } else if r.method != (if r.body.is_empty() { "GET" } else { "POST" }) { out.push(" -X ${r.method}") }
+    let form = curlew.upload.is_open_form(r.header("content-type") ?? "")
+    let empty = r.body.is_empty() && r.file.is_empty()
+    if r.method == "HEAD" { out.push(" -I") } else if r.method != (if empty { "GET" } else { "POST" }) { out.push(" -X ${r.method}") }
     out.push(" ${quoted(r.url)}")
-    for h in r.headers { out.push(" \\\n  -H ${quoted("${h.0}: ${h.1}")}") }
-    if !r.body.is_empty() { out.push(" \\\n  --data-raw ${quoted(r.body)}") }
+    // curl writes the header of a form with files itself
+    for h in r.headers { if !form || !std.text.eq_ignore_ascii_case(h.0, "content-type") { out.push(" \\\n  -H ${quoted("${h.0}: ${h.1}")}") } }
+    if !r.file.is_empty() { out.push(" \\\n  --data-binary ${quoted("@${r.file}")}") }
+    if form { for f in curlew.upload.fields(r.body) { out.push(" \\\n  ${if f.file { "-F" } else { "--form-string" }} ${quoted("${f.name}=${if f.file { "@" } else { "" }}${f.value}")}") } } else if !r.body.is_empty() { out.push(" \\\n  --data-raw ${quoted(r.body)}") }
     out
 }
 
@@ -201,9 +219,19 @@ test "short forms" {
 }
 
 test "what we can't honour is refused" {
-    assert (try read("curl -F a=@b https://x.dev")).is_err()
+    assert (try read("curl -F 'a=@b;type=c/d' https://x.dev")).is_err()
     assert (try read("curl 'https://x.dev")).is_err()
-    assert (try read("curl -d @file https://x.dev")).is_err()
+    assert (try read("curl -d @file https://x.dev")).is_err() && (try read("curl -F 'a=<b' x.dev")).is_err()
+}
+
+test "files go there and back" {
+    let r = read("curl -F a=1 -F 'pic=@img/a b.png' --form-string at=@x https://x.dev/up")?
+    assert r.to_text() == "POST https://x.dev/up\nContent-Type: multipart/form-data\n\na=1&pic=@img/a+b.png&at=%40x\n"
+    let raw = read("curl --data-binary @b.zip -H 'Content-Type: application/zip' https://x.dev")?
+    assert raw.method == "POST" && raw.header("# body-file") == Option.Some("b.zip")
+    let text = write(raw.filled(curlew.request.Vars {})?)
+    assert text.contains("--data-binary '@b.zip'") && !text.contains("-X") && write(r).contains("--form-string 'a=1'") && write(r).contains("-F 'pic=@img/a b.png'") && !write(r).contains("Content-Type")
+    assert write(r).contains("--form-string 'at=@x'")
 }
 
 test "a written command reads back the same" {

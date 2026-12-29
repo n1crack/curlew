@@ -1,8 +1,8 @@
-/// The short forms of the command line: `Name:value`, `key=text`, `key:=json`, `key==query`.
+/// The short forms of the command line: `Name:value`, `key=text`, `key:=json`, `key==query`, `key@file`.
 namespace curlew.items
 
 @derive(Copy, Eq)
-pub enum Kind { Header, Text, Json, Query }
+pub enum Kind { Header, Text, Json, Query, File }
 
 pub struct Item { kind: Kind, key: str, value: str }
 
@@ -10,23 +10,25 @@ pub struct Item { kind: Kind, key: str, value: str }
 pub fn read(arg: str) -> Item fails { curlew.request.Problem } {
     for i in 0..arg.len() {
         let c = arg.byte(i)
-        if c != ':' && c != '=' { continue }
+        if c != ':' && c != '=' && c != '@' { continue }
         if i == 0 { break }
         let next: u8 = if i + 1 < arg.len() { arg.byte(i + 1) } else { 0 }
         let key = arg[..i].clone()
+        if c == '@' { return Item { kind: .File, key, value: arg[i + 1..].clone() } }
         if c == ':' && next == '=' { return Item { kind: .Json, key, value: arg[i + 2..].clone() } }
         if c == '=' && next == '=' { return Item { kind: .Query, key, value: arg[i + 2..].clone() } }
         if c == ':' { return Item { kind: .Header, key, value: arg[i + 1..].trim().clone() } }
         return Item { kind: .Text, key, value: arg[i + 1..].clone() }
     }
-    fail curlew.request.Problem { text: "Can't read \"$arg\". Use Name:value, key=text, key:=json or key==query" }
+    fail curlew.request.Problem { text: "Can't read \"$arg\". Use Name:value, key=text, key:=json, key==query or key@file" }
 }
 
-/// Puts the items on the request. Data makes a JSON object, or a form when `form` is set.
+/// Puts the items on the request. Data makes a JSON object, or a form when `form` is set or there is a file.
 pub fn apply(mut r: curlew.request.Request, items: Vec<Item>, form: bool) fails { curlew.request.Problem } {
     let body = std.bytes.Bytes.new()
     let text = ""
     let count: u64 = 0
+    let files = items.find_index({ it => it.kind == .File }).is_some()
     for it in items {
         match it.kind {
             .Header => r.set_header(it.key, it.value),
@@ -35,12 +37,13 @@ pub fn apply(mut r: curlew.request.Request, items: Vec<Item>, form: bool) fails 
                 std.url.push_query(mut q, it.key, it.value)
                 r.add_query(q.replace("?", ""))
             }
-            .Text | .Json => {
-                if form {
+            .Text | .Json | .File => {
+                if it.kind == .File {
                     if count > 0 { text.push("&") }
-                    std.url.encode_form(mut text, it.key)
-                    text.push("=")
-                    std.url.encode_form(mut text, it.value)
+                    text.push(curlew.upload.field(it.key, it.value))
+                } else if form || files {
+                    if count > 0 { text.push("&") }
+                    text.push(curlew.upload.text_field(it.key, it.value))
                 } else {
                     body.push_str(if count > 0 { "," } else { "{" })
                     std.json.push_str(mut body, it.key)
@@ -58,9 +61,9 @@ pub fn apply(mut r: curlew.request.Request, items: Vec<Item>, form: bool) fails 
     }
     if count == 0 { return }
     if !r.body.is_empty() { fail curlew.request.Problem { text: "Use either --data or key=value items, not both" } }
-    if form {
+    if form || files {
         r.body = move text
-        r.default_header("Content-Type", "application/x-www-form-urlencoded")
+        r.default_header("Content-Type", if files { curlew.upload.MULTIPART } else { "application/x-www-form-urlencoded" })
     } else {
         body.push_str("}")
         r.body = body.to_str() ?? ""
@@ -92,6 +95,12 @@ test "the first separator wins" {
 
 test "a form is percent-encoded" {
     assert built(["a=1&2", "b=x y"], true)?.body == "a=1%262&b=x+y"
+}
+
+test "a file makes it a form with files" {
+    let r = built(["to=@ada", "photo@a b/c.png"], false)?
+    assert r.body == "to=%40ada&photo=@a+b/c.png" && r.header("content-type") == Option.Some("multipart/form-data")
+    assert curlew.upload.files_of(r) == ["a b/c.png"]
 }
 
 test "bad items are refused" {

@@ -79,7 +79,7 @@ pub fn type_name(heads: str, body: str) -> str {
     for line in heads.lines() {
         let l = curlew.request.lower(line)
         if !l.starts_with("content-type:") { continue }
-        return if l.contains("json") { "JSON" } else if l.contains("form-urlencoded") { "Form" } else if l.contains("xml") { "XML" } else if l.contains("text/") { "Text" } else { "Other" }
+        return if l.contains("json") { "JSON" } else if l.contains("form-urlencoded") { "Form" } else if l.contains("multipart/form-data") && !l.contains("boundary=") { "Files" } else if l.contains("xml") { "XML" } else if l.contains("text/") { "Text" } else { "Other" }
     }
     if curlew.request.looks_like_json(body) { "JSON" } else if body.trim().is_empty() { "No body" } else { "Other" }
 }
@@ -101,6 +101,11 @@ pub fn place(item: curlew.items.Item, address: str, sheet: str) -> (str, str) fa
             (r.url.clone(), sheet.clone())
         }
         .Header => (address.clone(), joined(with_header(heads, item.key, item.value, true), body)),
+        .File => {
+            if !body.trim().is_empty() && !is_form(heads) { fail curlew.request.problem("The body is ${type_name(heads, body)}, so it can't have a file beside it") }
+            let more = curlew.upload.field(item.key, item.value)
+            (address.clone(), joined(with_header(heads, "Content-Type", curlew.upload.MULTIPART, true), if body.trim().is_empty() { more } else { "${body.trim()}&$more" }))
+        }
         .Text | .Json => {
             if is_form(heads) {
                 let out = body.trim().clone()
@@ -118,7 +123,7 @@ pub fn place(item: curlew.items.Item, address: str, sheet: str) -> (str, str) fa
 pub fn is_form(heads: str) -> bool {
     for line in heads.lines() {
         let l = curlew.request.lower(line)
-        if l.starts_with("content-type:") && l.contains("form-urlencoded") { return true }
+        if l.starts_with("content-type:") && (l.contains("form-urlencoded") || curlew.upload.is_open_form(l[13..].clone())) { return true }
     }
     false
 }
@@ -222,4 +227,14 @@ test "a request survives the window" {
     assert request_of("", "x.dev", "")?.method == "GET"
     assert request_of("", "x.dev", "\nhi")?.method == "POST"
     assert request_of("", "x.dev", "\nhi")?.body == "hi"
+}
+
+test "a file turns the form into one with files" {
+    let form = "Content-Type: application/x-www-form-urlencoded\n\na=1"
+    let item = curlew.items.read("pic@img/a.png")?
+    assert place(item, "x.dev", form)?.1.trim() == "Content-Type: multipart/form-data\n\na=1&pic=@img/a.png"
+    assert place(item, "x.dev", "")?.1.trim() == "Content-Type: multipart/form-data\n\npic=@img/a.png"
+    assert (try place(item, "x.dev", "Content-Type: application/json\n\n{\"a\": 1}")).is_err()
+    let rows = read_pairs("x.dev", "Content-Type: multipart/form-data\n\na=1&pic=@img/a.png")
+    assert rows.find_index({ p => p.value == "@img/a.png" && p.part == FORM }).is_some()
 }

@@ -128,6 +128,24 @@ priv fn body_of(c: std.json.Cursor, mut r: curlew.request.Request, mut lost: Vec
             r.body = "{\"query\": ${std.json.encode(word(g, "query"))}, \"variables\": ${if vars.is_empty() { "{}" } else { vars }}}"
             r.default_header("Content-Type", "application/json")
         },
+        "formdata" => {
+            let all: Vec<str> = []
+            let .Some(list) = at(b, "formdata") else { return }
+            while true {
+                let one = list.next_elem() catch { std.json.Bad { .. } => { break } }
+                let .Some(p) = one else { break }
+                let name = word(p, "key").trim().clone()
+                if word(p, "disabled") == "true" || name.is_empty() { continue }
+                if word(p, "type") != "file" { all.push(curlew.upload.text_field(name, word(p, "value"))) } else if word(p, "src").is_empty() { lost.push("the file $name of ${r.url}") } else { all.push(curlew.upload.field(name, word(p, "src"))) }
+            }
+            r.body = std.text.join(all, "&")
+            r.headers.retain { h => !std.text.eq_ignore_ascii_case(h.0, "content-type") }
+            r.headers.push(("Content-Type", curlew.upload.MULTIPART))
+        }
+        "file" => {
+            let src = if at(b, "file") is .Some(f) { one_line(word(f, "src")) } else { "" }
+            if src.is_empty() { lost.push("the file of ${r.url}") } else { r.headers.push((curlew.upload.BODY_FILE, src)) }
+        }
         "" => {}
         other => lost.push("$other body of ${r.url}"),
     }
@@ -287,7 +305,7 @@ priv fn items_text(all: Vec<(str, curlew.request.Request)>, prefix: str) -> str 
         for h in r.headers {
             let colon = h.1.find(":") ?? 0
             if h.0.starts_with("# ") {
-                if !h.0.starts_with("# ?") && !h.0.starts_with("# &") { heads.push("{\"key\": ${std.json.encode(h.0[2..].clone())}, \"value\": ${std.json.encode(h.1)}, \"disabled\": true}") }
+                if !h.0.starts_with("# ?") && !h.0.starts_with("# &") && h.0 != curlew.upload.BODY_FILE { heads.push("{\"key\": ${std.json.encode(h.0[2..].clone())}, \"value\": ${std.json.encode(h.1)}, \"disabled\": true}") }
                 continue
             }
             if curlew.request.lower(h.0) == "authorization" && h.1.starts_with("Basic ") && colon > 6 {
@@ -296,7 +314,11 @@ priv fn items_text(all: Vec<(str, curlew.request.Request)>, prefix: str) -> str 
             } else { heads.push("{\"key\": ${std.json.encode(h.0)}, \"value\": ${std.json.encode(h.1)}}") }
         }
         let json = if curlew.request.looks_like_json(r.body) { ", \"options\": {\"raw\": {\"language\": \"json\"}}" } else { "" }
-        let body = if r.body.is_empty() { "" } else { ", \"body\": {\"mode\": \"raw\", \"raw\": ${std.json.encode(r.body)}$json}" }
+        let files = curlew.upload.files_of(r)
+        let body = if !files.is_empty() && r.body.is_empty() { ", \"body\": {\"mode\": \"file\", \"file\": {\"src\": ${std.json.encode(files[0])}}}" } else if curlew.upload.is_open_form(r.header("content-type") ?? "") {
+            let rows = ["{\"key\": ${std.json.encode(f.name)}, ${if f.file { "\"type\": \"file\", \"src\"" } else { "\"type\": \"text\", \"value\"" }}: ${std.json.encode(f.value)}}" for f in curlew.upload.fields(r.body)]
+            ", \"body\": {\"mode\": \"formdata\", \"formdata\": [${std.text.join(rows, ", ")}]}"
+        } else if r.body.is_empty() { "" } else { ", \"body\": {\"mode\": \"raw\", \"raw\": ${std.json.encode(r.body)}$json}" }
         out.push("{\"name\": ${std.json.encode(rest)}, \"request\": {\"method\": ${std.json.encode(r.method)}, \"header\": [${std.text.join(heads, ", ")}], \"url\": ${std.json.encode(r.url)}$body$auth}}")
     }
     std.text.join(out, ", ")
@@ -324,12 +346,13 @@ test "a Postman collection comes in with its folders, sign-in and bodies" {
             {"name": "add", "request": {"method": "POST", "auth": {"type": "noauth"}, "url": "{{host}}/o", "body": {"mode": "raw", "raw": "{\\"a\\": 1}", "options": {"raw": {"language": "json"}}}}},
             {"name": "add", "request": {"method": "POST", "auth": {"type": "basic", "basic": {"username": "u", "password": "p"}}, "url": "{{host}}/f", "body": {"mode": "urlencoded", "urlencoded": [{"key": "a b", "value": "{{v}}&"}]}}}
           ]},
-          {"name": "file", "request": {"method": "POST", "url": "{{host}}/up", "body": {"mode": "formdata", "formdata": []}}},
+          {"name": "file", "request": {"method": "POST", "url": "{{host}}/up", "body": {"mode": "formdata", "formdata": [{"key": "a", "value": "1"}, {"key": "f", "type": "file", "src": "/x/b c.png"}]}}},
           {"name": "odd", "request": {"method": "PURGE", "url": "{{host}}"}}
         ]}
         """
     let b = read(text)?
-    assert b.name == "My- shop" && b.requests.len() == 4 && b.lost.len() == 2
+    assert b.name == "My- shop" && b.requests.len() == 4 && b.lost.len() == 1
+    assert b.requests[3].1.to_text() == "POST {{host}}/up\nAuthorization: Bearer {{token}}\nContent-Type: multipart/form-data\n\na=1&f=@/x/b+c.png\n"
     assert b.requests[0].0 == "Orders/one-get"
     assert b.requests[0].1.to_text() == "GET {{host}}/o/{{id}}?x=1\n# B: 2\nA: 1\nAuthorization: Bearer {{token}}\n"
     assert b.requests[1].1.to_text() == "POST {{host}}/o\nContent-Type: application/json\n\n{\"a\": 1}\n"

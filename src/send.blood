@@ -9,6 +9,8 @@ pub struct Options {
     follow: bool = false
     timeout_ms: u64 = 30_000
     max_bytes: u64 = 67_108_864
+    /// Somebody watches: events may come for longer than the time limit.
+    live: bool = false
 }
 
 /// A redirect that was followed: its status, and the address that gave it.
@@ -115,9 +117,9 @@ test "an address can have any letter" {
 
 priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fails { http.InvalidHeader } {
     let q = http.ClientRequest.new(method(r.method), encoded(r.url))
-        .with_timeout(http.ClientTimeout { connect_ms: std.num.min(o.timeout_ms, 10_000), headers_ms: o.timeout_ms, total_ms: o.timeout_ms, idle_ms: o.timeout_ms })
+        .with_timeout(http.ClientTimeout { connect_ms: std.num.min(o.timeout_ms, 10_000), headers_ms: o.timeout_ms, total_ms: if o.live { 0 } else { o.timeout_ms }, idle_ms: if o.live && (r.header("accept") ?? "").contains("event-stream") { 0 } else { o.timeout_ms } })
         .with_max_response_bytes(o.max_bytes)
-    if !r.body.is_empty() { q = q.with_bytes_body(std.bytes.of_str(r.body)) }
+    if !r.raw.is_empty() { q = q.with_bytes_body(r.raw.clone()) } else if !r.body.is_empty() { q = q.with_bytes_body(std.bytes.of_str(r.body)) }
     if r.header("user-agent").is_none() { q = q.with_header("User-Agent", "curlew/${curlew.VERSION}")? }
     if r.header("accept").is_none() { q = q.with_header("Accept", "*/*")? }
     for h in r.headers { q = q.with_added_header(h.0, h.1)? }
@@ -162,6 +164,7 @@ priv fn next_of(r: curlew.request.Request, status: u64, to: str) -> Option<curle
     if http.redirects_to_get(status.to_u16(), method(r.method)) {
         n.method = "GET"
         n.body = ""
+        n.raw = []
         n.headers.retain { h => !curlew.request.lower(h.0).starts_with("content-") }
     }
     .Some(n)
@@ -169,16 +172,21 @@ priv fn next_of(r: curlew.request.Request, status: u64, to: str) -> Option<curle
 
 /// `r` must already have its variables filled in.
 pub fn send(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
+    watch(r, o, { _, _ => true })?
+}
+
+/// Sends, and shows server-sent events to `each` as they arrive, with the answer so far. When that says false, it ends there.
+pub fn watch(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> bool) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
     let started = std.sys.Clock.now()
     let at = r.clone()
     let hops: Vec<Hop> = []
-    let a = once(at, o)?
+    let a = once(at, o, each)?
     if o.follow {
         while next_of(at, a.status, a.header("location")) is .Some(next) {
             if hops.len() == MOST_HOPS { fail curlew.request.Problem { text: "Too many redirects. The last one goes to ${next.url}" } }
             hops.push(Hop { status: a.status, url: at.url.clone() })
             at = next.clone()
-            a = once(at, o)?
+            a = once(at, o, each)?
         }
     }
     a.ms = (std.sys.Clock.now() - started) / 1_000_000
@@ -186,22 +194,14 @@ pub fn send(r: curlew.request.Request, o: Options) -> Answer needs { http.Client
     a
 }
 
-priv fn once(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
-    let started = std.sys.Clock.now()
-    let resp = try { http.Client.execute(prepared(r, o)?)? } catch {
-        http.InvalidHeader.EmptyName | http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => fail curlew.request.Problem { text: BAD_HEADER },
-        e => fail curlew.request.Problem { text: plain(e.describe()) },
-    }
-    let a = Answer { status: resp.status.to_u64(), url: if resp.url.is_empty() { r.url.clone() } else { resp.url.clone() }, ms: (std.sys.Clock.now() - started) / 1_000_000 }
-    for h in resp.headers.entries() { a.headers.push((h.name.clone(), std.text.from_utf8_lossy(h.value))) }
-    a.size = resp.body.len()
-    a.body = std.mem.take(mut resp.body)
-    a
-}
+/// Events come one by one for as long as the server likes.
+pub fn Answer.is_events(a: Answer) -> bool { curlew.request.lower(a.header("content-type")).contains("text/event-stream") }
 
-/// Sends the request and hands the body to stdout piece by piece, so its size doesn't matter.
+priv fn too_late(url: str, o: Options) -> curlew.request.Problem { curlew.request.problem("$url: the answer took longer than ${o.timeout_ms / 1000} seconds. --timeout gives it more") }
+
+/// Sends it and gives each piece of the body to `each` as it arrives, until that says false.
 /// The answer that comes back has no body, only its size.
-pub fn stream(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
+priv fn receive(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> bool) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
     let started = std.sys.Clock.now()
     let q = prepared(r, o) catch { _ => fail curlew.request.Problem { text: BAD_HEADER } }
     let opened = http.Client.open(q) catch { e => fail curlew.request.Problem { text: plain(e.describe()) } }
@@ -209,13 +209,48 @@ pub fn stream(r: curlew.request.Request, o: Options) -> Answer needs { http.Clie
     defer http.Client.close_body_quiet(move handle)
     let a = Answer { status: status.to_u64(), url: r.url.clone() }
     for h in headers.entries() { a.headers.push((h.name.clone(), std.text.from_utf8_lossy(h.value))) }
+    let events = a.is_events()
     while true {
-        let part = http.Client.read_body(mut handle, 262_144) catch { e => fail curlew.request.Problem { text: plain(e.describe()) } }
+        let part = http.Client.read_body(mut handle, 262_144) catch { e => {
+            // What came of the events is worth keeping
+            if events && a.size > 0 { break }
+            fail curlew.request.Problem { text: plain(e.describe()) }
+        } }
         a.size += part.data.len()
-        if !part.data.is_empty() && !std.sys.Stdio.write_out_or_broken_pipe(part.data)? { break }
+        a.ms = (std.sys.Clock.now() - started) / 1_000_000
+        if !part.data.is_empty() && !each(a, part.data) { break }
         if part.done { break }
+        if a.ms > o.timeout_ms && !(events && o.live) {
+            if events { break }
+            fail too_late(r.url, o)
+        }
     }
     a.ms = (std.sys.Clock.now() - started) / 1_000_000
+    a
+}
+
+priv fn once(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> bool) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
+    let all: Vec<u8> = []
+    let a = receive(r, o, { a, data => {
+        if all.len() + data.len() > o.max_bytes { false } else {
+            all.push_bytes(data)
+            if a.is_events() { each(a, data) } else { true }
+        }
+    } })?
+    if a.size > all.len() { fail curlew.request.problem("${r.url}: the answer is larger than ${curlew.paint.size(o.max_bytes)}. Send it to a file: curlew ... > file") }
+    a.body = just(all)
+    a
+}
+
+/// Sends the request and hands the body to stdout piece by piece, so its size doesn't matter.
+/// The answer that comes back has no body, only its size.
+pub fn stream(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
+    let trouble: Option<std.sys.IoError> = Option.None
+    let a = receive(r, o, { _, data => std.sys.Stdio.write_out_or_broken_pipe(data) catch { e => {
+        trouble = .Some(e.clone())
+        false
+    } } })?
+    if trouble is .Some(e) { fail e.clone() }
     a
 }
 
@@ -262,4 +297,24 @@ test "an answer's headers are found whatever their case" {
     assert a.header("Content-Type") == "application/problem+JSON"
     assert a.is_json()
     assert a.header("etag") == ""
+}
+
+/// Names of this machine are both of its addresses. Many a server for development listens on only one of them,
+/// and the system's own answer often has only the other.
+pub layer Lookup: http.HostLookup needs { std.sys.Dns } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        let low = curlew.request.lower(host)
+        if low == "localhost" || low.ends_with(".localhost") { return ["127.0.0.1", "::1"] }
+        let bare = if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
+        if http.parse_ip(bare).is_some() { return [bare] }
+        std.sys.Dns.resolve(host) catch { _ => fail http.FetchError.NoAddress { host: host.clone() } }
+    }
+}
+
+test "localhost is both of this machine's addresses" {
+    provide { std.sys.Dns.Memory, Lookup } {
+        assert http.HostLookup.resolve("LocalHost")? == ["127.0.0.1", "::1"] && http.HostLookup.resolve("[::1]")? == ["::1"]
+        std.sys.DnsTable.set("x.dev", ["1.2.3.4"])
+        assert http.HostLookup.resolve("x.dev")? == ["1.2.3.4"] && (try http.HostLookup.resolve("y.dev")).is_err()
+    }
 }

@@ -133,6 +133,8 @@ pub struct App {
     w: i64
     h: i64
     dark: bool = true
+    /// Events of the answer on show are still arriving.
+    flows: bool = false
     /// 1 or 2; 0 follows the display.
     size: i64 = 0
     part: Part = Part.Line
@@ -725,6 +727,7 @@ pub fn App.submit(mut a: App) {
     }
     a.last = a.address()
     a.notice = ""
+    a.flows = false
     a.state = .Sending
     a.started = a.now
     a.slow = false
@@ -740,6 +743,7 @@ pub fn App.not_sent(mut a: App, text: str) {
 }
 
 pub fn App.failed(mut a: App, text: str) {
+    a.flows = false
     a.state = .Failed(text.clone())
     a.clear_answer()
 }
@@ -751,18 +755,50 @@ priv fn App.clear_answer(mut a: App) {
     a.touch_all()
 }
 
+/// The next events of an answer that isn't over. The window stays at the end when it was there.
+pub fn App.flow(mut a: App, tab: u64, part: curlew.send.Answer) {
+    let first = part.size == part.body.len()
+    if tab != a.tab {
+        if first { a.tabs[tab].answer = part.clone() } else {
+            a.tabs[tab].answer.body.push_bytes(part.body)
+            a.tabs[tab].answer.size = part.size
+        }
+        return
+    }
+    let (top, end) = (a.top, a.at_end())
+    if first { a.answer = part.clone() } else {
+        a.answer.body.push_bytes(part.body)
+        a.answer.size = part.size
+        a.answer.ms = part.ms
+    }
+    a.bare = false
+    a.flows = true
+    a.rebuild()
+    a.scroll(if end || first { a.starts.len().to_i64() } else { top.to_i64() })
+    a.touch_all()
+}
+
+priv fn App.at_end(a: App) -> bool { a.top + a.body_room() + 1 >= a.starts.len() }
+
 pub fn App.answered(mut a: App, move r: curlew.send.Answer) {
+    // Events are on show already, and nobody wants to go back to their start
+    let (top, end) = (a.top, a.at_end())
+    let was = a.flows
+    a.flows = false
     a.answer = r
     a.state = .Answered
     a.bare = false
     a.slow = false
     a.rebuild()
+    if was { a.scroll(if end { a.starts.len().to_i64() } else { top.to_i64() }) }
     a.touch_all()
 }
 
 pub fn App.cancel(mut a: App) {
     if !(a.state is .Sending) { return }
-    a.state = .Cancelled
+    // Events that came are an answer, and stopping is how it ends
+    a.state = if a.flows { .Answered } else { .Cancelled }
+    a.flows = false
     a.effects.push(.Cancel)
     a.slow = false
     a.touch_all()
@@ -1124,7 +1160,7 @@ priv fn fits(s: str, q: str) -> bool {
     true
 }
 
-priv const TYPES: [(str, str); 5] = [("JSON", "application/json"), ("Form", "application/x-www-form-urlencoded"), ("Text", "text/plain"), ("XML", "application/xml"), ("No body", "")]
+priv const TYPES: [(str, str); 6] = [("JSON", "application/json"), ("Form", "application/x-www-form-urlencoded"), ("Files", "multipart/form-data"), ("Text", "text/plain"), ("XML", "application/xml"), ("No body", "")]
 
 priv const ADDS: [(str, str); 4] = [("Header", "Alt A"), ("Query parameter", "Alt P"), ("Variable", "Alt V"), ("Format the body", "Alt J")]
 

@@ -7,6 +7,9 @@ pub struct Request {
     url: str = ""
     headers: Vec<(str, str)> = []
     body: str = ""
+    /// Only on the way out: a file that is the body, and the body when it isn't text. `upload.blood` turns one into the other.
+    file: str = ""
+    raw: Vec<u8> = []
 }
 
 /// What is wrong with the input, in words meant for the user.
@@ -189,6 +192,7 @@ pub fn expand(s: str, vars: Vars) -> str fails { Problem } {
 
 pub fn Request.filled(r: Request, vars: Vars) -> Request fails { Problem } {
     let out = Request { method: r.method.clone(), url: full_url(expand(r.url, vars)?), body: expand(r.body, vars)? }
+    if r.body.is_empty() && r.header(curlew.upload.BODY_FILE) is .Some(file) { out.file = expand(file, vars)? }
     for h in r.headers {
         if h.0.starts_with("#") { continue }
         let value = expand(h.1, vars)?

@@ -711,9 +711,9 @@ priv fn App.draw_state(a: App, mut c: Canvas, t: Theme, s: Rect) {
     let y = s.y + 5
     let spent = (a.now - std.num.min(a.started, a.now)) / 100_000_000
     if a.slow {
-        let after = plate(mut c, x, y, "Sending", t.accent, t.ink)
+        let after = plate(mut c, x, y, if a.flows { "Receiving" } else { "Sending" }, t.accent, t.ink)
         let _ = c.text(.Bold, after + 12, y + 3, "${spent / 10}.${spent % 10} s", t.text)
-        let _ = c.text(.Text, after + 70, y + 3, "Esc cancels", t.muted)
+        let _ = c.text(.Text, after + 70, y + 3, if a.flows { "Esc stops" } else { "Esc cancels" }, t.muted)
         return
     }
     match a.state {
@@ -1065,13 +1065,13 @@ priv fn App.draw_reading(a: App, mut c: Canvas, t: Theme, r: Rect) {
         return
     }
     let item = curlew.items.read(a.item()) catch { curlew.request.Problem { .. } => return }
-    let kind = match item.kind { .Header => "header", .Text => "JSON text", .Json => "JSON value", .Query => "query" }
+    let kind = match item.kind { .Header => "header", .Text => "JSON text", .Json => "JSON value", .Query => "query", .File => "file" }
     let w = c.width(.Small, kind) + 12
     c.outline(rect(r.x + 10, y + 1, w, 20), 4, 1, t.line)
     let _ = c.text(.Small, r.x + 16, y + 3, kind, t.sky)
     let shown = match item.kind {
         .Header => "${item.key}: ${item.value}", .Text => "${std.json.encode(item.key)}: ${std.json.encode(item.value)}",
-        .Json => "${std.json.encode(item.key)}: ${item.value}", .Query => "${item.key}=${item.value}",
+        .Json => "${std.json.encode(item.key)}: ${item.value}", .Query => "${item.key}=${item.value}", .File => "${item.key}=@${item.value}",
     }
     let keys: i64 = 286
     let _ = c.text(.Mono, r.x + 20 + w, y, c.cut(.Mono, shown, r.w - w - 40 - keys), t.text)

@@ -5,7 +5,7 @@
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
-import pathlib, gzip, http.server, json, os, random, shutil, signal, subprocess, sys, tempfile, threading, time, unittest, xml.etree.ElementTree
+import pathlib, gzip, http.server, json, os, random, shutil, signal, socket, subprocess, sys, tempfile, threading, time, unittest, xml.etree.ElementTree
 
 try: import pty
 except ImportError: pty = None  # Windows; tests/win.py looks at the window there
@@ -31,6 +31,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self):
         sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = self.path.split("?")[0]
+        if path == "/raw": return self.reply(200, self.headers.get("Content-Type", "").encode() + b"\n" + sent)
         if path == "/big": return self.reply(200, BIG)
         if path == "/slow": time.sleep(3)
         if path == "/gzip": return self.reply(200, gzip.compress(b"unpacked"), Content_Encoding="gzip")
@@ -39,6 +40,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/status/"): return self.reply(int(path[8:]), b"oops")
         if path == "/long": return self.reply(200, b"first\n" + b"word " * 400 + b"\nlast\n" + b"x\n" * 200, Content_Type="text/plain")
         if path == "/escape": return self.reply(200, b"a\x1b[2Jb", Content_Type="text/plain")
+        if path == "/events":  # one at once, the next a second later, then more of them for as long as somebody listens
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            self.close_connection = True
+            try:
+                for i in range(3 if "short" in self.path else 1000):
+                    self.wfile.write(b"data: event-%d\n\n" % i); self.wfile.flush(); time.sleep(0.5)
+            except ConnectionError: Handler.left = time.time()
+            return
         if path == "/chunked":
             self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
             for part in (b"one ", b"two"): self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
@@ -147,6 +156,52 @@ class Commands(Base):
         name = next(n for n in self.run_it("list").stdout.decode().split("\n") if n.startswith("recording/"))
         self.assertNotIn(b"k3y", self.run_it("show", name).stdout)
         self.assertEqual(self.echo("run", name, "-e", "recording")["headers"]["authorization"], "Bearer k3y")
+
+    def test_files_are_sent(self):
+        data = bytes(range(256)) * 9000
+        with open(self.home + "/a b.png", "wb") as f: f.write(data)
+        got = self.run_it(self.at + "/raw", "name=Ada", f"pic@{self.home}/a b.png").stdout
+        self.assertIn(b"multipart/form-data; boundary=", got[:80])
+        self.assertIn(b'name="pic"; filename="a b.png"\r\nContent-Type: image/png\r\n\r\n' + data + b"\r\n--", got)
+        # In a saved request the path starts at the folder of the requests
+        self.run_it("PUT", self.at + "/raw", "-d", f"@{self.home}/a b.png", "--save", "up")
+        self.assertIn(b"# Body-File: a b.png\n", self.run_it("show", "up").stdout)
+        self.assertEqual(self.run_it("run", "up").stdout, b"image/png\n" + data)
+        self.assertIn(b"1 of 1 good", self.run_it("test", "up").stdout)
+        self.assertIn(b"No such file", self.run_it(self.at + "/raw", "pic@/none", code=1).stderr)
+        # An agent can send what is saved, but not choose a file itself
+        ask = lambda tool, **args: json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}) + "\n"
+        form = {"Content-Type": "Multipart/Form-Data"}
+        lines = ask("run_saved", name="up", max_chars=9) + ask("send_request", url=self.at + "/raw", headers={"# Body-File": self.home + "/a b.png"}, method="PUT") \
+            + ask("send_request", url=self.at + "/raw", method="POST", body="a=@/etc/passwd", headers=form) + ask("save_request", name="x", url="x.dev", body="a=@/etc/passwd", headers=form)
+        replies = [json.loads(l)["result"] for l in self.run_it("mcp", "--write", stdin=lines.encode()).stdout.splitlines()]
+        self.assertEqual([r["isError"] for r in replies], [False, True, True, True], replies)
+
+    def test_a_server_with_only_the_new_kind_of_address(self):
+        class Six(http.server.ThreadingHTTPServer): address_family = socket.AF_INET6
+        try: server = Six(("::1", 0), Handler)
+        except OSError: self.skipTest("this machine has no IPv6")
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for host in ("[::1]", "localhost"):
+            self.assertEqual(self.echo(f"http://{host}:{server.server_port}/echo")["headers"]["host"], f"{host}:{server.server_port}")
+
+    def test_events_arrive_one_by_one(self):
+        for args in ([], ["-i"], ["-L"]):
+            child = subprocess.Popen([PROGRAM, self.at + "/events", "-t", "1", *args], stdout=subprocess.PIPE, env=self.env)
+            started, got = time.time(), b""
+            while b"event-2\n" not in got: got += os.read(child.stdout.fileno(), 4096)  # past the time limit
+            self.assertGreater(time.time() - started, 0.9)
+            self.assertEqual(got.count(b"HTTP 200"), int(args == ["-i"]))
+            child.stdout.close(); child.wait(10)
+        self.assertEqual(self.run_it(self.at + "/events?short").stdout, b"data: event-0\n\ndata: event-1\n\ndata: event-2\n\n")
+        out = self.in_terminal(self.at + "/events?short")
+        self.assertEqual((out.count(b"HTTP 200"), out.count(b"event-1")), (1, 1))
+        # Where nobody watches, the time limit ends it, and what came counts
+        ask = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_request", "arguments": {"url": self.at + "/events"}}})
+        reply = json.loads(self.run_it("mcp", "-t", "1", stdin=ask.encode() + b"\n").stdout)["result"]
+        self.assertFalse(reply["isError"], reply); self.assertIn("event-1", reply["content"][0]["text"])
+        self.assertIn(b"timed out", self.run_it(self.at + "/slow", "-t", "1", code=1).stderr)
 
     def test_items_become_json(self):
         got = self.echo(self.at + "/echo", "name=Ada", "age:=36", "q==a b", "X-Team:core")
@@ -283,6 +338,23 @@ class Window(Base):
         self.wait_for(lambda: b"/echo" in self.run_it("history").stdout, "the next request")
         self.assertLess(time.monotonic() - start, 2)
         self.assertNotIn(b"/slow", self.run_it("history").stdout)
+
+    def test_window_shows_events_as_they_come(self):
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/events\n")
+        time.sleep(1.4)
+        s.press("Ctrl", "Shift", "b")
+        got = s.copied()
+        self.assertTrue(got.startswith("data: event-0\n\ndata: event-1\n"), got)
+        # Another tab's request doesn't wait for it, and closing the tab ends it
+        s.press("Ctrl", "n")
+        s.type(f"127.0.0.1{self.at}/echo\n")
+        self.wait_for(lambda: b"/echo" in self.run_it("history").stdout, "the other request")
+        Handler.left = 0
+        s.press("Ctrl", "Shift", "Tab"); s.settle()
+        s.press("Ctrl", "w"); s.settle()
+        s.press("d")  # it isn't saved, and needn't be
+        self.wait_for(lambda: Handler.left, "the end of the events")
 
     def test_window_reads_and_writes_curl(self):
         s = self.window()

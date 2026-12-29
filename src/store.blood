@@ -5,15 +5,17 @@
 namespace curlew.store
 
 /// `root` holds requests and environments; `state` holds this machine's history.
-pub struct Store { root: str, state: str }
+/// Paths of files in a request start at `base`: the folder that has `.curlew`, or the user's own.
+pub struct Store { root: str, state: str, base: str = "" }
 
 /// The nearest `.curlew` folder above the current one, or the user's own.
 pub fn open() -> Store needs { std.sys.Fs, std.sys.Env } {
     let (config, state) = folders_for(std.os.windows(), home())
-    let s = Store { root: std.path.join(config, "curlew"), state: std.path.join(state, "curlew") }
+    let s = Store { root: std.path.join(config, "curlew"), state: std.path.join(state, "curlew"), base: home() }
     if std.sys.Env.var_non_empty("CURLEW_HOME") is .Some(own) {
         s.root = own.clone()
         s.state = own.clone()
+        s.base = own.clone()
         return s
     }
     let dir = std.sys.Fs.resolve(".") ?? "."
@@ -21,6 +23,7 @@ pub fn open() -> Store needs { std.sys.Fs, std.sys.Env } {
         let here = std.path.join(dir, ".curlew")
         if std.sys.Fs.exists(here) ?? false {
             s.root = here
+            s.base = dir.clone()
             break
         }
         let up = std.path.parent(dir) ?? ""
@@ -28,6 +31,14 @@ pub fn open() -> Store needs { std.sys.Fs, std.sys.Env } {
         dir = up
     }
     s
+}
+
+/// A file's path as a request has it: from `base` when it's in there, so that it's right on another machine too.
+pub fn Store.path_for(s: Store, path: str) -> str needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let full = std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail curlew.request.problem("Can't read the file $path: ${kind.message()}") }
+    let base = std.sys.Fs.resolve(s.base) ?? s.base
+    let way: str = if full.starts_with(base) && full.len() > base.len() + 1 && !s.base.is_empty() { full[base.len()..].clone() } else { return full }
+    if way.starts_with("/") || way.starts_with("\\") { way[1..].clone().replace("\\", "/") } else { full }
 }
 
 /// The user's own folder.

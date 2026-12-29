@@ -17,9 +17,9 @@ pub fn names_in(names: Vec<str>, folder: str) -> Vec<str> { [n.clone() for n in 
 /// Why it isn't good, a line for each reason.
 pub fn Shot.why(s: Shot) -> Vec<str> { if s.problem.is_empty() { curlew.checks.wrong(s.checks) } else { [s.problem.clone()] } }
 
-priv fn shoot(name: str, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options) -> Shot needs { http.Client, std.sys.Clock } {
+priv fn shoot(name: str, base: str, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options) -> Shot needs { http.Client, std.sys.Fs, std.sys.Clock } {
     try {
-        let a = curlew.send.send(r.filled(vars)?, o)?
+        let a = curlew.send.send(curlew.upload.attached(r.filled(vars)?, base, true)?, o)?
         let checks = curlew.checks.run(r, vars, a)
         Shot { name: name.clone(), method: r.method.clone(), status: a.status, ms: a.ms, ok: curlew.checks.good(checks), checks }
     } catch { curlew.request.Problem { text } => Shot { name: name.clone(), method: r.method.clone(), problem: text.clone() } }
@@ -84,7 +84,7 @@ pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o:
     let shots: Vec<Shot> = []
     let ended = scope {
         let sending = fork {
-            std.tasks.for_n_bounded(total, WIDE, { i => { let _ = done.try_send(shoot(all[i].0, all[i].1, vars, o)) } })
+            std.tasks.for_n_bounded(total, WIDE, { i => { let _ = done.try_send(shoot(all[i].0, s.base, all[i].1, vars, o)) } })
         }
         let ended = try {
             for i in 1..total + 1 {

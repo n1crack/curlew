@@ -75,6 +75,7 @@ priv fn App.unstash(mut a: App, i: u64) {
     a.state = t.state.clone()
     a.answer = t.answer.unpack()
     a.started = t.started
+    a.flows = t.state is .Sending && t.answer.is_events()
     a.slow = false
     a.bare = t.bare
     a.past = t.past.clone()
