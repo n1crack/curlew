@@ -53,8 +53,6 @@ irm https://usecurlew.com/install.ps1 | iex
 
 Then try `curlew example.com`.
 
-Windows, WebSocket, GraphQL, HTTP/2, proxies, and the options for web pages come with version 0.4.0, which isn't released yet. Until then, build it yourself, as shown below, to try them.
-
 On Linux and a Mac this puts one file in `~/.local/bin` and, on a desktop, adds Curlew to your applications. On a Mac it's `Curlew.app` in `~/Applications`, with the command linked to it. It checks the download's SHA-256 sum and never uses `sudo`. You can read the script first ([Linux and Mac](docs/install.sh), [Windows](docs/install.ps1)), or take the file from the [releases](https://github.com/n1crack/curlew/releases) yourself.
 
 It runs on any **Linux** on x86-64 (2009 or newer) or ARM64, including WSL2, because the program needs no system libraries. HTTPS uses your system's list of trusted certificates (`ca-certificates`).
