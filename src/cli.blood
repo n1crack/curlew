@@ -33,6 +33,7 @@ pub const HELP: str = """
           --save NAME      save the request instead of sending it
           --curl           print the request as a cURL command instead of sending it
       -L, --follow         follow redirects
+      -k, --insecure       take any certificate, for a server of your own
       -t, --timeout SEC    give up after this long (30)
       -b, --body           print only the body (the default when piped)
       -i, --include        print the status and headers too (the default in a terminal)
@@ -53,6 +54,7 @@ pub struct Line {
     save: str = ""
     curl: bool = false
     follow: bool = false
+    any: bool = false
     timeout_s: u64 = 30
     body: bool = false
     include: bool = false
@@ -94,6 +96,7 @@ priv fn set_switch(mut l: Line, option: str) fails { curlew.request.Problem } {
         "-f" | "--form" => l.form = true,
         "--curl" => l.curl = true,
         "-L" | "--follow" => l.follow = true,
+        "-k" | "--insecure" => l.any = true,
         "-b" | "--body" => l.body = true,
         "-i" | "--include" => l.include = true,
         "--fail" => l.fail_status = true,

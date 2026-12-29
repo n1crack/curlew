@@ -213,6 +213,7 @@ class Windows(unittest.TestCase):
         self.wait_for(lambda: "example.com/one" in (clipboard() or "") and "curl" in clipboard(), "the address that was pasted")
 
     def test_picture_follows_size_and_theme(self):
+        with open(self.home + "/window", "a") as f: f.write("theme = dark\n")
         s = self.open()
         wide, high, p = s.picture()
         dark = p[(high // 2 * wide + wide - 20) * 4 + 1]

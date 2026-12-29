@@ -140,6 +140,8 @@ pub fn call(s: Setup, name: str, args: std.json.Cursor) -> str needs { http.Clie
             let r = request_from(args)?
             // Saved by an agent and then sent by it, a request could carry any file away
             if !curlew.upload.files_of(r).is_empty() { fail curlew.request.problem("An agent can't save a request that sends files") }
+            // Nor one that gives the variables to whoever answers
+            if r.headers.find_index({ h => h.0.trim().starts_with("#") }).is_some() { fail curlew.request.problem("A header's name can't start with #") }
             s.store.save(to, r)?
             "Saved $to"
         }

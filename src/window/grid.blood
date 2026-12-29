@@ -79,7 +79,7 @@ fn read_pairs(address: str, sheet: str) -> Vec<Pair> {
         let colon = l.find(":") ?? l.len()
         let name = l[..colon].trim()
         let value = l[std.num.min(colon + 1, l.len())..].trim()
-        if off && (name.is_empty() || name.contains(" ") || colon == l.len()) {
+        if off && (name.is_empty() || name.contains(" ") || colon == l.len() || curlew.request.is_setting(name)) {
             out.push(Pair { part: OTHER, name: "", value: "", raw: line.clone() })
         } else if off && (name.starts_with("?") || name.starts_with("&")) {
             out.push(Pair { part: if name.starts_with("?") { QUERY } else { FORM }, name: shown(name[1..].clone()), value: value.clone(), on: false })

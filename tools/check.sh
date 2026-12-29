@@ -11,8 +11,10 @@ echo "== Build"
 blood build curlew.main -o ./curlew
 echo "== End-to-end tests"
 python3 tests/e2e.py ./curlew Commands & commands=$!
+python3 tests/https.py ./curlew & https=$!
 python3 tests/e2e.py ./curlew Window
 wait $commands
+wait $https
 echo "== Size budget"
 size=$(wc -c < ./curlew)
 echo "$size bytes, at most 6000000"

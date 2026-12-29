@@ -86,7 +86,10 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
             r.url = flag
             continue
         }
-        if only_changes_output(flag) { continue }
+        if only_changes_output(flag) {
+            if flag == "--insecure" || (!flag.starts_with("--") && flag.contains("k")) { r.set_header(curlew.secure.CERTIFICATE, "any") }
+            continue
+        }
         match flag {
             "-I" | "--head" => {
                 method = "HEAD"
@@ -169,6 +172,7 @@ pub fn write(r: curlew.request.Request) -> str {
     let empty = r.body.is_empty() && r.file.is_empty()
     if r.method == "HEAD" { out.push(" -I") } else if r.method != (if empty { "GET" } else { "POST" }) { out.push(" -X ${r.method}") }
     out.push(" ${quoted(r.url)}")
+    if r.any { out.push(" -k") }
     // curl writes the header of a form with files itself
     for h in r.headers { if !form || !std.text.eq_ignore_ascii_case(h.0, "content-type") { out.push(" \\\n  -H ${quoted("${h.0}: ${h.1}")}") } }
     if !r.file.is_empty() { out.push(" \\\n  --data-binary ${quoted("@${r.file}")}") }
@@ -193,6 +197,14 @@ pub fn write_code(r: curlew.request.Request, python: bool) -> str {
     if !heads.is_empty() { out.push(",\n  headers: {\n$heads\n  }") }
     if !r.body.is_empty() { out.push(",\n  body: ${literal(r.body)}") }
     "$out\n});\nconsole.log(response.status, await response.text());\n"
+}
+
+test "any certificate, both ways" {
+    for c in ["curl -k https://x.dev", "curl -sk https://x.dev", "curl --insecure https://x.dev"] {
+        let r = read(c)?
+        assert curlew.secure.takes_any(r) && write(r.filled(curlew.request.Vars {})?) == "curl 'https://x.dev' -k"
+    }
+    assert !read("curl -s https://x.dev/k")?.filled(curlew.request.Vars {})?.any
 }
 
 test "a request as code" {

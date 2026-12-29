@@ -136,6 +136,18 @@ pub fn App.shift_lines(mut a: App, back: bool) {
     a.sheet.go(from + text.len(), true)
 }
 
+/// The request takes any certificate, or only trusted ones again. It's a line of the request, so it's saved with it.
+pub fn App.turn_certificate(mut a: App) {
+    let (heads, body) = parts_of(a.request_text())
+    let lines = [l.clone() for l in heads.lines() if !curlew.request.lower(l).starts_with("# certificate:")]
+    let on = lines.len() == [l.clone() for l in heads.lines()].len()
+    if on { lines.push("${curlew.secure.CERTIFICATE}: any") }
+    a.put(joined(std.text.join(lines, "\n"), body))
+    a.fresh()
+    a.say(if on { "This request takes any certificate. Only for servers of your own" } else { "Only trusted certificates again" })
+    a.touch_all()
+}
+
 /// Switches the header line at the caret off, or on again.
 pub fn App.turn_line(mut a: App) {
     if a.part != .Sheet || a.grid { return a.say("Put the caret in a header first") }
@@ -215,4 +227,17 @@ test "a value is found in an answer" {
     assert value_at(text, 20) == Option.Some(("to\\\"k", "a.b-c\n"))
     assert value_at(text, text.find("12")?) == Option.Some(("n", "12"))
     assert value_at(text, text.find("\"o\"")? + 1).is_none()
+}
+
+test "a request can take any certificate, and says so in its text" {
+    let a = App { w: 1200, h: 760 }
+    a.show("", curlew.request.Request { method: "POST", url: "x.dev", headers: [("A", "1")], body: "{}" })
+    a.run(.AnyCertificate)
+    assert a.request_text() == "A: 1\n# Certificate: any\n\n{}"
+    let r = curlew.request.parse(a.file_text())?
+    assert r.filled(curlew.request.Vars {})?.any
+    // It isn't a header that is switched off
+    assert a.pairs.find_index({ p => p.name == "Certificate" }).is_none()
+    a.run(.AnyCertificate)
+    assert a.request_text() == "A: 1\n\n{}"
 }

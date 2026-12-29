@@ -305,7 +305,7 @@ priv fn items_text(all: Vec<(str, curlew.request.Request)>, prefix: str) -> str 
         for h in r.headers {
             let colon = h.1.find(":") ?? 0
             if h.0.starts_with("# ") {
-                if !h.0.starts_with("# ?") && !h.0.starts_with("# &") && h.0 != curlew.upload.BODY_FILE { heads.push("{\"key\": ${std.json.encode(h.0[2..].clone())}, \"value\": ${std.json.encode(h.1)}, \"disabled\": true}") }
+                if !h.0.starts_with("# ?") && !h.0.starts_with("# &") && !curlew.request.is_setting(h.0[2..].clone()) { heads.push("{\"key\": ${std.json.encode(h.0[2..].clone())}, \"value\": ${std.json.encode(h.1)}, \"disabled\": true}") }
                 continue
             }
             if curlew.request.lower(h.0) == "authorization" && h.1.starts_with("Basic ") && colon > 6 {

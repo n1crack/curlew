@@ -123,6 +123,7 @@ priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fa
     if r.header("user-agent").is_none() { q = q.with_header("User-Agent", "curlew/${curlew.VERSION}")? }
     if r.header("accept").is_none() { q = q.with_header("Accept", "*/*")? }
     for h in r.headers { q = q.with_added_header(h.0, h.1)? }
+    if r.any { q = q.with_header(curlew.secure.ANY, "1")? }
     q
 }
 
@@ -133,15 +134,28 @@ priv fn plain(text: str) -> str {
     let end = text.find(": tls ") catch { std.NotFound {} => return text.clone() }
     let what = text[..end]
     if text.contains("cacerts") { return "$what: this machine has no list of trusted certificates. Install the ca-certificates package" }
-    if text.contains("Alert { code: 70") || text.contains("Alert { code: 40") { return "$what: no secure connection. The server probably has no TLS 1.3, which Curlew needs" }
-    if text.contains("bad certificate") { return "$what: the server's certificate isn't trusted (${text[end + 6..]})" }
+    if text.contains("no version") { return "$what: no secure connection. The server has neither TLS 1.3 nor a safe kind of TLS 1.2" }
+    if text.contains("downgrade") { return "$what: no secure connection. The server has TLS 1.3, but something on the way there keeps it from being used" }
+    if text.contains("bad certificate") || text.contains("Error.Cert {") { return "$what: ${distrust(text[end + 6..])}. To send it anyway: curlew -k, or the line `# Certificate: any` in the request" }
     text.clone()
 }
 
+/// What is wrong with a certificate.
+priv fn distrust(text: str) -> str {
+    for (sign, words) in [
+        ("Expired", "the server's certificate is out of date"), ("NotYetValid", "the server's certificate isn't valid yet. Is this machine's clock right?"),
+        ("NameMismatch", "the server's certificate is for another name"),
+        ("UnknownIssuer", "this machine doesn't know who signed the server's certificate"), ("CaAsLeaf", "this machine doesn't know who signed the server's certificate"),
+    ] { if text.contains(sign) { return words.clone() } }
+    "the server's certificate isn't trusted ($text)"
+}
+
 test "TLS trouble is explained" {
-    assert plain("GET https://x/: tls handshake: Error.Alert { code: 70, at: Phase.ServerHello }").ends_with("which Curlew needs")
+    assert plain("GET https://x/: tls protocol: no version: x").ends_with("a safe kind of TLS 1.2")
+    assert plain("GET https://x/: tls bad certificate: Error.Cert { fault: CertError.Expired, depth: 0 }").contains("out of date. To send it anyway: curlew -k")
     assert plain("GET https://x/: tls handshake: Error.Io { fault: /system/etc/security/cacerts: No such file or directory }").contains("ca-certificates")
-    assert plain("GET https://x/: tls bad certificate: Error.Cert { fault: A }") == "GET https://x/: the server's certificate isn't trusted (bad certificate: Error.Cert { fault: A })"
+    assert plain("GET https://x/: tls bad certificate: Error.Cert { fault: A }") .starts_with("GET https://x/: the server's certificate isn't trusted (bad certificate: Error.Cert { fault: A })")
+    assert plain("GET https://x/: tls hostname mismatch: Error.Cert { fault: CertError.NameMismatch, depth: 0 }").contains("for another name")
     assert plain("GET http://x/: connect: Connection refused") == "GET http://x/: connect: Connection refused"
 }
 
@@ -160,7 +174,10 @@ priv fn next_of(r: curlew.request.Request, status: u64, to: str) -> Option<curle
     let .Ok(next) = try http.resolve_location(base, to) else { return .None }
     if base.scheme is .Https && next.scheme is .Http { return .None }
     let n = curlew.request.Request { url: http.url_text(next), ..r.clone() }
-    if !http.same_origin(base, next) { n.headers.retain { h => !is_private(h.0) } }
+    if !http.same_origin(base, next) {
+        n.headers.retain { h => !is_private(h.0) }
+        n.any = false
+    }
     if http.redirects_to_get(status.to_u16(), method(r.method)) {
         n.method = "GET"
         n.body = ""
