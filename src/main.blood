@@ -35,6 +35,8 @@ priv fn complete(mut r: curlew.request.Request, s: curlew.store.Store, l: curlew
     curlew.items.apply(mut r, items, l.form)?
     if !l.auth.is_empty() { r.set_header("Authorization", l.auth) }
     if l.any { r.set_header(curlew.secure.CERTIFICATE, "any") }
+    if l.two { r.set_header(curlew.secure.HTTP, "2") }
+    if !l.proxy.is_empty() { r.set_header(curlew.proxy.LINE, l.proxy) }
 }
 
 /// This session's variables: the environment's, then the ones from `--var`.
@@ -195,6 +197,7 @@ fn start(l: curlew.cli.Line) -> u8 needs { std.sys.Process, http.Client, http.Cl
 }
 
 pub fn main() -> u8 {
+    let proxies = provide { std.sys.Host } { curlew.proxy.from_env() }
     provide {
         std.sys.Host,
         std.os.Libc,
@@ -204,7 +207,7 @@ pub fn main() -> u8 {
         std.tasks.PoolTasks,
         curlew.send.Lookup,
         http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 262_144 }),
-        curlew.secure.Secure,
+        curlew.secure.Secure(proxies),
         http.Client.Decompress(curlew.send.MOST_BYTES),
     } {
         try { start(curlew.cli.read(std.os.args())?)? } catch {

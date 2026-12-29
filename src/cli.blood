@@ -35,6 +35,8 @@ pub const HELP: str = """
           --curl           print the request as a cURL command instead of sending it
       -L, --follow         follow redirects
       -k, --insecure       take any certificate, for a server of your own
+      -x, --proxy URL      go through a proxy: http://proxy:3128 or socks5://proxy:1080
+          --http2          ask for HTTP/2
       -t, --timeout SEC    give up after this long (30)
       -b, --body           print only the body (the default when piped)
       -i, --include        print the status and headers too (the default in a terminal)
@@ -57,6 +59,8 @@ pub struct Line {
     curl: bool = false
     follow: bool = false
     any: bool = false
+    two: bool = false
+    proxy: str = ""
     timeout_s: u64 = 30
     body: bool = false
     include: bool = false
@@ -89,7 +93,7 @@ pub fn read(args: Vec<str>) -> Line fails { curlew.request.Problem } {
 
 priv fn takes_value(option: str) -> bool {
     match option {
-        "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" => true,
+        "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" | "-x" | "--proxy" => true,
         _ => false,
     }
 }
@@ -100,6 +104,7 @@ priv fn set_switch(mut l: Line, option: str) fails { curlew.request.Problem } {
         "--curl" => l.curl = true,
         "-L" | "--follow" => l.follow = true,
         "-k" | "--insecure" => l.any = true,
+        "--http2" => l.two = true,
         "-b" | "--body" => l.body = true,
         "-i" | "--include" => l.include = true,
         "-m" | "--markdown" => l.readable = true,
@@ -122,6 +127,7 @@ priv fn set_value(mut l: Line, option: str, value: str) fails { curlew.request.P
         "--bearer" => l.auth = "Bearer $value",
         "--basic" => l.auth = curlew.curl.basic(value),
         "--save" => l.save = value.clone(),
+        "-x" | "--proxy" => l.proxy = value.clone(),
         "--junit" => l.junit = value.clone(),
         _ => {
             l.timeout_s = std.num.parse_u64(value) ?? 0

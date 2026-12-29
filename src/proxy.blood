@@ -1,0 +1,219 @@
+/// Proxies: which one a request takes, and the way through it.
+///
+/// The usual variables name them: `https_proxy`, `http_proxy`, `all_proxy`, and `no_proxy` for places that need none.
+/// `-x` or the line `# Proxy: ...` in a request comes first, and `none` there means a direct connection.
+namespace curlew.proxy
+
+/// The line of a request's file, and the header that carries it to the connection. The header never leaves.
+pub const LINE: str = "# Proxy"
+pub const HEADER: str = "Curlew-Proxy"
+
+/// `login` is `name:password` or empty.
+pub struct Proxy { socks: bool, host: str, port: u16, login: str }
+
+/// What the environment says.
+pub struct Proxies { http: str = "", https: str = "", none: str = "" }
+
+pub fn from_env() -> Proxies needs { std.sys.Env } {
+    let all = named("all_proxy")
+    let (http, https) = (named("http_proxy"), named("https_proxy"))
+    Proxies { http: if http.is_empty() { all.clone() } else { http }, https: if https.is_empty() { all } else { https }, none: named("no_proxy") }
+}
+
+priv fn named(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? std.sys.Env.var(curlew.request.upper(name)) ?? "" }
+
+/// `proxy:3128`, `http://name:password@proxy:3128` or `socks5://proxy`.
+pub fn read(text: str) -> Proxy fails { curlew.request.Problem } {
+    let bad = curlew.request.problem("This isn't a proxy's address: ${hidden(text)}. It looks like http://proxy:3128 or socks5://proxy:1080")
+    let at = text.find("://") ?? text.len()
+    let kind = if at < text.len() { curlew.request.lower(text[..at]) } else { "http" }
+    let socks = match kind {
+        "http" => false,
+        "socks5" | "socks5h" | "socks" => true,
+        "https" => fail curlew.request.problem("Curlew can't talk to a proxy over HTTPS yet: ${hidden(text)}"),
+        _ => fail bad,
+    }
+    let rest = if at < text.len() { text[at + 3..].clone() } else { text.clone() }
+    rest = rest[..rest.find("/") ?? rest.len()].clone()
+    let login = ""
+    if (try rest.rfind("@")) is .Ok(end) {
+        std.url.decode_component(rest[..end], mut login) catch { std.Malformed { .. } => fail bad }
+        rest = rest[end + 1..].clone()
+    }
+    // An address of version 6 has colons, too, between brackets
+    let colon = if (try rest.rfind(":")) is .Ok(i) && !rest[i..].contains("]") { i } else { rest.len() }
+    let host = rest[..colon].clone()
+    let port = if colon == rest.len() { if socks { 1080 } else { 8080 } } else { std.text.parse_u64(rest[colon + 1..]) ?? 0 }
+    if host.is_empty() || host.contains(" ") || port == 0 || port > 65_535 { fail bad }
+    Proxy { socks, host, port: port.to_u16(), login }
+}
+
+/// The address without its password, for messages.
+priv fn hidden(text: str) -> str {
+    let .Ok(end) = try text.rfind("@") else { return text.clone() }
+    let from = if (try text.find("://")) is .Ok(i) { i + 3 } else { 0 }
+    "${text[..from]}...${text[end..]}"
+}
+
+/// Whether `no_proxy` has this host. `x.dev` also means everything below it.
+priv fn is_exempt(none: str, host: str) -> bool {
+    let h = curlew.request.lower(host)
+    for one in none.split(",") {
+        let o = curlew.request.lower(one.trim())
+        if o == "*" { return true }
+        let bare = if o.starts_with("*.") { o[2..].clone() } else if o.starts_with(".") { o[1..].clone() } else { o }
+        if !bare.is_empty() && (h == bare || h.ends_with(".$bare")) { return true }
+    }
+    false
+}
+
+priv fn is_here(host: str) -> bool {
+    let h = curlew.request.lower(host)
+    h == "localhost" || h.ends_with(".localhost") || h.starts_with("127.") || h == "::1" || h == "[::1]"
+}
+
+/// The proxy for a request. `own` is what the request itself says.
+pub fn pick(all: Proxies, own: str, u: http.Url) -> Option<Proxy> fails { curlew.request.Problem } {
+    let word = own.trim().clone()
+    if curlew.request.lower(word) == "none" { return .None }
+    if !word.is_empty() { return .Some(read(word)?) }
+    let text = if u.scheme is .Https { all.https.clone() } else { all.http.clone() }
+    // This machine is never behind a proxy
+    if text.trim().is_empty() || is_here(u.host) || is_exempt(all.none, u.host) { return .None }
+    .Some(read(text.trim())?)
+}
+
+pub fn Proxy.name(p: Proxy) -> str { "${p.host}:${p.port}" }
+
+/// The header that lets us in, or nothing.
+pub fn Proxy.pass(p: Proxy) -> str { if p.login.is_empty() { "" } else { "Proxy-Authorization: ${curlew.curl.basic(p.login)}\r\n" } }
+
+// ---------------------------------------------------------------- the way through
+
+/// What went wrong on the way; `late` when the time was over.
+pub struct Closed { text: str, late: bool = false }
+
+priv fn wait(fd: std.os.Fd, until: u64) needs { std.sys.Poll, std.sys.Clock } fails { Closed } {
+    let p = std.sys.Poll.open() catch { e => fail Closed { text: e.kind.message() } }
+    defer { let _ = (try std.sys.Poll.close(mut p)).is_ok() }
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { e => fail Closed { text: e.kind.message() } }
+    let events: Vec<std.sys.PollEvent> = []
+    let now = std.sys.Clock.now()
+    let left = if until > now { std.num.min(until - now, 3_600_000_000_000) } else { 0 }
+    let n = std.sys.Poll.wait(mut p, mut events, .Some(left)) catch { e => fail Closed { text: e.kind.message() } }
+    if n == 0 { fail Closed { text: "no answer", late: true } }
+}
+
+/// Reads until `rx` has `n` bytes, and no more: what follows belongs to the server behind the proxy.
+priv fn fill(fd: std.os.Fd, mut rx: std.bytes.Bytes, n: u64, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Closed } {
+    while rx.len() < n {
+        wait(fd, until)?
+        let got = std.sys.Net.recv_upto(fd, mut rx, n - rx.len()) catch { e => fail Closed { text: e.kind.message() } }
+        if got == 0 { fail Closed { text: "it hung up" } }
+    }
+}
+
+priv fn tell(fd: std.os.Fd, data: [u8]) needs { std.sys.Net } fails { Closed } { std.sys.Net.send(fd, data) catch { e => fail Closed { text: e.kind.message() } } }
+
+/// Asks the proxy for a line to `host`. Everything after this is between us and the server.
+pub fn Proxy.pass_through(p: Proxy, fd: std.os.Fd, host: str, port: u16, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Closed } {
+    if p.socks { return p.through_socks(fd, host, port, until)? }
+    let to = "${if host.contains(":") && !host.starts_with("[") { "[$host]" } else { host }}:$port"
+    tell(fd, std.bytes.of_str("CONNECT $to HTTP/1.1\r\nHost: $to\r\n${p.pass()}\r\n"))?
+    let rx = std.bytes.Bytes.new()
+    // One by one, so that nothing of the server's is taken
+    while !rx.view_of().ends_with(b"\r\n\r\n") {
+        if rx.len() > 16_384 { fail Closed { text: "its answer is too long" } }
+        let next = rx.len() + 1
+        fill(fd, mut rx, next, until)?
+    }
+    let h = http.parse_reply_head(rx.view_of(), true) catch { _ => fail Closed { text: "its answer isn't HTTP" } }
+    if h.status == 407 { fail Closed { text: if p.login.is_empty() { "it wants a name and a password: http://name:password@${p.name()}" } else { "it doesn't accept the name and the password" } } }
+    if h.status < 200 || h.status > 299 { fail Closed { text: "it said ${h.status}" } }
+}
+
+priv fn Proxy.through_socks(p: Proxy, fd: std.os.Fd, host: str, port: u16, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Closed } {
+    let rx = std.bytes.Bytes.new()
+    let hello: Vec<u8> = if p.login.is_empty() { [5, 1, 0] } else { [5, 2, 0, 2] }
+    tell(fd, hello)?
+    fill(fd, mut rx, 2, until)?
+    if rx.byte(0) != 5 { fail Closed { text: "it isn't a SOCKS5 proxy" } }
+    if rx.byte(1) == 2 && !p.login.is_empty() {
+        let colon = p.login.find(":") ?? p.login.len()
+        let (name, word) = (p.login[..colon].clone(), p.login[std.num.min(colon + 1, p.login.len())..].clone())
+        if name.len() > 255 || word.len() > 255 { fail Closed { text: "the name or the password is too long" } }
+        let out = std.bytes.Bytes.new()
+        out.push_byte(1)
+        for one in [name, word] {
+            out.push_byte(one.len().to_u8())
+            out.push_str(one)
+        }
+        tell(fd, out.view_of())?
+        rx.clear()
+        fill(fd, mut rx, 2, until)?
+        if rx.byte(1) != 0 { fail Closed { text: "it doesn't accept the name and the password" } }
+    } else if rx.byte(1) != 0 { fail Closed { text: "it wants a name and a password: socks5://name:password@${p.name()}" } }
+    // The proxy looks the name up, so it doesn't leave this machine another way
+    let bare = if host.starts_with("[") { host[1..host.len() - 1].clone() } else { host.clone() }
+    if bare.len() > 255 { fail Closed { text: "the server's name is too long" } }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([5, 1, 0])
+    match http.parse_ip(bare) {
+        .Some(.V4 { addr }) => {
+            out.push_byte(1)
+            out.push_u32_be(addr)
+        }
+        .Some(.V6 { hi, lo }) => {
+            out.push_byte(4)
+            out.push_u64_be(hi)
+            out.push_u64_be(lo)
+        }
+        .None => {
+            out.push_byte(3)
+            out.push_byte(bare.len().to_u8())
+            out.push_str(bare)
+        }
+    }
+    out.push_u16_be(port)
+    tell(fd, out.view_of())?
+    rx.clear()
+    fill(fd, mut rx, 5, until)?
+    if rx.byte(0) != 5 { fail Closed { text: "it isn't a SOCKS5 proxy" } }
+    if rx.byte(1) != 0 {
+        fail Closed { text: match rx.byte(1) { 2 => "it doesn't allow this server", 3 => "it can't reach the network", 4 => "it can't reach the server", 5 => "the server turned it down", 6 => "the server is too far away", _ => "it said no (${rx.byte(1)})" } }
+    }
+    // It also says which address it used
+    let rest: u64 = match rx.byte(3) { 1 => 10, 4 => 22, 3 => 7 + rx.byte(4).to_u64(), _ => fail Closed { text: "its answer makes no sense" } }
+    fill(fd, mut rx, rest, until)?
+}
+
+// ---------------------------------------------------------------- tests
+
+test "a proxy's address is read, and a password never shown" {
+    let p = read("http://ada:p%40ss@proxy.dev:3128/")?
+    assert !p.socks && p.host == "proxy.dev" && p.port == 3128 && p.login == "ada:p@ss" && p.pass().starts_with("Proxy-Authorization: Basic ")
+    assert read("proxy")?.port == 8080 && read("SOCKS5h://[::1]")?.port == 1080 && read("socks5://[::1]:9")?.host == "[::1]"
+    for bad in ["", "http://", "ftp://x", "https://x", "x:0", "x:99999", "x:y", "http://ada:secret@"] {
+        let r = try read(bad)
+        assert r is .Err(e) && !e.text.contains("secret")
+    }
+}
+
+priv fn to(all: Proxies, url: str, own: str) -> str {
+    let .Ok(u) = try http.parse_url(url) else { return "?" }
+    let found: Option<Option<Proxy>> = try pick(all, own, u)
+    if found is .Some(.Some(p)) { p.name() } else { "" }
+}
+
+test "the environment, the request and exceptions decide together" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HTTPS_PROXY", "http://a:1")
+        std.sys.Env.Test.set("all_proxy", "socks5://b:2")
+        std.sys.Env.Test.set("no_proxy", "x.dev, .y.dev")
+        let all = from_env()
+        assert to(all, "https://z.dev/", "") == "a:1" && to(all, "http://z.dev/", "") == "b:2"
+        assert to(all, "https://x.dev/", "") == "" && to(all, "https://a.x.dev/", "") == "" && to(all, "https://b.y.dev/", "") == "" && to(all, "https://ax.dev/", "") == "a:1"
+        assert to(all, "https://z.dev/", "none") == "" && to(all, "https://x.dev/", "c:3") == "c:3"
+        assert to(all, "http://localhost:3000/", "") == "" && to(all, "http://127.0.0.1/", "") == "" && to(all, "http://localhost/", "c:3") == "c:3"
+    }
+}

@@ -17,7 +17,7 @@ pub fn head(a: curlew.send.Answer, tty: bool) -> std.bytes.Bytes {
         for h in a.hops { out.push_bytes(curlew.paint.safe(std.bytes.of_str("${h.status} ${h.url}"))); out.push_str("\n") }
     }
     if tty { out.push_str("${curlew.paint.status_color(a.status)}${curlew.paint.BOLD}") }
-    out.push_str("HTTP ${a.status}")
+    out.push_str("HTTP${if a.two { "/2" } else { "" }} ${a.status}")
     if tty { out.push_str("${curlew.paint.RESET}${curlew.paint.DIM}") }
     out.push_str("  ${curlew.paint.time(a.ms)}  ${curlew.paint.size(a.size)}\n")
     for h in a.headers {

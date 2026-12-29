@@ -136,16 +136,28 @@ pub fn App.shift_lines(mut a: App, back: bool) {
     a.sheet.go(from + text.len(), true)
 }
 
-/// The request takes any certificate, or only trusted ones again. It's a line of the request, so it's saved with it.
-pub fn App.turn_certificate(mut a: App) {
+/// Adds a line that is a wish of the request, or takes it away again. It's saved with it.
+priv fn App.turn_wish(mut a: App, name: str, value: str) -> bool {
     let (heads, body) = parts_of(a.request_text())
-    let lines = [l.clone() for l in heads.lines() if !curlew.request.lower(l).starts_with("# certificate:")]
+    let low = "${curlew.request.lower(name)}:"
+    let lines = [l.clone() for l in heads.lines() if !curlew.request.lower(l).starts_with(low)]
     let on = lines.len() == [l.clone() for l in heads.lines()].len()
-    if on { lines.push("${curlew.secure.CERTIFICATE}: any") }
+    if on { lines.push("$name: $value") }
     a.put(joined(std.text.join(lines, "\n"), body))
     a.fresh()
-    a.say(if on { "This request takes any certificate. Only for servers of your own" } else { "Only trusted certificates again" })
     a.touch_all()
+    on
+}
+
+/// The request takes any certificate, or only trusted ones again.
+pub fn App.turn_certificate(mut a: App) {
+    let on = a.turn_wish(curlew.secure.CERTIFICATE, "any")
+    a.say(if on { "This request takes any certificate. Only for servers of your own" } else { "Only trusted certificates again" })
+}
+
+pub fn App.turn_two(mut a: App) {
+    let on = a.turn_wish(curlew.secure.HTTP, "2")
+    a.say(if on { "This request asks for HTTP/2" } else { "This request uses HTTP/1.1 again" })
 }
 
 /// Switches the header line at the caret off, or on again.

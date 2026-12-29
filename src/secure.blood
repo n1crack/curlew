@@ -1,21 +1,33 @@
 /// HTTPS for servers that Blood's client can't reach: those without TLS 1.3, and those whose certificate nobody signed.
+/// Also the way through a proxy, and HTTP/2.
 ///
-/// `Secure` sits on top of that client. It passes everything on, and steps in when a server turns TLS 1.3 down before
-/// anything was sent. Then it sends the request once more over TLS 1.2, on a connection of its own.
+/// `Secure` sits on top of that client. It passes everything on, and steps in when a request needs one of these, or when a
+/// server turns TLS 1.3 down before anything was sent. Then the request goes over a connection of its own.
 namespace curlew.secure
 
-/// A header that never leaves: the user takes any certificate for this request.
+/// Headers that never leave: the user takes any certificate for this request, or asks for HTTP/2.
+/// The second is also in an answer that came that way.
 pub const ANY: str = "Curlew-Any-Certificate"
+pub const TWO: str = "Curlew-Http2"
 
-/// The same wish in a request's file: `# Certificate: any`.
+/// The same wishes in a request's file: `# Certificate: any` and `# HTTP: 2`.
 pub const CERTIFICATE: str = "# Certificate"
+pub const HTTP: str = "# HTTP"
+
+pub fn is_own(name: str) -> bool { [ANY, TWO, curlew.proxy.HEADER].find_index({ n => std.text.eq_ignore_ascii_case(n, name) }).is_some() }
 
 pub fn takes_any(r: curlew.request.Request) -> bool { curlew.request.lower((r.header(CERTIFICATE) ?? "").trim()) == "any" }
+pub fn wants_two(r: curlew.request.Request) -> bool { (r.header(HTTP) ?? "").trim().starts_with("2") }
+
+/// One request over HTTP/2.
+priv struct Two { conn: http.H2Conn, id: u32, tx: std.bytes.Bytes }
 
 /// An answer whose body is still coming.
 priv struct Open {
     id: u32
     talk: curlew.tls12.Talk
+    /// Empty, or the one it is when it's HTTP/2.
+    two: Vec<Two> = []
     framing: http.BodyFraming
     /// What came and nobody took yet.
     rest: std.bytes.Bytes
@@ -37,16 +49,11 @@ priv struct State {
 
 priv fn failed(method: http.Method, url: str, move kind: http.RequestError) -> http.ClientError { http.ClientError.Request { method, url: url.clone(), kind } }
 
-/// The words of `tls12` in the place where Blood's client has its own.
-priv fn troubled(method: http.Method, url: str, b: curlew.tls12.Broken, phase: http.TimeoutPhase) -> http.ClientError {
-    failed(method, url, if b.late { .Timeout { phase } } else { .Tls { kind: .Protocol, detail: b.text.clone() } })
-}
-
 /// The server answered the first message with a no, or not at all. Nothing of the request was sent by then.
+priv fn is_turned_down(detail: str) -> bool { detail.contains("Phase.ServerHello") && (detail.contains("code: 70") || detail.contains("code: 40") || detail.contains("Truncated")) }
+
 priv fn turned_down(e: http.ClientError) -> bool {
-    if e is .Request { kind: .Tls { detail, .. }, .. } {
-        return detail.contains("Phase.ServerHello") && (detail.contains("code: 70") || detail.contains("code: 40") || detail.contains("Truncated"))
-    }
+    if e is .Request { kind: .Tls { detail, .. }, .. } { return is_turned_down(detail) }
     false
 }
 
@@ -57,17 +64,27 @@ priv fn cut_off(method: http.Method, url: str, b: curlew.tls12.Broken, phase: ht
 
 priv fn at_most(ms: u64) -> u64 needs { std.sys.Clock } { if ms == 0 { std.u64.MAX } else { std.sys.Clock.now() + ms * 1_000_000 } }
 
+/// The host, with its port when it isn't the usual one.
+priv fn site_of(u: http.Url) -> str {
+    let host = if u.host.contains(":") && !u.host.starts_with("[") { "[${u.host}]" } else { u.host.clone() }
+    if u.port == (if u.scheme is .Https { 443 } else { 80 }) { host } else { "$host:${u.port}" }
+}
+
+/// Headers that follow from the connection and the body, and our own.
+priv fn is_kept_back(name: str) -> bool {
+    is_own(name) || ["connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "proxy-connection"].find_index({ n => n == curlew.request.lower(name) }).is_some()
+}
+
 /// The request as it goes over the wire.
-priv fn head(q: http.ClientRequest, u: http.Url, size: u64) -> std.bytes.Bytes {
+/// `via` is the proxy that takes it as it is and passes it on, which needs the whole address.
+priv fn head(q: http.ClientRequest, u: http.Url, size: u64, via: Option<curlew.proxy.Proxy>) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
-    b.push_str("${q.method.name()} ${u.target} HTTP/1.1\r\n")
-    if !q.headers.contains("Host") {
-        let host = if u.host.contains(":") && !u.host.starts_with("[") { "[${u.host}]" } else { u.host.clone() }
-        b.push_str("Host: $host${if u.port == 443 { "" } else { ":${u.port}" }}\r\n")
-    }
+    let site = site_of(u)
+    b.push_str("${q.method.name()} ${if via.is_some() { "http://$site" } else { "" }}${u.target} HTTP/1.1\r\n")
+    if !q.headers.contains("Host") { b.push_str("Host: $site\r\n") }
+    if via is .Some(p) { b.push_str(p.pass()) }
     for h in q.headers.entries() {
-        // These follow from the connection and the body
-        if ["connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", curlew.request.lower(ANY)].find_index({ n => n == curlew.request.lower(h.name) }).is_some() { continue }
+        if is_kept_back(h.name) { continue }
         b.push_str("${h.name}: ")
         b.push_bytes(h.value)
         b.push_str("\r\n")
@@ -77,32 +94,105 @@ priv fn head(q: http.ClientRequest, u: http.Url, size: u64) -> std.bytes.Bytes {
     b
 }
 
-/// A connection to one of the server's addresses.
-priv fn dial(q: http.ClientRequest, u: http.Url, until: u64) -> http.Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.ClientError } {
-    let all = http.HostLookup.resolve(u.host) catch { _ => fail failed(q.method, q.url, .Dns { host: u.host.clone(), detail: "no address" }) }
+/// A connection to one of a server's addresses.
+fn dial(host: str, port: u16, until: u64) -> std.os.Fd needs { std.sys.Net, std.sys.Clock, http.HostLookup } fails { http.RequestError } {
+    let all = http.HostLookup.resolve(host) catch { _ => fail http.RequestError.Dns { host: host.clone(), detail: "no address" } }
     let why = "no address"
     for one in all {
-        let addr = std.sys.SocketAddr.parse_ip(one, u.port) catch { std.Malformed { .. } => continue }
+        let addr = std.sys.SocketAddr.parse_ip(one, port) catch { std.Malformed { .. } => continue }
         let now = std.sys.Clock.now()
-        if now >= until { fail failed(q.method, q.url, .Timeout { phase: .Connect }) }
+        if now >= until { fail http.RequestError.Timeout { phase: .Connect } }
         let left = std.num.min(until - now, 3_600_000_000_000)
-        let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: (left / 1_000_000_000).to_i64(), nsec: (left % 1_000_000_000).to_i64() })) catch { std.sys.IoError { kind, .. } => {
+        return std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: (left / 1_000_000_000).to_i64(), nsec: (left % 1_000_000_000).to_i64() })) catch { std.sys.IoError { kind, .. } => {
             why = kind.message()
             continue
         } }
-        return http.Socket.from_fd(move fd) catch { std.sys.IoError { kind, .. } => fail failed(q.method, q.url, .Connect { detail: kind.message() }) }
     }
-    fail failed(q.method, q.url, .Connect { detail: why })
+    fail http.RequestError.Connect { detail: why }
 }
 
-/// Sends the request and reads until the body begins.
-priv fn ask(mut t: curlew.tls12.Talk, q: http.ClientRequest, u: http.Url, until: u64) -> (http.ReplyHead, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
-    let body: Vec<u8> = match q.body {
+/// How to get to a server.
+pub struct How { any: bool = false, old: bool = false, two: bool = false, proxy: Option<curlew.proxy.Proxy> = Option.None, tunnel: bool = true }
+
+/// A line to the server, through the proxy when there is one.
+priv fn reach(u: http.Url, how: How, until: u64) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.RequestError } {
+    let .Some(p) = how.proxy else { return dial(u.host, u.port, until)? }
+    let fd = dial(p.host, p.port, until) catch {
+        http.RequestError.Connect { detail } => fail http.RequestError.Connect { detail: "the proxy ${p.name()}: $detail" },
+        http.RequestError.Dns { .. } => fail http.RequestError.Connect { detail: "the proxy ${p.name()} has no address" },
+        e => fail e,
+    }
+    if how.tunnel {
+        p.pass_through(fd, u.host, u.port, until) catch { curlew.proxy.Closed { text, late } => {
+            std.sys.Net.close_quiet(move fd)
+            fail if late { http.RequestError.Timeout { phase: .Connect } } else { http.RequestError.Connect { detail: "the proxy ${p.name()}: $text" } }
+        } }
+    }
+    fd
+}
+
+/// TLS 1.3 with Blood's library.
+priv fn newer(move fd: std.os.Fd, host: str, two: bool, until: u64) -> http.Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { tls.Error } {
+    let bare = if host.starts_with("[") { host[1..host.len() - 1].clone() } else { host.clone() }
+    let ready = try {
+        let name = tls.ServerName.parse(bare) catch { _ => fail tls.Error.Cert { fault: .NameMismatch, depth: 0 } }
+        (name, tls.TrustStore.system()?, std.sys.Random.bytes(32) catch { _ => fail tls.Error.Protocol { rule: .InternalError, at: .ClientHello } })
+    } catch { e => {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    } }
+    let (server_name, roots, seed) = ready
+    std.sys.Net.set_nonblocking(fd, true) catch { e => {
+        std.sys.Net.close_quiet(move fd)
+        fail tls.Error.Io { fault: e }
+    } }
+    let hs = tls.io.Handshake.client_manual(tls.ClientConfig { server_name, roots, alpn: if two { ["h2", "http/1.1"] } else { ["http/1.1"] } }, move fd, tls.array32(seed), std.sys.Clock.wall())
+    http.Socket.handshake(move hs, until) catch {
+        std.sys.IoError { path, kind } => fail tls.Error.Io { fault: std.sys.IoError { path, kind } },
+        e => fail e,
+    }
+}
+
+/// A connection for one request, and whether it speaks HTTP/2.
+pub fn connect(u: http.Url, how: How, until: u64) -> (curlew.tls12.Talk, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.RequestError } {
+    let plain = !(u.scheme is .Https)
+    if plain || !(how.any || how.old) {
+        let fd = reach(u, how, until)?
+        if plain {
+            let sock = http.Socket.from_fd(move fd) catch { std.sys.IoError { kind, .. } => fail http.RequestError.Connect { detail: kind.message() } }
+            // Nobody can ask here, so the user has to know
+            return (curlew.tls12.over(move sock), how.two)
+        }
+        match try newer(move fd, u.host, how.two, until) {
+            .Ok(sock) => {
+                let two = sock.alpn() == Option.Some("h2")
+                return (curlew.tls12.over(move sock), two)
+            }
+            .Err(e) => {
+                let words = "$e"
+                if words.contains("TimedOut") { fail http.RequestError.Timeout { phase: .Connect } }
+                if !is_turned_down(words) { fail http.RequestError.Tls { kind: .Protocol, detail: words } }
+            }
+        }
+    }
+    let fd = reach(u, how, until)?
+    let sock = http.Socket.from_fd(move fd) catch { std.sys.IoError { kind, .. } => fail http.RequestError.Connect { detail: kind.message() } }
+    let t = curlew.tls12.start(move sock, u.host, how.any, until) catch { b => fail if b.late { http.RequestError.Timeout { phase: .Connect } } else { http.RequestError.Tls { kind: .Protocol, detail: b.text.clone() } } }
+    (t, false)
+}
+
+priv fn body_of(q: http.ClientRequest) -> Vec<u8> {
+    match q.body {
         .Empty => [],
         .Bytes { data } => data.clone(),
         .Text { data } | .Json { data } => std.bytes.of_str(data),
     }
-    let out = head(q, u, body.len())
+}
+
+/// Sends the request and reads until the body begins.
+priv fn ask(mut t: curlew.tls12.Talk, q: http.ClientRequest, u: http.Url, via: Option<curlew.proxy.Proxy>, until: u64) -> (http.ReplyHead, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let body = body_of(q)
+    let out = head(q, u, body.len(), via)
     out.push_bytes(body)
     t.write(out.view_of(), until) catch { b => fail cut_off(q.method, q.url, b, .Header) }
     let came = std.bytes.Bytes.new()
@@ -130,25 +220,136 @@ priv fn headers_of(text: str) -> http.ClientHeaders {
     h
 }
 
-/// The request over TLS 1.2.
-priv fn older(cap: http.BodyMintCap, state: std.sync.Mutex<State>, q: http.ClientRequest, u: http.Url, any: bool) -> http.OpenedResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.ClientError } {
+/// The request on a connection of its own.
+priv fn alone(cap: http.BodyMintCap, state: std.sync.Mutex<State>, q: http.ClientRequest, u: http.Url, how: How) -> http.OpenedResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.ClientError } {
     let total = at_most(q.timeout.total_ms)
-    let first = std.num.min(total, at_most(q.timeout.connect_ms))
-    let sock = dial(q, u, first)?
-    let t = curlew.tls12.start(move sock, u.host, any, first) catch { b => fail troubled(q.method, q.url, b, .Connect) }
-    let (h, rest) = ask(mut t, q, u, std.num.min(total, at_most(q.timeout.headers_ms))) catch { e => {
-        t.close()
+    // An HTTP proxy passes a plain request on by itself
+    let via: Option<curlew.proxy.Proxy> = if how.proxy is .Some(p) && !p.socks && !(u.scheme is .Https) && !how.two { .Some(p.clone()) } else { .None }
+    let (t, two) = connect(u, How { tunnel: via.is_none(), ..how.clone() }, std.num.min(total, at_most(q.timeout.connect_ms))) catch { e => fail failed(q.method, q.url, e) }
+    let until = std.num.min(total, at_most(q.timeout.headers_ms))
+    let o = Open { id: 0, talk: move t, framing: .UntilClose, rest: std.bytes.Bytes.new(), most: q.max_response_bytes, until: total, idle: q.timeout.idle_ms, method: q.method, url: q.url.clone() }
+    let found = try { if two { o.ask_two(q, u, until)? } else {
+        let (h, rest) = ask(mut o.talk, q, u, via, until)?
+        o.framing = h.framing
+        o.rest = rest
+        (h.status, headers_of(h.headers))
+    } } catch { e => {
+        let Open { talk, .. } = move o
+        talk.close()
         fail e
     } }
-    let o = Open { id: 0, talk: move t, framing: h.framing, rest: move rest, most: q.max_response_bytes, until: total, idle: q.timeout.idle_ms, method: q.method, url: q.url.clone() }
+    let (status, headers) = found
     let id = std.sync.Mutex.with(state, { mut s => {
         o.id = s.next
         s.next += 1
         s.open.push(move o)
         s.next - 1
     } })
-    http.OpenedResponse.new(h.status, headers_of(h.headers), http.BodyHandle.mint(cap, id, 1))
+    http.OpenedResponse.new(status, headers, http.BodyHandle.mint(cap, id, 1))
 }
+
+// ---------------------------------------------------------------- HTTP/2
+
+priv fn rule(code: http.H2Code) -> str {
+    match code { .FlowControl => "flow control", .Compression => "compression", .EnhanceYourCalm => "too much at once", .StreamClosed => "a closed stream", .FrameSize => "frame size", .RefusedStream => "refused", _ => "protocol" }
+}
+
+priv fn Open.sort(o: Open, e: http.H2Error) -> http.ClientError { failed(o.method, o.url, .Transport { detail: "HTTP/2: the server broke a rule (${rule(e.code)})" }) }
+
+/// What the connection wants to say goes out.
+priv fn Open.push_two(mut o: Open, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    if o.two[0].tx.is_empty() { return }
+    let out = std.mem.replace(mut o.two[0].tx, std.bytes.Bytes.new())
+    o.talk.write(out.view_of(), until) catch { b => fail cut_off(o.method, o.url, b, .Header) }
+}
+
+/// The next thing that concerns our request. Nothing when the server hung up.
+priv fn Open.next_two(mut o: Open, until: u64, phase: http.TimeoutPhase) -> Option<http.H2StreamEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    while true {
+        let at: u64 = 0
+        let src = std.mem.replace(mut o.rest, std.bytes.Bytes.new())
+        let got = try o.two[0].conn.receive_stream(src.view_of(), mut at, mut o.two[0].tx)
+        src.consume(at)
+        o.rest = src
+        // Before it gives up, it says why
+        o.push_two(until)?
+        match move got {
+            .Err(e) => fail o.sort(e),
+            .Ok(.Some(event)) => return .Some(move event),
+            .Ok(.None) => if !(o.talk.read(mut o.rest, until) catch { b => fail cut_off(o.method, o.url, b, phase) }) { return .None },
+        }
+    }
+    .None
+}
+
+priv fn field(name: str, value: str) -> http.H2Field { http.H2Field.new(std.bytes.of_str(name), std.bytes.of_str(value)) }
+
+/// Sends the request and reads until the answer's headers are there.
+priv fn Open.ask_two(mut o: Open, q: http.ClientRequest, u: http.Url, until: u64) -> (u16, http.ClientHeaders) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let body = body_of(q)
+    let host = if q.headers.get("Host") is .Some(h) { h } else { site_of(u) }
+    let fields: Vec<http.H2Field> = [field(":method", q.method.name()), field(":scheme", if u.scheme is .Https { "https" } else { "http" }), field(":authority", host), field(":path", u.target)]
+    for h in q.headers.entries() {
+        if is_kept_back(h.name) || std.text.eq_ignore_ascii_case(h.name, "host") { continue }
+        fields.push(http.H2Field.new(std.bytes.of_str(curlew.request.lower(h.name)), h.value))
+    }
+    if !body.is_empty() || q.method is .Post || q.method is .Put || q.method is .Patch { fields.push(field("content-length", "${body.len()}")) }
+    let tx = std.bytes.Bytes.new()
+    let room = std.num.max(body.len() + 1, 8_388_608)
+    // Larger windows than usual, so that a large answer doesn't wait for permission all the time
+    let config = http.H2Config { max_body: q.max_response_bytes, max_send_body: room, max_send_buffered: room, initial_stream_window: 1_048_576, connection_window: 1_048_576, ..http.H2Config.streaming() }
+    let conn = http.H2Conn.open(.Client, config, mut tx)
+    let id = conn.open_stream(move fields, body.is_empty(), mut tx) catch { _ => fail failed(o.method, o.url, .Transport { detail: "HTTP/2 doesn't allow one of the headers" }) }
+    if !body.is_empty() { conn.send_data(id, body, true, mut tx) catch { e => fail o.sort(e) } }
+    o.two.push(Two { conn: move conn, id, tx: move tx })
+    o.push_two(until)?
+    while o.next_two(until, .Header)? is .Some(event) {
+        match move event {
+            .Headers { headers, end_stream, .. } => {
+                let (status, out) = (0u64, http.ClientHeaders.new())
+                for f in headers {
+                    let name = std.text.from_utf8_lossy(f.name)
+                    if name == ":status" { status = std.text.parse_u64(std.text.from_utf8_lossy(f.value)) ?? 0 } else { let _ = (try out.append_bytes(name, f.value)).is_ok() }
+                }
+                let _ = (try out.append_bytes(TWO.clone(), b"1".to_vec())).is_ok()
+                if end_stream { o.framing = .Empty }
+                return (status.to_u16(), out)
+            }
+            .Reset { code, .. } => fail failed(o.method, o.url, .Transport { detail: "HTTP/2: the server stopped the request (code $code)" }),
+            .GoAway { last, code } => if last < id { fail failed(o.method, o.url, .Transport { detail: "HTTP/2: the server doesn't take the request (code $code)" }) },
+            _ => {}
+        }
+    }
+    fail failed(o.method, o.url, .Transport { detail: if u.scheme is .Https { "the server hung up without an answer" } else { "the server hung up. Does it speak HTTP/2 without TLS?" } })
+}
+
+/// The next piece of the body over HTTP/2.
+priv fn Open.read_two(mut o: Open) -> (std.bytes.Bytes, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let out = std.bytes.Bytes.new()
+    if o.framing is .Empty { return (out, true) }
+    while true {
+        let until = std.num.min(o.until, at_most(o.idle))
+        let .Some(event) = o.next_two(until, if o.until <= until { .Total } else { .Idle })? else { fail o.short() }
+        match move event {
+            .Data { bytes, end_stream, .. } => {
+                out.push_bytes(bytes)
+                let id = o.two[0].id
+                if !end_stream && !bytes.is_empty() {
+                    o.two[0].conn.release_stream_capacity(id, bytes.len(), mut o.two[0].tx) catch { e => fail o.sort(e) }
+                    o.push_two(until)?
+                }
+                if end_stream { o.framing = .Empty }
+                if end_stream || !out.is_empty() { return (out, end_stream) }
+            }
+            .Trailers { .. } => return (out, true),
+            .Reset { code, .. } => fail failed(o.method, o.url, .BodyRead { detail: "HTTP/2: the server stopped in the middle (code $code)" }),
+            _ => {}
+        }
+    }
+    (out, true)
+}
+
+// ---------------------------------------------------------------- the body
 
 /// More of what the server sends. False at its end.
 priv fn Open.more(mut o: Open) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
@@ -161,6 +362,12 @@ priv fn Open.short(o: Open) -> http.ClientError { failed(o.method, o.url, .BodyR
 priv fn Open.read(mut o: Open, most: u64) -> http.ClientBodyChunk needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
     let out = std.bytes.Bytes.new()
     let done = false
+    if !o.two.is_empty() {
+        let (part, end) = o.read_two()?
+        o.seen += part.len()
+        if o.seen > o.most { fail failed(o.method, o.url, .BodyRead { detail: "the answer is larger than ${o.most} bytes" }) }
+        return http.ClientBodyChunk { data: part.into_vec(), done: end }
+    }
     match o.framing {
         .Empty => done = true,
         .Sized { len } => {
@@ -213,25 +420,29 @@ priv fn shut(move state: std.sync.Mutex<State>) needs { std.sys.Net, std.sys.Pol
     }
 }
 
-pub layer Secure: http.Client needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+pub layer Secure(proxies: curlew.proxy.Proxies): http.Client needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let cap: http.BodyMintCap = http.next_client_issuer()
     let state: std.sync.Mutex<State> = std.sync.Mutex.new(State {})
     defer shut(move state)
 
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        let any = req.headers.contains(ANY)
         let .Ok(u) = try http.parse_url(req.url) else { return http.Client.open(req)? }
+        let own = if req.headers.get(curlew.proxy.HEADER) is .Some(text) { text } else { "" }
+        let how = How { any: req.headers.contains(ANY), two: req.headers.contains(TWO), proxy: curlew.proxy.pick(proxies, own, u) catch { curlew.request.Problem { text } => fail failed(req.method, req.url, .Connect { detail: text }) } }
+        if how.two || how.proxy.is_some() { return alone(cap, state, req, u, how)? }
         if u.scheme is .Http {
-            if !any { return http.Client.open(req)? }
+            if !how.any && own.is_empty() { return http.Client.open(req)? }
             let q = req.clone()
             q.headers.remove(ANY)
+            q.headers.remove(curlew.proxy.HEADER)
             return http.Client.open(q)?
         }
-        if any { return older(cap, state, req, u, true)? }
+        // `none` as the proxy also comes here
+        if how.any || !own.is_empty() { return alone(cap, state, req, u, how)? }
         let site = "${u.host}:${u.port}"
         if std.sync.Mutex.with(state, { mut s => s.old.contains(site) }) {
             // It may have learned TLS 1.3 since
-            match try older(cap, state, req, u, false) {
+            match try alone(cap, state, req, u, How { old: true }) {
                 .Ok(r) => return r,
                 .Err(e) => {
                     if !(e is .Request { kind: .Tls { .. }, .. }) { fail e }
@@ -243,7 +454,7 @@ pub layer Secure: http.Client needs { http.Client, std.sys.Net, std.sys.Poll, st
             .Ok(r) => return r,
             .Err(e) => if !turned_down(e) { fail e },
         }
-        let r = older(cap, state, req, u, false)?
+        let r = alone(cap, state, req, u, How { old: true })?
         std.sync.Mutex.with(state, { mut s => if !s.old.contains(site) { s.old.push(site) } })
         r
     }

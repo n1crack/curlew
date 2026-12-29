@@ -12,6 +12,9 @@ pub struct Request {
     raw: Vec<u8> = []
     /// The server's certificate can be anybody's.
     any: bool = false
+    /// The proxy it takes, when it says so itself, and whether it asks for HTTP/2.
+    proxy: str = ""
+    two: bool = false
 }
 
 /// What is wrong with the input, in words meant for the user.
@@ -50,7 +53,7 @@ pub fn Request.header(r: Request, name: str) -> Option<str> {
 /// A comment that means something to Curlew. A header that is switched off never has such a name.
 pub fn is_setting(name: str) -> bool {
     let low = lower(name)
-    low == "body-file" || low == "certificate" || low.starts_with("expect-")
+    low == "body-file" || low == "certificate" || low == "proxy" || low == "http" || low.starts_with("expect-")
 }
 
 /// Replaces the header of that name, or adds it.
@@ -199,7 +202,7 @@ pub fn expand(s: str, vars: Vars) -> str fails { Problem } {
 }
 
 pub fn Request.filled(r: Request, vars: Vars) -> Request fails { Problem } {
-    let out = Request { method: r.method.clone(), url: full_url(expand(r.url, vars)?), body: expand(r.body, vars)?, any: curlew.secure.takes_any(r) }
+    let out = Request { method: r.method.clone(), url: full_url(expand(r.url, vars)?), body: expand(r.body, vars)?, any: curlew.secure.takes_any(r), proxy: expand(r.header(curlew.proxy.LINE) ?? "", vars)?, two: curlew.secure.wants_two(r) }
     if r.body.is_empty() && r.header(curlew.upload.BODY_FILE) is .Some(file) { out.file = expand(file, vars)? }
     for h in r.headers {
         if h.0.starts_with("#") { continue }

@@ -6,7 +6,7 @@
 It makes its own certificates with openssl, and puts its own authority in the place of this machine's list for the
 program only, in a mount namespace. Without openssl or unshare it's skipped. Nothing outside the temporary folder changes.
 """
-import http.server, os, random, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
+import base64, http.server, os, random, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
 
 sys.argv, PROGRAM = sys.argv[:1] + sys.argv[2:], os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "curlew")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -227,6 +227,197 @@ class Https(unittest.TestCase):
             with self.subTest(i):
                 code, out, err = self.get(self.between(port, talk), seconds="2")
                 self.assertEqual((code != 0, out), (True, b"")); self.assertTrue(err.startswith("curlew: "), err); self.assertNotIn("panic", err)
+
+    # ------------------------------------------------------------ proxies
+
+    def proxy(self, kind="http", login=b"", answer=None):
+        """A proxy that writes down what it was asked for."""
+        seen, l = [], socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(l.close)
+        def read(c, n):
+            out = b""
+            while len(out) < n:
+                part = c.recv(n - len(out))
+                if not part: raise OSError
+                out += part
+            return out
+        def pipe(a, b):
+            try:
+                while data := a.recv(65536): b.sendall(data)
+            except OSError: pass
+            for s in (a, b):
+                try: s.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+        def one(c):
+            if answer is not None: c.recv(99); c.sendall(answer); return c.close()
+            if kind == "http":
+                head = b""
+                while not head.endswith(b"\r\n\r\n"): head += read(c, 1)
+                seen.append(head)
+                if login and b"Basic " + base64.b64encode(login) not in head: c.sendall(b"HTTP/1.1 407 No\r\n\r\n"); return c.close()
+                method, to = head.split(b" ")[:2]
+                to = to.decode()
+                if method == b"CONNECT": host, port = to.rsplit(":", 1); s = socket.create_connection(("127.0.0.1", int(port))); c.sendall(b"HTTP/1.1 200 Fine\r\nX: y\r\n\r\n")
+                else: s = socket.create_connection(("127.0.0.1", int(to.split("/")[2].rsplit(":", 1)[1]))); s.sendall(head)
+            else:
+                ways = read(c, read(c, 2)[1])
+                if login:
+                    if 2 not in ways: c.sendall(b"\5\xff"); return c.close()
+                    c.sendall(b"\5\2"); read(c, 1); name = read(c, read(c, 1)[0]); word = read(c, read(c, 1)[0])
+                    good = name + b":" + word == login; c.sendall(b"\1" + (b"\0" if good else b"\1"))
+                    if not good: return c.close()
+                else: c.sendall(b"\5\0")
+                how = read(c, 4)[3]
+                host = read(c, 4) if how == 1 else read(c, 16) if how == 4 else read(c, read(c, 1)[0])
+                port = int.from_bytes(read(c, 2), "big"); seen.append((how, host, port))
+                s = socket.create_connection(("127.0.0.1", port)); c.sendall(b"\5\0\0\3\4host\0\1")
+            threading.Thread(target=pipe, args=(s, c), daemon=True).start(); pipe(c, s)
+        def quiet(c):
+            try: one(c)
+            except OSError: c.close()
+        def serve():
+            while True:
+                try: c, _ = l.accept()
+                except OSError: return
+                threading.Thread(target=quiet, args=(c,), daemon=True).start()
+        threading.Thread(target=serve, daemon=True).start()
+        return l.getsockname()[1], seen
+
+    def plain(self):
+        class Bare(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self): out = self.requestline.encode() + b"|" + str(self.headers).encode(); self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bare)
+        threading.Thread(target=s.serve_forever, daemon=True).start(); self.addCleanup(s.shutdown)
+        return s.server_port
+
+    def run_it(self, *args, **env):
+        done = subprocess.run([PROGRAM, *args], capture_output=True, timeout=20, env={**{k: v for k, v in os.environ.items() if "proxy" not in k.lower()}, "CURLEW_HOME": self.f, **env})
+        return done.returncode, done.stdout, done.stderr.decode()
+
+    def test_through_a_proxy(self):
+        for kind in ("http", "socks5"):
+            for most in ("TLSv1_2", "TLSv1_3"):
+                with self.subTest(kind, most=most):
+                    port, (way, seen) = self.server("ec", most=most), self.proxy(kind)
+                    code, out, err = self.get(port, "-x", f"{kind}://127.0.0.1:{way}", path="/big")
+                    self.assertEqual((code, out == BIG), (0, True), err)
+                    # Without TLS 1.3 it asks once more
+                    self.assertEqual(len(seen), 2 if most == "TLSv1_2" else 1)
+                    self.assertIn(b"CONNECT localhost:%d " % port if kind == "http" else (3, b"localhost", port), seen[0] if kind == "http" else seen)
+
+    def test_plain_through_a_proxy(self):
+        port = self.plain()
+        way, seen = self.proxy()
+        code, out, err = self.run_it(f"http://a.test:{port}/x?y", http_proxy=f"127.0.0.1:{way}")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(seen[0].startswith(b"GET http://a.test:%d/x?y HTTP/1.1\r\nHost: a.test:%d\r\n" % (port, port)), seen)
+        self.assertNotIn(b"curlew-", out.lower())
+        way, seen = self.proxy("socks5", b"ada:p:w")
+        self.assertEqual(self.run_it(f"http://a.test:{port}/x", ALL_PROXY=f"socks5://ada:p%3Aw@127.0.0.1:{way}")[0], 0)
+        self.assertEqual(seen, [(3, b"a.test", port)])
+        # This machine needs none, unless the request says so. And `none` means none
+        self.assertEqual((self.run_it(f"http://localhost:{port}/", http_proxy="127.0.0.1:1")[0], self.run_it(f"http://localhost:{port}/", "-x", "127.0.0.1:1")[0]), (0, 1))
+        self.assertEqual(self.run_it(f"http://localhost:{port}/", "-x", "none", http_proxy="127.0.0.1:1")[0], 0)
+
+    def test_proxies_that_say_no(self):
+        port = self.server("ec")
+        def words(way, url=None): code, out, err = self.get(port, "-x", way, seconds="2"); self.assertEqual((code != 0, out), (True, b"")); self.assertNotIn("secret", err); return err
+        way, _ = self.proxy(login=b"ada:right")
+        self.assertIn("wants a name and a password", words(f"127.0.0.1:{way}"))
+        self.assertIn("doesn't accept the name", words(f"http://ada:secret@127.0.0.1:{way}"))
+        way, _ = self.proxy("socks5", login=b"ada:right")
+        self.assertIn("wants a name and a password", words(f"socks5://127.0.0.1:{way}"))
+        self.assertIn("doesn't accept the name", words(f"socks5://ada:secret@127.0.0.1:{way}"))
+        self.assertIn("the proxy 127.0.0.1:1: ", words("127.0.0.1:1"))
+        dice = random.Random(5)
+        for noise in (b"", b"HTTP/1.1 502 Bad\r\n\r\n", b"HTTP/1.1 200", b"x" * 20000, b"\5", b"\5\0\5\5", b"\5\0\5\0\0\7", b"\4\0", *(dice.randbytes(50) for _ in range(4))):
+            for kind in ("http", "socks5"):
+                way, _ = self.proxy(answer=noise)
+                with self.subTest(kind, noise=noise[:20]): self.assertIn("the proxy 127.0.0.1:", words(f"{kind}://127.0.0.1:{way}"))
+
+    # ------------------------------------------------------------ HTTP/2
+
+    def two(self, cert=None, act=None):
+        """A server that speaks only HTTP/2; with `act`, its own way."""
+        try: import h2.config, h2.connection, h2.events
+        except ImportError: self.skipTest("needs the h2 package")
+        l, seen = socket.create_server(("127.0.0.1", 0)), []
+        self.addCleanup(l.close)
+        context = None
+        if cert:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(f"{self.f}/{cert}.pem", f"{self.f}/{cert}.key"); context.set_alpn_protocols(["h2"])
+        def one(c):
+            if context: c = context.wrap_socket(c, server_side=True)
+            c.settimeout(5)
+            k = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False, header_encoding="utf-8")); k.initiate_connection(); c.sendall(k.data_to_send())
+            heads, bodies, left = {}, {}, {}
+            def more(n):
+                while left.get(n):
+                    size = min(k.local_flow_control_window(n), k.max_outbound_frame_size, len(left[n]))
+                    if size <= 0: return
+                    k.send_data(n, left[n][:size]); left[n] = left[n][size:]
+                if n in left: del left[n]; k.end_stream(n)
+            while data := c.recv(65536):
+                for e in k.receive_data(data):
+                    if isinstance(e, h2.events.RequestReceived): heads[e.stream_id], bodies[e.stream_id] = dict(e.headers), b""
+                    elif isinstance(e, h2.events.DataReceived): bodies[e.stream_id] += e.data; k.acknowledge_received_data(e.flow_controlled_length, e.stream_id)
+                    elif isinstance(e, h2.events.WindowUpdated):
+                        for n in [e.stream_id] if e.stream_id else list(left): more(n)
+                    elif isinstance(e, h2.events.StreamEnded):
+                        n = e.stream_id; seen.append((heads[n], bodies[n]))
+                        if act: act(k, n, c)
+                        elif heads[n][":path"] == "/none": k.send_headers(n, [(":status", "204")], end_stream=True)
+                        else: k.send_headers(n, [(":status", "200"), ("x-a", "b")]); left[n] = BIG if heads[n][":path"] == "/big" else b"over two"; more(n)
+                c.sendall(k.data_to_send())
+        def quiet(c):
+            try: one(c)
+            except (OSError, Exception): pass
+            c.close()
+        def serve():
+            while True:
+                try: c, _ = l.accept()
+                except OSError: return
+                threading.Thread(target=quiet, args=(c,), daemon=True).start()
+        threading.Thread(target=serve, daemon=True).start()
+        return l.getsockname()[1], seen
+
+    def test_http_two(self):
+        port, seen = self.two("ec")
+        code, out, err = self.get(port, "--http2", "-i", items=["X-A:1"])
+        self.assertEqual((code, out.split(b"  ")[0], b"\nx-a: b\n\nover two" in out), (0, b"HTTP/2 200", True), (out, err))
+        self.assertNotIn(b"curlew-", out.lower())
+        heads = seen[0][0]
+        self.assertEqual((heads[":authority"], heads["x-a"], [h for h in heads if h.startswith("curlew")]), (f"localhost:{port}", "1", []))
+        self.assertEqual(self.get(port, "--http2", path="/big")[1], BIG)
+        with open(self.f + "/up2", "wb") as f: f.write(BIG)
+        code, out, err = self.get(port, "--http2", "-d", f"@{self.f}/up2")
+        self.assertEqual((code, seen[-1][0][":method"], seen[-1][1] == BIG), (0, "POST", True), err)
+        self.assertEqual(self.get(port, "--http2", path="/none")[:2], (0, b""))
+        # Through a proxy, and to a server that has only 1.1
+        way, asked = self.proxy()
+        self.assertEqual((self.get(port, "--http2", "-x", f"127.0.0.1:{way}")[1], len(asked)), (b"over two", 1))
+        self.assertIn(b"over TLSv1.3", self.get(self.server("ec", most="TLSv1_3"), "--http2")[1])
+
+    def test_http_two_without_tls(self):
+        port, seen = self.two()
+        code, out, err = self.run_it("--http2", f":{port}/a", "k=v")
+        self.assertEqual((code, out, seen[0][0][":scheme"], seen[0][1]), (0, b"over two", "http", b'{"k":"v"}'), err)
+        code, out, err = self.run_it("--http2", f":{self.plain()}/")
+        self.assertEqual((code, out), (1, b"")); self.assertIn("HTTP/2", err)
+
+    def test_http_two_gone_wrong(self):
+        def reset(k, n, c): k.reset_stream(n, 7)
+        def half(k, n, c): k.send_headers(n, [(":status", "200")]); k.send_data(n, b"half"); c.sendall(k.data_to_send()); k.reset_stream(n, 2)
+        def bye(k, n, c): k.close_connection(1, last_stream_id=0)
+        def cut(k, n, c): k.send_headers(n, [(":status", "200")]); k.send_data(n, b"half"); c.sendall(k.data_to_send()); c.close()
+        dice = random.Random(9)
+        def noise(k, n, c): c.sendall(dice.randbytes(300))
+        for act, words in ((reset, "stopped the request (code 7)"), (half, "stopped in the middle"), (bye, "doesn't take the request"), (cut, ""), *[(noise, "HTTP/2")] * 6):
+            with self.subTest(act.__name__):
+                code, out, err = self.run_it("--http2", "-t", "3", f":{self.two(act=act)[0]}/")
+                self.assertNotEqual(code, 0); self.assertTrue(err.startswith("curlew: "), err); self.assertNotIn("panic", err)
+                if act is not noise: self.assertIn(words, err)
 
 
 if __name__ == "__main__": unittest.main(warnings="ignore")

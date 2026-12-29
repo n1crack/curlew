@@ -59,7 +59,7 @@ pub struct Display {
     /// Bytes for the display, not sent yet.
     pub outbox: std.bytes.Bytes
     pub ready: bool = false
-    /// How many real pixels one of ours is wide: 1 or 2. 0 asks the display.
+    /// How many real pixels four of ours are wide: 4 to 8. 0 asks the display.
     pub scale: i64
     /// The window's size in real pixels.
     pub w: i64
@@ -70,7 +70,6 @@ pub struct Display {
     priv shared: bool = false
     /// Real rows of the picture above 0, in our pixels.
     priv top: i64 = 0
-    /// The Mac screen's own scale.
     /// The size that fits the screen; 0 until it's known.
     priv backing: i64 = 0
     priv title: str

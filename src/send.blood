@@ -23,6 +23,8 @@ pub struct Answer {
     body: Vec<u8> = []
     size: u64 = 0
     ms: u64 = 0
+    /// It came over HTTP/2.
+    two: bool = false
     /// The way to this answer, the first redirect first.
     hops: Vec<Hop> = []
     /// The body is compressed, because nobody looks at it now.
@@ -43,13 +45,13 @@ pub fn Answer.pack(a: Answer) -> Answer {
     if a.packed || a.body.len() < 32_768 || a.body.len() > 4_194_304 { return a.clone() }
     let less = just(std.compress.deflate.deflate_level(a.body, 1))
     if less.len() > a.body.len() / 4 * 3 { return a.clone() }
-    Answer { status: a.status, url: a.url.clone(), headers: a.headers.clone(), body: less, size: a.size, ms: a.ms, hops: a.hops.clone(), packed: true, full: a.body.len() }
+    Answer { status: a.status, url: a.url.clone(), headers: a.headers.clone(), body: less, size: a.size, ms: a.ms, two: a.two, hops: a.hops.clone(), packed: true, full: a.body.len() }
 }
 
 pub fn Answer.unpack(a: Answer) -> Answer {
     if !a.packed { return a.clone() }
     let body = std.compress.deflate.inflate_raw(a.body, a.full) ?? []
-    Answer { status: a.status, url: a.url.clone(), headers: a.headers.clone(), body, size: a.size, ms: a.ms, hops: a.hops.clone() }
+    Answer { status: a.status, url: a.url.clone(), headers: a.headers.clone(), body, size: a.size, ms: a.ms, two: a.two, hops: a.hops.clone() }
 }
 
 test "an answer for later takes less room and comes back whole" {
@@ -125,8 +127,11 @@ priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fa
     if !r.raw.is_empty() { q = q.with_bytes_body(r.raw.clone()) } else if !r.body.is_empty() { q = q.with_bytes_body(std.bytes.of_str(r.body)) }
     if r.header("user-agent").is_none() { q = q.with_header("User-Agent", "curlew/${curlew.VERSION}")? }
     if r.header("accept").is_none() { q = q.with_header("Accept", "*/*")? }
-    for h in r.headers { q = q.with_added_header(h.0, h.1)? }
+    // Curlew's own marks aren't anybody else's to set
+    for h in r.headers { if !curlew.secure.is_own(h.0) { q = q.with_added_header(h.0, h.1)? } }
     if r.any { q = q.with_header(curlew.secure.ANY, "1")? }
+    if r.two { q = q.with_header(curlew.secure.TWO, "1")? }
+    if !r.proxy.is_empty() { q = q.with_header(curlew.proxy.HEADER, r.proxy)? }
     q
 }
 
@@ -228,7 +233,7 @@ priv fn receive(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> b
     let (status, headers, handle) = http.OpenedResponse.into_parts(move opened)
     defer http.Client.close_body_quiet(move handle)
     let a = Answer { status: status.to_u64(), url: r.url.clone() }
-    for h in headers.entries() { a.headers.push((h.name.clone(), std.text.from_utf8_lossy(h.value))) }
+    for h in headers.entries() { if h.name == curlew.secure.TWO { a.two = true } else { a.headers.push((h.name.clone(), std.text.from_utf8_lossy(h.value))) } }
     let events = a.is_events()
     while true {
         let part = http.Client.read_body(mut handle, 262_144) catch { e => {

@@ -198,7 +198,12 @@ pub struct Talk {
     log: Vec<u8> = []
     /// The server said that it's done; without that, somebody may have cut the line.
     pub ended: bool = false
+    /// Somebody else keeps it safe, or nobody has to: bytes go through as they are.
+    priv bare: bool = false
 }
+
+/// A connection that needs nothing from here: a plain one, or one with TLS 1.3.
+pub fn over(move sock: http.Socket) -> Talk { Talk { sock: move sock, bare: true } }
 
 priv fn lost(e: std.sys.IoError) -> Broken { Broken { text: "protocol: ${e.kind.message()}", late: e.kind is .TimedOut } }
 
@@ -491,6 +496,11 @@ pub fn start(move sock: http.Socket, host: str, any: bool, until: u64) -> Talk n
 }
 
 pub fn Talk.write(mut t: Talk, data: [u8], until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Broken } {
+    if t.bare {
+        let all = std.bytes.Bytes.new()
+        all.push_bytes(data)
+        return t.send(all, until)?
+    }
     let at: u64 = 0
     while at < data.len {
         // A few records at a time
@@ -506,6 +516,15 @@ pub fn Talk.write(mut t: Talk, data: [u8], until: u64) needs { std.sys.Net, std.
 
 /// Adds what comes next to `to`. False at the end.
 pub fn Talk.read(mut t: Talk, mut to: std.bytes.Bytes, until: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Broken } {
+    if t.bare {
+        if t.rx.is_empty() && !t.more(until)? {
+            t.ended = true
+            return false
+        }
+        to.push_bytes(t.rx.view_of())
+        t.rx.clear()
+        return true
+    }
     let quiet: u64 = 0
     while t.record(until)? is .Some((kind, data)) {
         if kind == DATA && !data.is_empty() {

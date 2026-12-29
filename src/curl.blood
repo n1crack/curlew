@@ -63,7 +63,7 @@ pub fn words(line: str) -> Vec<str> fails { curlew.request.Problem } {
 priv fn only_changes_output(flag: str) -> bool {
     if flag.starts_with("--") {
         return match flag {
-            "--silent" | "--show-error" | "--fail" | "--location" | "--include" | "--verbose" | "--insecure" | "--compressed" | "--globoff" | "--no-buffer" | "--http1.1" | "--http2" => true,
+            "--silent" | "--show-error" | "--fail" | "--location" | "--include" | "--verbose" | "--insecure" | "--compressed" | "--globoff" | "--no-buffer" | "--http1.1" => true,
             _ => false,
         }
     }
@@ -95,6 +95,10 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
                 method = "HEAD"
                 continue
             }
+            "--http2" | "--http2-prior-knowledge" => {
+                r.set_header(curlew.secure.HTTP, "2")
+                continue
+            }
             "-G" | "--get" => {
                 query = true
                 continue
@@ -118,6 +122,8 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
                 let c = value.find(":") catch { std.NotFound {} => { continue } }
                 r.headers.push((value[..c].trim().clone(), value[c + 1..].trim().clone()))
             }
+            "-x" | "--proxy" => r.set_header(curlew.proxy.LINE, value),
+            "--socks5" | "--socks5-hostname" => r.set_header(curlew.proxy.LINE, "socks5h://$value"),
             "-A" | "--user-agent" => r.set_header("User-Agent", value),
             "-e" | "--referer" => r.set_header("Referer", value),
             "-b" | "--cookie" => r.set_header("Cookie", value),
@@ -173,6 +179,8 @@ pub fn write(r: curlew.request.Request) -> str {
     if r.method == "HEAD" { out.push(" -I") } else if r.method != (if empty { "GET" } else { "POST" }) { out.push(" -X ${r.method}") }
     out.push(" ${quoted(r.url)}")
     if r.any { out.push(" -k") }
+    if r.two { out.push(if r.url.starts_with("http://") { " --http2-prior-knowledge" } else { " --http2" }) }
+    if curlew.request.lower(r.proxy) == "none" { out.push(" --noproxy '*'") } else if !r.proxy.is_empty() { out.push(" -x ${quoted(r.proxy)}") }
     // curl writes the header of a form with files itself
     for h in r.headers { if !form || !std.text.eq_ignore_ascii_case(h.0, "content-type") { out.push(" \\\n  -H ${quoted("${h.0}: ${h.1}")}") } }
     if !r.file.is_empty() { out.push(" \\\n  --data-binary ${quoted("@${r.file}")}") }
