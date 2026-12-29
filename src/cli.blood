@@ -38,6 +38,7 @@ pub const HELP: str = """
       -t, --timeout SEC    give up after this long (30)
       -b, --body           print only the body (the default when piped)
       -i, --include        print the status and headers too (the default in a terminal)
+      -m, --markdown       print a web page as readable Markdown
           --junit FILE     with test, also write a report for a CI server
           --fail           exit with 4 or 5 for a 4xx or 5xx answer
       -h, --help           this text
@@ -59,6 +60,7 @@ pub struct Line {
     timeout_s: u64 = 30
     body: bool = false
     include: bool = false
+    readable: bool = false
     fail_status: bool = false
     write: bool = false
     junit: str = ""
@@ -100,6 +102,7 @@ priv fn set_switch(mut l: Line, option: str) fails { curlew.request.Problem } {
         "-k" | "--insecure" => l.any = true,
         "-b" | "--body" => l.body = true,
         "-i" | "--include" => l.include = true,
+        "-m" | "--markdown" => l.readable = true,
         "--fail" => l.fail_status = true,
         "--write" => l.write = true,
         "-h" | "--help" => l.help = true,

@@ -6,6 +6,8 @@ namespace curlew.output
 pub struct View {
     tty: bool = false
     head: bool = false
+    /// A web page is written as Markdown.
+    readable: bool = false
 }
 
 /// The status line and the headers, then a blank line.
@@ -54,6 +56,11 @@ priv fn laid_out(raw: [u8]) -> Option<std.bytes.Bytes> {
 /// In a pipe, the body is written exactly as the server sent it.
 pub fn write(a: curlew.send.Answer, v: View) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if v.head && !std.sys.Stdio.write_out_or_broken_pipe(head(a, v.tty))? { return }
+    if v.readable && a.is_page() {
+        let text = std.bytes.of_str("${curlew.readable.markdown(a.body, a.url)}\n")
+        let _ = if v.tty { std.sys.Stdio.write_out_or_broken_pipe(curlew.paint.safe(text))? } else { std.sys.Stdio.write_out_or_broken_pipe(text)? }
+        return
+    }
     let _ = if v.tty { std.sys.Stdio.write_out_or_broken_pipe(body(a))? } else { std.sys.Stdio.write_out_or_broken_pipe(a.body)? }
 }
 
@@ -89,6 +96,16 @@ test "a pipe gets the server's bytes, with the head only when asked" {
         std.sys.Stdio.Capture.clear_stdout()
         write(a, View { head: true })?
         assert std.sys.Stdio.Capture.stdout_text()? == "HTTP 200  12 ms  7 B\nContent-Type: application/json\n\n{\"a\":1}"
+    }
+}
+
+test "a page can be read as text, and nothing else changes" {
+    provide { std.sys.Stdio.Capture } {
+        write(sample("text/html; charset=utf-8", "<h1>Hi</h1><p>a <a href=/b>b</a>"), View { readable: true })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "# Hi\n\na [b](https://x.dev/b)\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        write(sample("application/json", "{}"), View { readable: true })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "{}"
     }
 }
 

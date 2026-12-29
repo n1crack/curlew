@@ -113,8 +113,8 @@ priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request)
     ready = curlew.upload.attached(ready, s.base, true)?
     let tty = std.sys.Stdio.is_tty(1)
     // Redirects and the status line need the whole answer first; a plain pipe doesn't
-    let streams = !l.follow && !l.include && !tty
-    let view = curlew.output.View { tty, head: l.include || (tty && !l.body) }
+    let streams = !l.follow && !l.include && !tty && !l.readable
+    let view = curlew.output.View { tty, head: l.include || (tty && !l.body), readable: l.readable }
     let o = curlew.send.Options { live: true, ..options_of(l) }
     let trouble: Option<std.sys.IoError> = Option.None
     let a = if streams { curlew.send.stream(ready, o)? } else { curlew.send.watch(ready, o, { a, data => curlew.output.piece(a, data, view) catch { e => {

@@ -74,6 +74,9 @@ pub fn Answer.is_markup(a: Answer) -> bool {
     kind.contains("html") || kind.contains("xml")
 }
 
+/// A page for people, which can also be read as text.
+pub fn Answer.is_page(a: Answer) -> bool { curlew.request.lower(a.header("content-type")).contains("html") }
+
 pub fn Answer.is_json(a: Answer) -> bool { curlew.request.lower(a.header("content-type")).contains("json") }
 
 priv fn method(name: str) -> http.Method {

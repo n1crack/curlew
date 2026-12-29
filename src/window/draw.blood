@@ -709,11 +709,12 @@ priv fn App.draw_status(a: App, mut c: Canvas, t: Theme, l: Layout) {
     if a.asks() { return }
     if a.state is .Answered {
         c.round(a.answer_views(), 5, t.side)
-        for i in 0u64..3 {
+        for i in 0u64..4 {
             let r = a.answer_view(i)
+            if r.is_empty() { continue }
             let on = a.view_now() == i
             if on { c.round(r.inset(2), 4, t.select) }
-            let word = match i { 0 => "Body", 1 => "Headers ${a.answer.headers.len()}", _ => "Raw" }
+            let word = match i { 0 => "Body", 1 => "Headers ${a.answer.headers.len()}", 2 => "Raw", _ => "Text" }
             let _ = c.text(.Text, r.x + (r.w - c.width(.Text, word)) / 2, r.y + 3, word, if on || a.hover == .View(i) { t.text } else { t.muted })
         }
         let r = a.answer_copy()

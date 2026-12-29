@@ -10,7 +10,7 @@ pub enum Part { None, Line, Sheet, Grid, Body }
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { AnyCertificate, Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Fit, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
+pub enum Cmd { AnyCertificate, Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Readable, Rail, Follow, Theme, Larger, Smaller, Fit, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
 pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, Color, Import, Export, Tabs }
@@ -133,6 +133,8 @@ pub struct App {
     w: i64
     h: i64
     dark: bool = true
+    /// Web pages are shown as text.
+    readable: bool = false
     /// Windows: the title bar has the window's three buttons at its right, and Curlew draws them.
     win: bool = false
     hot: i64 = 0
@@ -475,17 +477,21 @@ pub fn App.tool_rect(a: App, i: u64) -> Rect {
 /// The switch beside the status: the body, with its headers, or as it came.
 pub fn App.answer_views(a: App) -> Rect {
     let s = a.seen().status
-    if a.answer_off || a.asks() || s.is_empty() || !(a.state is .Answered) { Rect {} } else { rect(s.x + s.w - 200, s.y + 41, 192, 26) }
+    if a.answer_off || a.asks() || s.is_empty() || !(a.state is .Answered) { Rect {} } else { rect(s.x + s.w - 200 - a.text_w(), s.y + 41, 192 + a.text_w(), 26) }
 }
 
 pub fn App.answer_view(a: App, i: u64) -> Rect {
     let r = a.answer_views()
     if r.is_empty() { return r }
-    match i { 0 => rect(r.x, r.y, 50, r.h), 1 => rect(r.x + 50, r.y, 96, r.h), _ => rect(r.x + 146, r.y, 46, r.h) }
+    let more = a.text_w()
+    match i { 0 => rect(r.x, r.y, 50, r.h), 1 => rect(r.x + 50 + more, r.y, 96, r.h), 2 => rect(r.x + 146 + more, r.y, 46, r.h), _ => rect(r.x + 50, r.y, more, r.h) }
 }
 
-/// Which of the three it is.
-pub fn App.view_now(a: App) -> u64 { if a.headers { 1 } else if a.raw { 2 } else { 0 } }
+/// Only a web page can also be read as text.
+priv fn App.text_w(a: App) -> i64 { if a.answer.is_page() { 46 } else { 0 } }
+
+/// Which of the four it is.
+pub fn App.view_now(a: App) -> u64 { if a.headers { 1 } else if a.raw { 2 } else if a.readable && a.answer.is_page() { 3 } else { 0 } }
 
 pub fn between(from: i64, to: i64, left: i64) -> i64 { to + (from - to) * left / 1000 }
 
@@ -841,7 +847,10 @@ pub fn App.rebuild(mut a: App) {
         let pretty = std.bytes.Bytes.new()
         let nice = !a.raw && a.answer.is_json() && a.answer.body.len() <= 4_194_304
         if nice { std.json.format_pretty_into(a.answer.body, std.json.PrettyOptions {}, mut pretty) catch { std.json.Bad { .. } => nice = false } }
-        if nice {
+        if a.view_now() == 3 {
+            out.push_bytes(curlew.paint.safe(std.bytes.of_str(curlew.readable.markdown(a.answer.body, a.answer.url))))
+            a.plain = false
+        } else if nice {
             out.push_bytes(pretty)
             a.plain = false
         } else {
@@ -851,6 +860,7 @@ pub fn App.rebuild(mut a: App) {
     }
     a.shown = out.into_str_lossy()
     if page is .Some(from) { a.marks = marks_of(a.shown, from) }
+    if a.view_now() == 3 { a.marks = marks_in_text(a.shown) }
     a.lay_out()
 }
 
@@ -1164,7 +1174,7 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
         ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit variables", "Ctrl Shift E", Cmd.EditEnv), ("Settings", "Ctrl ,", Cmd.Settings),
         ("History", "Ctrl H", Cmd.History),
         ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman, OpenAPI or HAR file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header off or on", "Ctrl /", Cmd.Turn), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
-        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
+        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw), ("Read a web page as text", "Ctrl Shift R", Cmd.Readable),
         ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Older in the history", "Alt Up", Cmd.Older), ("Newer in the history", "Alt Down", Cmd.Newer), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Take any certificate, or only trusted ones", "", Cmd.AnyCertificate), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Show or hide the answer", "Alt R", Cmd.Answer), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
         ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Normal size", "Ctrl 0", Cmd.Fit), ("Check for a new version", "", Cmd.Update), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
@@ -1584,6 +1594,13 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.headers = false
             a.rebuild()
         }
+        .Readable => {
+            if !(a.state is .Answered) || !a.answer.is_page() { return a.say("Only a web page can be read as text") }
+            a.readable = a.view_now() != 3
+            a.headers = false
+            a.raw = false
+            a.rebuild()
+        }
         .Follow => {
             a.follow = !a.follow
             a.effects.push(.Settings)
@@ -1683,7 +1700,7 @@ fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
     if m.alt && !m.ctrl { return match letter { "m" => .Some(.Method), "z" => .Some(.Wrap), "v" => .Some(.Var), "a" => .Some(.Header), "p" => .Some(.Param), "t" => .Some(.Type), "c" => .Some(.CopyAs), "l" => .Some(.Auth), "j" => .Some(.Tidy), "s" => .Some(.Sweep), "g" => .Some(.Grid), "u" => .Some(.Discard), "r" => .Some(.Answer), _ => .None } }
     if !m.ctrl { return .None }
     if m.shift {
-        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "e" => .Some(.EditEnv), "a" => .Some(.KeepAnswer), "+" => .Some(.Larger), "v" => .Some(.Paste), "t" => .Some(.Reopen), "]" | "}" => .Some(.NextTab), "[" | "{" => .Some(.LastTab), "n" => .Some(.NewFolder), "o" => .Some(.Export), _ => .None }
+        return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "e" => .Some(.EditEnv), "a" => .Some(.KeepAnswer), "+" => .Some(.Larger), "v" => .Some(.Paste), "t" => .Some(.Reopen), "]" | "}" => .Some(.NextTab), "[" | "{" => .Some(.LastTab), "n" => .Some(.NewFolder), "o" => .Some(.Export), "r" => .Some(.Readable), _ => .None }
     }
     match letter {
         "n" | "t" => .Some(.New), "w" => .Some(.Close), "o" => .Some(.Import), "p" => .Some(.Open), "s" => .Some(.Save), "e" => .Some(.Env), "h" => .Some(.History), "i" => .Some(.Headers),
@@ -2490,7 +2507,7 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     if l.made.has(x, y) { return .Made }
     if l.grid.has(x, y) { return a.grid_zone(x, y) }
     if l.card.has(x, y) { return if y >= l.sheet.y && !l.sheet.is_empty() { .Sheet } else { .None } }
-    for i in 0u64..3 { if a.answer_view(i).has(x, y) { return .View(i) } }
+    for i in 0u64..4 { if a.answer_view(i).has(x, y) { return .View(i) } }
     if a.answer_copy().has(x, y) { return .CopyAnswer }
     if l.body.has(x, y) { return if a.starts.len() > a.body_room() && x >= l.body.x + l.body.w - 16 { .Thumb } else { .Body } }
     if l.footer.has(x, y) && !a.history.is_empty() { return .Latest }
@@ -2729,7 +2746,13 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         }
         .Past(i) => a.open_past(i),
         .SaveButton => a.run(.Save),
-        .View(i) => if i != a.view_now() { a.run(if i == 1 || (i == 0 && a.headers) { .Headers } else { .Raw }) },
+        .View(i) => if i != a.view_now() {
+            a.headers = i == 1
+            a.raw = i == 2
+            if i != 1 && i != 2 { a.readable = i == 3 }
+            a.rebuild()
+            a.touch_all()
+        },
         .CopyAnswer => a.run(.CopyAnswer),
         .Commands => a.ask(.Commands),
         .Update => a.run(.Update),

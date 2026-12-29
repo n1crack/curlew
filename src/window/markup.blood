@@ -119,6 +119,31 @@ priv fn marks_in(mut out: Vec<Mark>, text: str, start: u64, end: u64, script: bo
     }
 }
 
+/// The headings of a page that is shown as text, and where its links lead.
+pub fn marks_in_text(text: str) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let d = std.bytes.of_str(text)
+    let at: u64 = 0
+    let code = false
+    while at < d.len() {
+        let end = std.bytes.find_byte(d, at, d.len(), '\n')
+        if std.bytes.starts_with(d[at..end], b"```") { code = !code } else if !code {
+            if d[at] == '#' { mark(mut out, at, end, .Word) } else {
+                let i = at
+                while i < end {
+                    i = std.bytes.find(d, i, end, b"](")
+                    if i >= end { break }
+                    let to = std.num.min(std.bytes.find_byte(d, i, end, ')') + 1, end)
+                    mark(mut out, i + 1, to, .Quiet)
+                    i = to
+                }
+            }
+        }
+        at = end + 1
+    }
+    out
+}
+
 /// The parts between two places, counted from the first of them.
 pub fn App.inks(a: App, from: u64, to: u64, t: Theme) -> Vec<Span> {
     let out: Vec<Span> = []
@@ -133,6 +158,23 @@ pub fn App.inks(a: App, from: u64, to: u64, t: Theme) -> Vec<Span> {
         low += 1
     }
     out
+}
+
+test "a page can be read as text" {
+    let a = App { w: 1200, h: 760 }
+    a.answered(curlew.send.Answer { status: 200, url: "https://x.dev", headers: [("Content-Type", "text/html")], body: b"<h1>Hi</h1><p><a href=/b>b</a>".to_vec() })
+    let r = a.answer_view(3)
+    a.pressed(r.x + 5, r.y + 5, 1, Mods {})
+    assert a.shown == "# Hi\n\n[b](https://x.dev/b)" && a.marks.len() == 2 && a.view_now() == 3
+    a.run(.Headers)
+    assert a.view_now() == 1
+    a.run(.Headers)
+    assert a.view_now() == 3
+    a.run(.Readable)
+    assert a.view_now() == 0 && a.shown.starts_with("<h1>")
+    // Nothing else has such a view
+    a.answered(curlew.send.Answer { status: 200, url: "https://x.dev", body: b"x".to_vec() })
+    assert a.answer_view(3).is_empty() && a.answer_view(0).w == 50
 }
 
 test "what is shown as received has no colours" {
