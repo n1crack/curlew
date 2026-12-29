@@ -28,7 +28,7 @@ curl -fsSL https://usecurlew.com/install.sh | sh    # Linux, WSL2 and macOS
 ## Why Curlew
 
 - **Light.** One 4 MB file for the window, the command line and the MCP server. No browser engine, no runtime, nothing left running in the background.
-- **Quick.** The window opens in about 10 ms, and a small request took a third of curl's time in [our tests](#benchmarks).
+- **Quick.** The program starts in half a millisecond, the window opens in about 10 ms, and a small request took a quarter of curl's time in [our tests](#benchmarks).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API [without being told your keys](#ai-agents-mcp).
 - **Easy to move in and out.** It reads Postman collections, OpenAPI files and cURL commands, and writes Postman and cURL.
@@ -239,24 +239,24 @@ Nine command-line API clients, one machine, the same requests. Lower is better e
 
 | | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
 |---|---:|---:|---:|---:|---:|---:|
-| **Curlew** | **1.8 ms** | **1.7 ms** | **12.0 ms** | **56.0 ms** | **3.1 MB** | **3.8 MB** |
-| wget | 3.3 ms | 3.3 ms | 16.7 ms | n/a | 6.0 MB | 6.1 MB |
-| curl | 5.9 ms | 5.8 ms | 17.9 ms | n/a | 12.5 MB | 12.6 MB |
-| xh | 6.8 ms | 6.9 ms | 53.5 ms | 539 ms | 6.7 MB | 57.3 MB |
-| curlie | 7.7 ms | 7.5 ms | 19.6 ms | 55.5 ms | 12.5 MB | 12.6 MB |
-| Restish | 27.2 ms | 26.5 ms | 960 ms | 4,196 ms | 27.9 MB | 539 MB |
-| HTTPie | 217 ms | 215 ms | 229 ms | 922 ms | 40.3 MB | 40.6 MB |
-| Newman (Postman) | 638 ms | 628 ms | n/a | n/a | 150 MB | n/a |
-| Bruno CLI | 1,032 ms | 1,025 ms | n/a | n/a | 248 MB | n/a |
+| **Curlew** | **1.5 ms** | **1.5 ms** | **16.3 ms** | **102 ms** | **3.7 MB** | **4.5 MB** |
+| wget | 3.2 ms | 3.2 ms | 20.7 ms | n/a | 4.8 MB | 4.9 MB |
+| curl | 6.0 ms | 5.9 ms | 18.6 ms | n/a | 10.8 MB | 10.9 MB |
+| xh | 7.8 ms | 7.8 ms | 62.2 ms | 778 ms | 6.7 MB | 57.4 MB |
+| curlie | 8.7 ms | 8.6 ms | 21.3 ms | 115 ms | 10.9 MB | 10.8 MB |
+| Restish | 29.4 ms | 28.2 ms | 787 ms | 8,092 ms | 27.8 MB | 585 MB |
+| HTTPie | 264 ms | 268 ms | 277 ms | 1,241 ms | 38.9 MB | 39.0 MB |
+| Newman (Postman) | 754 ms | 761 ms | n/a | n/a | 148 MB | n/a |
+| Bruno CLI | 1,339 ms | 1,348 ms | n/a | n/a | 232 MB | n/a |
 
-- **A small GET takes 1.8 ms**, start to finish: about 3 times faster than curl, 120 times faster than HTTPie and 350 times faster than Newman.
-- **A 50 MB download needs 3.8 MB of memory**, because Curlew passes the data on as it arrives.
-- **1 MB of JSON is formatted and coloured in 56 ms**, level with curlie; HTTPie takes 922 ms.
-- **The MCP server sits at 3 MB** and answers a tool call, request included, in 0.5 ms.
+- **A small GET takes 1.5 ms**, start to finish: about 4 times faster than curl, 170 times faster than HTTPie and 500 times faster than Newman.
+- **A 50 MB download needs 4.5 MB of memory**, because Curlew passes the data on as it arrives. Its time is close to curl's and wget's; on one of three machines they were level.
+- **1 MB of JSON is formatted and coloured in 0.1 seconds**, a little faster than curlie; HTTPie takes 1.2 seconds.
+- **The MCP server sits at 4 MB** and answers a tool call, request included, in 0.4 ms.
 
-These are medians of version 0.1.0 on Linux x86-64 under WSL2, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
+These are medians of version 0.3.0 on one of GitHub's Linux x86-64 machines, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
 
-[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2026-12-28/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
+[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2026-12-29/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
 
 ## What it stores
 
