@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center">A small, fast API client for Mac, Linux and Windows: a desktop window, a command line<br>and an MCP server for AI agents, in one 4 MB file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
+<p align="center">A small, fast API client for Mac, Linux and Windows: a desktop window, a command line<br>and an MCP server for AI agents, in one 6 MB file. Written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
 <p align="center">
   <a href="https://usecurlew.com">Website</a> ·
@@ -28,8 +28,10 @@ irm https://usecurlew.com/install.ps1 | iex         # Windows, in PowerShell
 
 ## Why Curlew
 
-- **Light.** One 5 MB file for the window, the command line and the MCP server. No browser engine, no runtime, nothing left running in the background.
+- **Light.** One 6 MB file for the window, the command line and the MCP server. No browser engine, no runtime, nothing left running in the background.
 - **Quick.** The window opens in about 10 ms, and a small request took a third of curl's time in [our tests](#benchmarks).
+- **More than JSON.** WebSocket, GraphQL, live events, HTTP/2 and proxies work in the window and in the terminal.
+- **Web pages as data.** See a page as Markdown, list its links, or [pull out just the parts you want](#web-pages).
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API [without being told your keys](#ai-agents-mcp).
 - **Easy to move in and out.** It reads Postman collections, OpenAPI files, HAR recordings and cURL commands, and writes Postman and cURL.
@@ -128,6 +130,44 @@ A server of your own may have a certificate that nobody signed. `-k` takes any c
 
 Redirects are followed with `-L`. `--fail` exits with 4 for a 4xx answer and 5 for a 5xx one, which is handy in scripts. `curlew --help` lists every option.
 
+### Web pages
+
+```sh
+curlew example.com -m                                  # readable Markdown
+curlew example.com --links                             # every link, once, with its full address
+curlew shop.test --pick 'article.card>(h2+.price+a@href)'
+```
+
+`--pick` pulls data out of a page in the shorthand that Emmet and CSS share. The last line prints one row for every card, with tabs between the parts, ready for a spreadsheet:
+
+```
+Lamp	10	https://shop.test/lamp
+Table	20	https://shop.test/table
+```
+
+| Write | To get |
+|---|---|
+| `ul.menu>li` | the text of each `li` right inside `ul.menu`; a space instead of `>` is anywhere below |
+| `a.title@href` | an attribute |
+| `h2+p` | the `p` right after an `h2` |
+| `a[href^=https]` | also `[name]`, `[name=value]`, `*=` and `$=` |
+| `li{Sale}*5` | the first five that contain this text |
+| `article>(h2+.price)` | a row for each `article`, with the first match for each part |
+
+It reads the HTML as the server sent it and doesn't run a page's scripts. A saved request keeps its `--pick`, as the line `# Pick: ul.menu>li`.
+
+### WebSocket and GraphQL
+
+```sh
+curlew wss://echo.example.com                          # each line you type is a message
+curlew api.example.com/graphql -g 'query($id: ID!) { user(id: $id) { name } }' id=7
+curlew schema api.example.com/graphql                  # what the server has
+```
+
+### Proxies and HTTP/2
+
+`-x http://proxy:3128` or `-x socks5://proxy:1080` goes through a proxy, with `user:password@` if it needs one. Without it, Curlew uses `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`. `--http2` asks for HTTP/2, and falls back to HTTP/1.1 when the server doesn't have it.
+
 ## The window
 
 ```sh
@@ -145,6 +185,8 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **Send a whole folder at once.** "Send all" shows a square for each answer, so you see at a glance which one failed.
 - **One history.** It also lists what your terminal and your agent sent, the moment they send it.
 - **Live answers.** Server-sent events appear one by one. `Esc` stops them and keeps what came.
+- **Pages as you need them.** For a web page the answer has Markdown, Links, Pick and HTML beside each other. `Alt X` picks data.
+- **WebSocket.** Type a `wss://` address and connect. What you send and what comes stand in one list.
 - **Dark or light.** It follows your system, or stays as you like it.
 - **Your editor is welcome.** Change a request's file there, and the window reads it again.
 
@@ -167,7 +209,8 @@ It draws itself on the CPU, without a browser engine, and only what changed. The
 | `Ctrl Shift C` | copy the request as cURL |
 | `Ctrl F`, `F3` | find in the answer, next one |
 | `Ctrl I`, `Ctrl R` | answer headers, answer as received |
-| `Ctrl +`, `Ctrl -` | 200%, 100% (Linux) |
+| `Ctrl Shift R`, `Alt X` | web page as Markdown, pick data from it |
+| `Ctrl +`, `Ctrl -`, `Ctrl 0` | larger, smaller, as the screen has it (Linux and Windows) |
 | `Ctrl L` | go to the address |
 | `F6`, `Esc` | next part, cancel or close |
 
@@ -259,7 +302,7 @@ curlew import users/list "curl 'https://api.example.com/users' -H 'Accept: appli
 curlew run users/list --curl
 ```
 
-An option Curlew can't honour, such as a proxy, is an error instead of a request that quietly does something else. `--curl` fills in variables, so its output can contain your keys.
+An option Curlew can't honour is an error instead of a request that quietly does something else. `--curl` fills in variables, so its output can contain your keys.
 
 ## AI agents (MCP)
 
@@ -326,10 +369,10 @@ These are medians of version 0.1.0 on Linux x86-64 under WSL2, against a server 
 ## Known limits
 
 - HTTPS works with TLS 1.3 and with the safe part of TLS 1.2: ECDHE with AES-GCM or ChaCha20. Older versions and ciphers are refused. `-k` always uses TLS 1.2.
-- HTTP/1.1 only. Requests in a folder and in the window share connections, except over TLS 1.2.
+- HTTP/2 is only used when you ask for it. There is no HTTP/3. Requests in a folder and in the window share connections, except over TLS 1.2.
 - Answers shown in a terminal or read with `--include` or `--follow` are held in memory, up to 64 MB. Piped ones are streamed.
-- No WebSockets, GraphQL helpers or proxies yet.
-- On Linux the window needs X11 or XWayland. On Linux and Windows it scales in whole steps, 100% or 200%, so on a screen set to 125% it looks small. Everywhere it draws Latin, Greek and Cyrillic letters only.
+- A proxy that itself is reached over HTTPS isn't supported.
+- On Linux the window needs X11 or XWayland. It draws Latin, Greek and Cyrillic letters only.
 
 ## Feedback
 
@@ -357,6 +400,8 @@ python3 bench/run.py ./curlew --quick
 | `src/curl.blood` | cURL import and export |
 | `src/exchange.blood`, `src/openapi.blood`, `src/other.blood` | Postman collections in and out; OpenAPI, YAML and HAR in |
 | `src/send.blood` | Sending and timing |
+| `src/ws.blood`, `src/graphql.blood`, `src/proxy.blood` | WebSocket, GraphQL, proxies |
+| `src/readable.blood`, `src/pick.blood` | Web pages as Markdown and links; `--pick` |
 | `src/tls12.blood`, `src/secure.blood` | TLS 1.2, and when it's used |
 | `src/store.blood` | Saved requests, environments, history |
 | `src/mcp.blood` | MCP server |

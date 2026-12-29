@@ -153,5 +153,5 @@ Different numbers? Please [open an issue](https://github.com/n1crack/curlew/issu
 
 - The machine was in normal use, so expect the numbers to move. In a separate earlier run, Curlew and curl were level on the 50 MB download. We repeated this run twice: once because other work had slowed every tool, and once because Curlew itself turned out slow at large downloads and we fixed that first.
 - Real servers are far away. Over the internet, a few milliseconds of start-up rarely matter, except in scripts that send many requests.
-- HTTPS, connection reuse and HTTP/2 weren't measured. curl supports reuse and HTTP/2; Curlew doesn't yet.
+- HTTPS, connection reuse and HTTP/2 weren't measured. The measured version of Curlew, 0.1.0, had neither reuse nor HTTP/2; curl has both.
 - Hurl is missing: its release needs a system library that this Linux version no longer has.
