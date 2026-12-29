@@ -15,10 +15,13 @@ first, keys, memory = [], [], []
 with tempfile.TemporaryDirectory() as home:
     for _ in range(15):
         start = time.perf_counter()
-        s = Screen(os.path.abspath(sys.argv[1]), env={"CURLEW_HOME": home}, size=size)
+        s = Screen(os.path.abspath(sys.argv[1]), env={"CURLEW_HOME": home})
         while not s.frames: time.sleep(0.0002)
         first.append((time.perf_counter() - start) * 1000)
         s.settle()
+        if s.size != size:
+            s.resize(*size)
+            s.settle()
         time.sleep(0.5)
         memory.append(int(ps("rss", s.program.pid)) / 1024)
         if len(first) == 15:
