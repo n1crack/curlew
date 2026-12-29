@@ -25,7 +25,7 @@ pub struct Picker { path: Path, columns: Vec<Path> = [], most: u64 = 0 }
 
 priv fn wrong(text: str) -> curlew.request.Problem { curlew.request.problem("Can't read this: $text. It looks like ul>li.item, a@href, or article>(h2+a@href)") }
 
-priv fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' || c >= 0x80 }
+pub fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' || c >= 0x80 }
 
 /// The word at `i`, which moves behind it.
 priv fn word(s: str, mut i: u64) -> str {

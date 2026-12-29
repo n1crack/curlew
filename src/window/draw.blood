@@ -28,11 +28,11 @@ pub fn App.draw(a: App, mut c: Canvas) {
         // The same card as the request has
         let r = rect(l.status.x, l.status.y, l.status.w, if l.body.is_empty() { l.status.h } else { l.body.y + l.body.h - l.status.y })
         c.round(r, 6, t.paper)
-        c.outline(r, 6, 1, if a.part == .Body && a.list.is_none() { t.focus } else { t.line })
+        c.outline(r, 6, 1, if (a.part == .Body || a.part == .Pick) && a.list.is_none() { t.focus } else { t.line })
         if !l.body.is_empty() { c.fill(rect(r.x + 2, r.y + 36, r.w - 4, 1), t.line) }
     }
     if a.page == .Request { a.draw_status(mut c, t, l) }
-    if a.page != .Request {} else if !l.made.is_empty() { a.draw_made(mut c, t, l) } else if a.shown.is_empty() { a.draw_message(mut c, t, l) } else { a.draw_body(mut c, t, l) }
+    if a.page != .Request {} else if !l.made.is_empty() { a.draw_made(mut c, t, l) } else if a.shown.is_empty() && a.pick_h() == 0 { a.draw_message(mut c, t, l) } else { a.draw_body(mut c, t, l) }
     c.clip = old
     a.draw_footer(mut c, t, l)
     a.draw_toggles(mut c, t, l)
@@ -192,7 +192,7 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let y = l.field.y + 9
     let cols = std.num.max((l.field.w - LINE_X - 12) / CELL, 1).to_u64()
     if a.list is .Some(list) && asking {
-        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .Method => "Method", .Find => "Find", .Pick => "Pick", .KeepAnswer => "File", _ => "" }
+        let label = match list.ask { .Open => "Open", .SaveAs => "Save as", .Env => "Env", .Method => "Method", .Find => "Find", .KeepAnswer => "File", _ => "" }
         c.round(l.method, 6, t.accent)
         c.fill(rect(l.method.x + 8, l.method.y, l.method.w - 8, l.method.h), t.accent)
         let _ = c.text(.Bold, l.method.x + (METHOD_W - c.width(.Bold, label)) / 2, y + 1, label, t.ink)
@@ -250,7 +250,7 @@ priv fn App.draw_env(a: App, mut c: Canvas, t: Theme, l: Layout) {
 priv fn hint_of(ask: Ask) -> str {
     match ask {
         .Open => "Name of a saved request", .SaveAs => "A name, like users/add", .KeepAnswer => "Where to put it",
-        .Commands => "Search commands, requests and environments", .Find => "Text in the answer", .Pick => "ul>li.item   a.title@href   article>(h2+.price+a@href)",
+        .Commands => "Search commands, requests and environments", .Find => "Text in the answer",
         .NewEnv => "Name, like staging", .NewVar => "Name, like token", .NewMethod => "Like PURGE", .Import => "Path of a Postman, OpenAPI or HAR file", .Export => "Where to put it", _ => "",
     }
 }
@@ -602,8 +602,8 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
 
 /// A cell with the caret in it.
 priv fn App.draw_cell(a: App, mut c: Canvas, t: Theme, r: Rect, e: Edit, hint: str, left: u64, colors: Vec<Span>) {
-    c.round(rect(r.x + 2, r.y + 2, r.w - 4, r.h - 3), 4, t.desk)
-    c.outline(rect(r.x + 2, r.y + 2, r.w - 4, r.h - 3), 4, 1, t.focus)
+    c.round(rect(r.x + 2, r.y + 4, r.w - 4, r.h - 7), 4, t.desk)
+    c.outline(rect(r.x + 2, r.y + 4, r.w - 4, r.h - 7), 4, 1, t.focus)
     let old = within(mut c, rect(r.x + 4, r.y, r.w - 8, r.h))
     a.draw_line(mut c, t, r.x + 10, r.y + (r.h - 20) / 2, e, hint, std.num.max((r.w - 20) / CELL, 1).to_u64(), left, a.list.is_none(), colors)
     c.clip = old
@@ -616,7 +616,7 @@ priv fn tick(mut c: Canvas, r: Rect, ink: u32) {
 
 priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let g = l.grid
-    if a.places().is_empty() { let _ = c.text(.Text, g.x + 15, g.y + 6, "No sign-in. Choose one above.", t.muted) }
+    if a.places().is_empty() { let _ = c.text(.Text, g.x + 15, g.y + 12, "No sign-in. Choose one above.", t.muted) }
     let old = within(mut c, rect(g.x + 2, g.y, g.w - 4, g.h))
     let all = a.places()
     for i in a.grid_top..all.len() {
@@ -629,10 +629,10 @@ priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
         if p.at != NEW { c.fill(rect(v.x, r.y + 1, 1, GRID_ROW - 1), t.line) }
         if p.at != NEW && a.pane != SIGN_IN {
             let on = a.pairs[p.at].on
-            let box = rect(g.x + 14, r.y + 6, 16, 16)
+            let box = rect(g.x + 14, r.y + 10, 16, 16)
             c.outline(box, 4, 1, if a.hover == .GridCheck(i) { t.muted } else { t.edge })
             if on { tick(mut c, box, t.muted) }
-            if a.hover == .GridDrop(i) || a.hover == .GridCell(i * 2) || a.hover == .GridCell(i * 2 + 1) || a.hover == .GridCheck(i) { cross(mut c, v.x + v.w + 9, r.y + 10, if a.hover == .GridDrop(i) { t.red } else { t.muted }) }
+            if a.hover == .GridDrop(i) || a.hover == .GridCell(i * 2) || a.hover == .GridCell(i * 2 + 1) || a.hover == .GridCheck(i) { cross(mut c, v.x + v.w + 9, r.y + 14, if a.hover == .GridDrop(i) { t.red } else { t.muted }) }
         }
         for in_value in [false, true] {
             let at = if in_value { v } else { r }
@@ -644,11 +644,11 @@ priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
             }
             let text = if p.at == NEW { "" } else { c.cut(.Mono, if in_value { a.pairs[p.at].value } else { a.pairs[p.at].name }, at.w - 14) }
             if text.is_empty() {
-                if !in_value || p.at != NEW || here { let _ = c.text(.Mono, at.x + 10, at.y + 4, hint, t.muted) }
+                if !in_value || p.at != NEW || here { let _ = c.text(.Mono, at.x + 10, at.y + 8, hint, t.muted) }
                 continue
             }
             let on = a.pairs[p.at].on
-            spans(mut c, at.x + 10, at.y + 4, text, 0, text.len(), if !on || (a.pane == SIGN_IN && !in_value) { t.muted } else if in_value { t.text } else { t.sky }, if on { var_spans(text, t) } else { [] })
+            spans(mut c, at.x + 10, at.y + 8, text, 0, text.len(), if !on || (a.pane == SIGN_IN && !in_value) { t.muted } else if in_value { t.text } else { t.sky }, if on { var_spans(text, t) } else { [] })
         }
     }
     c.clip = old
@@ -697,7 +697,7 @@ priv fn plate(mut c: Canvas, x: i64, y: i64, text: str, fill: u32, ink: u32) -> 
 
 priv fn App.draw_status(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let s = l.status
-    if rect(s.x, s.y, s.w, 37 + RESULT + a.steps_h()).meet(c.clip).is_empty() { return }
+    if rect(s.x, s.y, s.w, 37 + RESULT + a.steps_h() + a.pick_h()).meet(c.clip).is_empty() { return }
     // Hidden under the request, all that is left says how it went
     if a.answer_off { return a.draw_state(mut c, t, s) }
     for asks in [true, false] {
@@ -787,6 +787,7 @@ priv fn App.draw_result(a: App, mut c: Canvas, t: Theme, s: Rect) {
 
 priv fn App.draw_body(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let b = l.body
+    a.draw_pick(mut c, t)
     if b.meet(c.clip).is_empty() { return }
     let old = within(mut c, b.inset(2))
     let g = a.gutter()
@@ -993,7 +994,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         return
     }
     if l.rows.is_empty() {
-        let text = match l.ask { .SaveAs => "Enter saves it under this name", .KeepAnswer => "The body, exactly as it was received", .Import => "Its requests go into a folder of their own", .Pick => "Emmet or CSS: > is inside, @href an attribute, (a+b) columns, *5 the first five", .Export => "Your saved requests, without the values of variables",
+        let text = match l.ask { .SaveAs => "Enter saves it under this name", .KeepAnswer => "The body, exactly as it was received", .Import => "Its requests go into a folder of their own", .Export => "Your saved requests, without the values of variables",
             .Method => "Curlew can't send this one", .Find => if a.shown.is_empty() { "There is no answer to look in" } else if l.query.text.trim().is_empty() { "Capital letters don't matter" } else { "The answer doesn't have it" }, _ => "Nothing matches" }
         let _ = c.text(.Text, r.x + 16, first + 5, text, t.muted)
     }
@@ -1232,23 +1233,23 @@ priv fn App.draw_vars(a: App, mut c: Canvas, t: Theme) {
         let fresh = i == a.vars.rows.len()
         for in_value in [false, true] {
             let at = if in_value { v } else { r }
-            if i == a.vars.at && in_value == a.vars.in_value {
+            if !a.vars.still && i == a.vars.at && in_value == a.vars.in_value {
                 a.draw_cell(mut c, t, at, a.vars.edit, if in_value { "" } else { "name" }, a.cell_left(at), [])
             } else if fresh {
-                if !in_value { let _ = c.text(.Text, at.x + 10, at.y + 6, "Add a variable", t.muted) }
+                if !in_value { let _ = c.text(.Text, at.x + 10, at.y + 8, "Add a variable", t.muted) }
             } else if in_value && a.vars.rows[i].secret {
-                for n in 0i64..8 { c.round(rect(at.x + 11 + n * 8, at.y + 14, 5, 5), 2, t.muted) }
-            } else { let _ = c.text(.Mono, at.x + 10, at.y + 6, c.cut(.Mono, if in_value { a.vars.rows[i].value } else { a.vars.rows[i].name }, at.w - 16), if in_value { t.text } else { t.sky }) }
+                for n in 0i64..8 { c.round(rect(at.x + 11 + n * 8, at.y + 16, 5, 5), 2, t.muted) }
+            } else { let _ = c.text(.Mono, at.x + 10, at.y + 8, c.cut(.Mono, if in_value { a.vars.rows[i].value } else { a.vars.rows[i].name }, at.w - 16), if in_value { t.text } else { t.sky }) }
         }
         if fresh { continue }
-        let tick = rect(v.x + v.w + 20, v.y + 8, 16, 16)
+        let tick = rect(v.x + v.w + 20, v.y + 10, 16, 16)
         let secret = a.vars.rows[i].secret
         if secret { c.round(tick, 4, t.accent) } else { c.outline(tick, 4, 1, if a.hover == .Lock(i) { t.muted } else { t.edge }) }
         if secret {
             c.stroke(tick.x + 4, tick.y + 8, tick.x + 7, tick.y + 11, t.ink)
             c.stroke(tick.x + 7, tick.y + 11, tick.x + 12, tick.y + 5, t.ink)
         }
-        cross(mut c, v.x + v.w + 68, v.y + 12, if a.hover == .Drop(i) { t.red } else { t.muted })
+        cross(mut c, v.x + v.w + 68, v.y + 14, if a.hover == .Drop(i) { t.red } else { t.muted })
     }
 }
 

@@ -14,6 +14,8 @@ pub struct Panel {
     at: u64 = 0
     in_value: bool = false
     edit: Edit = Edit {}
+    /// No cell is edited; the table only shows what is set.
+    still: bool = false
     top: u64 = 0
     /// The files don't have this text yet.
     unsaved: bool = false
@@ -21,7 +23,7 @@ pub struct Panel {
     gone: Vec<Var> = []
 }
 
-priv const ROW_H: i64 = 32
+priv const ROW_H: i64 = 36
 priv const TITLE_H: i64 = 46
 
 // ---------------------------------------------------------------- the files' text
@@ -82,7 +84,10 @@ pub fn App.open_env(mut a: App, name: str, plain: str, hidden: str) {
     a.vars = Panel { name: name.clone(), plain: plain.clone(), hidden: hidden.clone(), rows: read_rows(plain, false) }
     a.vars.rows.append_move(read_rows(hidden, true))
     a.go_page(.Variables)
-    if a.wanted.is_empty() { a.cell(0, !a.vars.rows.is_empty()) } else {
+    if a.wanted.is_empty() {
+        a.cell(0, !a.vars.rows.is_empty())
+        a.vars.still = !a.vars.rows.is_empty()
+    } else {
         let want = std.mem.take(mut a.wanted)
         // A secret one wins over one with the same name
         let i = a.vars.rows.find_index({ v => v.name == want && v.secret }) ?? a.vars.rows.find_index({ v => v.name == want }) ?? a.vars.rows.len()
@@ -122,6 +127,7 @@ priv fn App.write_vars(mut a: App) {
 /// Goes to a cell, with its text selected.
 priv fn App.cell(mut a: App, at: u64, in_value: bool) {
     let last = a.vars.rows.len()
+    a.vars.still = false
     a.vars.at = std.num.min(at, last)
     a.vars.in_value = in_value && a.vars.at < last
     a.vars.edit = Edit.of(if a.vars.at == last { "" } else if a.vars.in_value { a.vars.rows[a.vars.at].value } else { a.vars.rows[a.vars.at].name })
@@ -134,6 +140,7 @@ priv fn App.cell(mut a: App, at: u64, in_value: bool) {
 
 /// Takes over what was typed in the cell. False when it can't be used.
 priv fn App.commit(mut a: App) -> bool {
+    if a.vars.still { return true }
     let at = a.vars.at
     let text = a.vars.edit.text.trim().clone()
     let fresh = at == a.vars.rows.len()
@@ -172,6 +179,13 @@ pub fn App.close_env(mut a: App) {
     let _ = a.commit()
 }
 
+/// Takes over what was typed and closes the cell.
+pub fn App.rest_vars(mut a: App) {
+    if a.vars.still || !a.commit() { return }
+    a.vars.still = true
+    a.touch_all()
+}
+
 /// Moves a variable to the other file.
 priv fn App.turn(mut a: App, i: u64) {
     if !a.commit() || i >= a.vars.rows.len() { return }
@@ -187,7 +201,9 @@ priv fn App.turn(mut a: App, i: u64) {
     }
     a.vars.rows[i] = move v
     a.write_vars()
+    let still = a.vars.still
     a.cell(i, true)
+    a.vars.still = still
 }
 
 priv fn App.drop_var(mut a: App, i: u64) {
@@ -198,12 +214,22 @@ priv fn App.drop_var(mut a: App, i: u64) {
     a.write_vars()
     a.say("Removed ${v.name}. ${key_names("Ctrl Z")} brings it back")
     a.vars.gone = [move v]
+    let still = a.vars.still
     a.cell(i, false)
+    a.vars.still = still
 }
 
 pub fn App.vars_key(mut a: App, k: Key, m: Mods) {
     let at = a.vars.at
     let on_new = at == a.vars.rows.len()
+    if a.vars.still {
+        match k {
+            .Enter | .Tab | .Up | .Down => return a.cell(at, a.vars.in_value),
+            .Text(_) if m.ctrl => {}
+            .Escape => {}
+            _ => return,
+        }
+    }
     match k {
         .Escape => return a.leave_page(),
         .Enter | .Tab => {
@@ -244,7 +270,7 @@ pub fn App.vars_key(mut a: App, k: Key, m: Mods) {
         }
         _ => {}
     }
-    if edit_key(mut a.vars.edit, k, m) { a.touch_all() }
+    if !a.vars.still && edit_key(mut a.vars.edit, k, m) { a.touch_all() }
 }
 
 /// Text from the clipboard; several `name = value` lines become as many variables.
@@ -266,6 +292,7 @@ pub fn App.vars_pasted(mut a: App, text: str) {
         a.cell(a.vars.rows.len(), false)
         return a.say("Read $count variables")
     }
+    if a.vars.still { return }
     a.vars.edit.insert(text.trim().replace("\n", " "))
     a.touch_all()
 }
@@ -281,7 +308,7 @@ pub fn App.vars_pressed(mut a: App, z: Zone, x: i64, m: Mods) {
     match z {
         .Cell(n) => {
             let (at, in_value) = (n / 2, n % 2 == 1)
-            if at != a.vars.at || in_value != a.vars.in_value {
+            if a.vars.still || at != a.vars.at || in_value != a.vars.in_value {
                 if !a.commit() { return }
                 a.cell(at, in_value)
             }
@@ -301,6 +328,7 @@ pub fn App.vars_pressed(mut a: App, z: Zone, x: i64, m: Mods) {
             a.effects.push(.Values)
             a.touch_all()
         }
+        .Panel => a.rest_vars(),
         _ => {}
     }
 }
@@ -383,7 +411,7 @@ pub fn App.var_at(a: App, x: i64, y: i64) -> Option<(str, Rect)> {
         let r = a.grid_cell(n / 2, n % 2 == 1)
         // The cell that is typed in can be scrolled
         if p.at == NEW || (a.part == .Grid && p.at == a.cell_at) { return .None }
-        (if n % 2 == 1 { a.pairs[p.at].value.clone() } else { a.pairs[p.at].name.clone() }, r.x + 10, r.y + 4, 0u64)
+        (if n % 2 == 1 { a.pairs[p.at].value.clone() } else { a.pairs[p.at].name.clone() }, r.x + 10, r.y + 8, 0u64)
     } else if z == .Line { (a.line.text.clone(), l.field.x + LINE_X, l.field.y, a.line_left()) } else {
         let rows = a.sheet_rows(a.sheet_cols())
         let i = a.sheet_top + std.num.max((y - l.sheet.y - 8) / ROW, 0).to_u64()
@@ -472,14 +500,27 @@ test "the files keep their comments and other lines" {
 test "variables are set, renamed, hidden, removed and brought back" {
     let a = App { w: 1200, h: 760, env: "dev", envs: ["dev"] }
     a.open_env("dev", "# c\nhost = h\n", "key = k\n")
-    assert a.vars.rows.len() == 2 && a.vars.in_value && a.vars.edit.selected() == "h"
+    // Nothing is edited until a cell is chosen
+    assert a.vars.rows.len() == 2 && a.vars.still
+    a.key(.Text("x"), Mods {})
+    a.key(.Enter, Mods {})
+    assert !a.vars.still && a.vars.in_value && a.vars.edit.selected() == "h"
     // Nothing changed, nothing is written
     a.key(.Tab, Mods {})
     a.effects.clear()
     a.key(.Escape, Mods {})
     assert a.effects.find_index({ e => e is .SaveEnv { .. } }).is_none() && !a.vars_open()
     a.open_env("dev", "# c\nhost = h\n", "key = k\n")
+    let v = a.cell_rect(0, true)
+    a.pressed(v.x + 12, v.y + 9, 1, Mods {})
+    a.released()
+    a.vars.edit.all()
     a.key(.Text("x"), Mods {})
+    // A click beside the table takes it over
+    a.pressed(v.x + 12, a.vars_box().y + a.vars_box().h - 12, 1, Mods {})
+    a.released()
+    assert a.vars.still && a.vars.rows[0].value == "x"
+    a.cell(0, true)
     a.key(.Enter, Mods {})
     assert a.vars.plain == "# c\nhost = x\n" && a.vars.at == 1 && !a.vars.in_value
     a.turn(0)

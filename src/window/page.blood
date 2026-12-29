@@ -173,6 +173,7 @@ test "pages are tabs that go back to where they came from" {
     assert a.part == .None
     // Variables stay in their tab, and are read again there
     a.open_env("dev", "host = h\n", "")
+    a.key(.Enter, Mods {})
     a.key(.Text("x"), Mods {})
     a.effects.clear()
     a.turn_to(0)

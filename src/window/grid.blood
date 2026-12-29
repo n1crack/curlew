@@ -11,7 +11,9 @@ priv const OTHER: u64 = 3
 pub const AUTH: u64 = 4
 /// The empty row at the end of each part.
 pub const NEW: u64 = 4_294_967_295
-pub const GRID_ROW: i64 = 28
+pub const GRID_ROW: i64 = 36
+/// Over the first row.
+const GRID_TOP: i64 = 4
 
 pub struct Pair {
     part: u64
@@ -255,7 +257,15 @@ priv fn App.row_of_cell(a: App, part: u64, at: u64) -> Option<u64> { a.places().
 
 priv fn App.row_here(a: App) -> u64 { a.row_of_cell(a.cell_part, a.cell_at) ?? 0 }
 
-pub fn App.grid_room(a: App) -> u64 { std.num.max(a.layout().grid.h / GRID_ROW, 1).to_u64() }
+pub fn App.grid_room(a: App) -> u64 { std.num.max((a.layout().grid.h - GRID_TOP) / GRID_ROW, 1).to_u64() }
+
+/// A row that was left empty goes away.
+pub fn App.leave_cell(mut a: App) {
+    let at = a.cell_at
+    if a.part != .Grid || at >= a.pairs.len() || !a.pairs[at].name.is_empty() || !a.pairs[at].value.is_empty() || a.pairs[at].part == AUTH { return }
+    let _ = a.pairs.remove(at) catch { std.NotFound { .. } => return }
+    a.cell_at = NEW
+}
 
 /// Goes to a cell, with its text selected. A row that was left empty goes away.
 pub fn App.grid_go(mut a: App, of: u64, to: u64, in_value: bool) {
@@ -435,7 +445,7 @@ pub fn App.grid_cell(a: App, row: u64, in_value: bool) -> Rect {
     let x = g.x + 36
     let w = g.w - 36 - 34
     let name = w * 38 / 100
-    let y = g.y + 2 + (row.to_i64() - a.grid_top.to_i64()) * GRID_ROW
+    let y = g.y + GRID_TOP + (row.to_i64() - a.grid_top.to_i64()) * GRID_ROW
     if in_value { rect(x + name, y, w - name, GRID_ROW) } else { rect(x, y, name, GRID_ROW) }
 }
 
@@ -448,7 +458,7 @@ pub fn App.grid_left(a: App, r: Rect) -> u64 {
 pub fn App.grid_zone(a: App, x: i64, y: i64) -> Zone {
     let g = a.layout().grid
     if !g.has(x, y) { return .None }
-    let i = a.grid_top + (std.num.max(y - g.y - 2, 0) / GRID_ROW).to_u64()
+    let i = a.grid_top + (std.num.max(y - g.y - GRID_TOP, 0) / GRID_ROW).to_u64()
     let all = a.places()
     if i >= all.len() { return .None }
     let v = a.grid_cell(i, true)
@@ -592,4 +602,23 @@ test "a request is made in the table" {
     assert a.request_text() == "Accept: text/html\nA: 1\nB: 2\n\n{}"
     a.run(.Grid)
     assert a.part == .Sheet
+}
+
+test "a click beside the table closes its box" {
+    let a = App { w: 1200, h: 760, grid: true }
+    a.line = Edit.of("x.dev")
+    a.put("X-A: 1")
+    a.open_pane(HEADERS)
+    let tab = a.pane_tabs()[HEADERS]
+    a.pressed(tab.x + 5, tab.y + 5, 1, Mods {})
+    a.released()
+    assert a.part == .None && a.pane == HEADERS
+    let v = a.grid_cell(0, true)
+    a.pressed(v.x + 12, v.y + 9, 1, Mods {})
+    a.released()
+    a.key(.Text("2"), Mods {})
+    let g = a.layout().grid
+    a.pressed(g.x + 60, g.y + g.h - 10, 1, Mods {})
+    a.released()
+    assert a.part == .None && a.request_text().starts_with("X-A: ") && a.pairs[0].value.contains("2")
 }

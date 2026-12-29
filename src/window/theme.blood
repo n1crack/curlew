@@ -97,6 +97,12 @@ pub fn var_spans(line: str, t: Theme) -> Vec<Span> {
 
 /// A header line: the name, then the colon.
 pub fn head_spans(line: str, t: Theme) -> Vec<Span> {
+    let pick = "${curlew.pick.LINE}:"
+    if line.starts_with(pick) {
+        let out: Vec<Span> = [Span { from: 0, to: pick.len(), color: t.muted }]
+        for p in pick_spans(line[pick.len()..].clone(), t) { out.push(Span { from: p.from + pick.len(), to: p.to + pick.len(), color: p.color }) }
+        return out
+    }
     if line.starts_with("#") { return [Span { from: 0, to: line.len(), color: t.muted }] }
     let colon = line.find(":") catch { std.NotFound {} => return [] }
     let out: Vec<Span> = [Span { from: 0, to: colon, color: t.sky }, Span { from: colon, to: colon + 1, color: t.muted }]
