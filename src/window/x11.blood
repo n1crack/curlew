@@ -71,7 +71,8 @@ pub struct Display {
     /// Real rows of the picture above 0, in our pixels.
     priv top: i64 = 0
     /// The Mac screen's own scale.
-    priv backing: i64 = 1
+    /// The size that fits the screen; 0 until it's known.
+    priv backing: i64 = 0
     priv title: str
     priv screen: Rect = Rect {}
     priv root: u32 = 0
@@ -186,9 +187,10 @@ pub fn Display.greeting(mut d: Display) -> Option<bool> {
 
 /// Makes the window, now that its scale is known.
 priv fn Display.create(mut d: Display, settings: str) -> Event {
-    if d.scale == 0 { d.scale = scale_in(settings) }
-    d.w = std.num.min(d.w * d.scale, d.screen.w)
-    d.h = std.num.min(d.h * d.scale, d.screen.h)
+    d.backing = scale_in(settings)
+    if d.scale == 0 { d.scale = d.backing }
+    d.w = std.num.min(px(d.w, d.scale), d.screen.w)
+    d.h = std.num.min(px(d.h, d.scale), d.screen.h)
     // The window keeps its picture at the top left while its size changes
     d.ask(1, d.depth, 10)
     d.put([d.window, d.root])
@@ -199,25 +201,28 @@ priv fn Display.create(mut d: Display, settings: str) -> Event {
     d.sized()
 }
 
-pub fn Display.sized(d: Display) -> Event { .Resize { w: (d.w + d.scale - 1) / d.scale, h: (d.h + d.scale - 1) / d.scale } }
+pub fn Display.sized(d: Display) -> Event { .Resize { w: pt_up(d.w, d.scale), h: pt_up(d.h, d.scale) } }
 
 /// The nearest scale we have for `Xft.dpi`, where 96 means 100%.
 priv fn scale_in(settings: str) -> i64 {
     for line in settings.lines() {
         if line.starts_with("Xft.dpi:") {
             let dpi = std.text.parse_u64(line[8..].trim()) ?? 96
-            return if dpi >= 144 { 2 } else { 1 }
+            return nearest(dpi.to_i64() * 100 / 96)
         }
     }
-    1
+    4
 }
 
+/// The size we have that is nearest to a percentage.
+pub fn nearest(percent: i64) -> i64 { std.num.max(4, std.num.min(8, (percent + 12) / 25)) }
+
 test "the scale follows the desktop" {
-    assert scale_in("") == 1
-    assert scale_in("*color: red\nXft.dpi:\t120\n") == 1
-    assert scale_in("Xft.dpi:\t144\nXft.hinting: 1") == 2
-    assert scale_in("Xft.dpi: 288") == 2
-    assert scale_in("Xft.dpi: ?") == 1
+    assert scale_in("") == 4
+    assert scale_in("*color: red\nXft.dpi:\t120\n") == 5
+    assert scale_in("Xft.dpi:\t144\nXft.hinting: 1") == 6
+    assert scale_in("Xft.dpi: 288") == 8
+    assert scale_in("Xft.dpi: ?") == 4
 }
 
 priv fn Display.ask_keys(mut d: Display, last: u64) {
@@ -262,8 +267,8 @@ priv fn Display.show(mut d: Display) {
     // Smallest size
     let hints = std.bytes.Bytes.zeroed(72)
     hints.put_u32_le(0, 16)
-    hints.put_u32_le(20, (560 * d.scale).to_u32())
-    hints.put_u32_le(24, (420 * d.scale).to_u32())
+    hints.put_u32_le(20, px(560, d.scale).to_u32())
+    hints.put_u32_le(24, px(420, d.scale).to_u32())
     d.property(d.window, 40, 41, 32, 18, hints)
     let icon = icon_pixels()
     let name = d.atoms[ICON]
@@ -275,7 +280,7 @@ priv fn Display.show(mut d: Display) {
 
 /// The logo on its dark tile, 48 pixels wide.
 priv fn icon_pixels() -> std.bytes.Bytes {
-    let c = Canvas.blank(48, 48, 1)
+    let c = Canvas.blank(48, 48, 4)
     c.round(rect(0, 0, 48, 48), 10, 0x13201d)
     let _ = c.text(.Mark, 5, 5, "c", 0xf1e7d3)
     let _ = c.text(.Mark, 5, 5, "d", 0xe9a932)
@@ -433,7 +438,7 @@ priv fn Display.replied(mut d: Display, m: std.bytes.Bytes) -> Option<Event> {
 priv fn mods_of(state: u64) -> Mods { Mods { shift: state & 1 != 0, ctrl: state & 4 != 0, alt: state & 8 != 0 } }
 
 /// A position in our units.
-priv fn Display.ours(d: Display, m: std.bytes.Bytes, at: u64) -> i64 { i16_at(m, at) / d.scale }
+priv fn Display.ours(d: Display, m: std.bytes.Bytes, at: u64) -> i64 { pt(i16_at(m, at), d.scale) }
 
 priv fn Display.happened(mut d: Display, kind: u8, m: std.bytes.Bytes) -> Option<Event> {
     match kind {
@@ -464,7 +469,7 @@ priv fn Display.happened(mut d: Display, kind: u8, m: std.bytes.Bytes) -> Option
         9 => .Some(.Focus),
         12 => {
             let s = d.scale
-            .Some(.Expose { area: rect(d.ours(m, 8), d.ours(m, 10), u16_at(m, 12).to_i64() / s + 2, u16_at(m, 14).to_i64() / s + 2) })
+            .Some(.Expose { area: rect(d.ours(m, 8), d.ours(m, 10), pt(u16_at(m, 12).to_i64(), s) + 2, pt(u16_at(m, 14).to_i64(), s) + 2) })
         }
         22 => {
             d.w = u16_at(m, 20).to_i64()

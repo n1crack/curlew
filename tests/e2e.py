@@ -740,11 +740,20 @@ class Window(Base):
         self.assertEqual(s.pixel(2000, 100), "#0f1917")
         s.click(2280, 60)  # Send, where it would be at 100% times two
         self.wait_for(lambda: s.frames > 3, "a picture")
-        s.press("Ctrl", "-")
+        for _ in range(4): s.press("Ctrl", "-")
         s.press("Ctrl", "Shift", "d")
         s.close()
         s = self.window(settings="Xft.dpi:\t192\n")
         self.assertEqual((s.size, s.pixel(1000, 60)), ((1200, 760), "#f1eadb"))
+        self.assertIn("size = 100\n", pathlib.Path(self.home, "window").read_text())
+        # One step is a quarter, and 0 is the screen's own size again
+        s.press("Ctrl", "+")
+        s.close()
+        s = self.window(settings="Xft.dpi:\t192\n")
+        self.assertEqual(s.size, (1500, 950))
+        s.press("Ctrl", "0")
+        s.close()
+        self.assertEqual(self.window(settings="Xft.dpi:\t144\n").size, (1800, 1140))
 
     def test_window_without_a_display(self):
         for display, words in (("", b"DISPLAY isn't set"), ("far:0", b"isn't on this machine"), ("/nowhere", b"display /nowhere")):

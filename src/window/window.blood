@@ -27,6 +27,15 @@ priv fn cookie(number: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } {
     cookie_in(data, number)
 }
 
+/// The size of everything, in quarters: a percentage, or 1 and 2 from the time when there was nothing between. 0 follows the screen.
+priv fn size_of(text: str) -> i64 { match std.text.parse_i64(text) ?? 0 { 0 => 0, 1 => 4, 2 | 3 => 8, n => nearest(n) } }
+
+test "a size is kept as a percentage" {
+    assert size_of("") == 0 && size_of("x") == 0
+    assert size_of("1") == 4 && size_of("2") == 8
+    assert size_of("125") == 5 && size_of("175") == 7 && size_of("900") == 8 && size_of("50") == 4
+}
+
 /// The window's contents as they are when it opens. `scale` is what CURLEW_SCALE says, if anything.
 priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options, home: str, scale: str) -> App needs { std.sys.Fs, std.sys.Clock } fails { curlew.request.Problem } {
     let a = App { w: 1200, h: 760, env: env.clone(), now: std.sys.Clock.now() }
@@ -38,7 +47,7 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     // The system says it in a moment. Until then it is what it was last time
     a.dark_outside = kept.get("outside") != Option.Some("light")
     a.dark = if a.system { a.dark_outside } else { theme != "light" }
-    a.size = match if scale.is_empty() { kept.get("size") ?? "" } else { scale.clone() } { "1" => 1, "2" | "3" => 2, _ => 0 }
+    a.size = size_of(if scale.is_empty() { kept.get("size") ?? "" } else { scale })
     a.rail_w = std.text.parse_i64(kept.get("rail") ?? "") ?? 0
     a.card_w = std.text.parse_i64(kept.get("card") ?? "") ?? 0
     a.grid = kept.get("view") != Option.Some("text")
@@ -247,7 +256,7 @@ priv fn work(base: str, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<J
 priv const NAP: u64 = 10_000_000_000
 
 priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, desk: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
-    let c = Canvas.blank(1, 1, 1)
+    let c = Canvas.blank(1, 1, 4)
     let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
     let outside = Desk { inbox: std.bytes.Bytes.new() }
@@ -332,6 +341,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 .Resize { w, h } => if w != c.w || h != c.h || d.scale != c.scale {
                     a.w = w
                     a.h = h - a.up()
+                    a.zoom = d.scale
                     a.glide = .None
                     a.tabs_from.clear()
                     // malloc on a Mac would keep the old picture
@@ -419,10 +429,13 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     .LookUp => { let _ = jobs.try_send(Job { id: LOOK_UP, request: curlew.request.Request {}, options }) }
                     .Install => { let _ = jobs.try_send(Job { id: INSTALL, request: curlew.request.Request {}, options }) }
                     .Settings => {
-                        if a.size > 0 && a.size != d.scale {
-                            d.scale = a.size
-                            let wide = (d.w + d.scale - 1) / d.scale
-                            let high = (d.h + d.scale - 1) / d.scale
+                        let size = if a.size > 0 { a.size } else { d.backing }
+                        // News can come before the window is there
+                        if d.scale > 0 && size > 0 && size != d.scale {
+                            d.scale = size
+                            a.zoom = size
+                            let wide = pt_up(d.w, d.scale)
+                            let high = pt_up(d.h, d.scale)
                             a.w = wide
                             a.h = high - a.up()
                             c = Canvas.new(wide, high, d.scale)
@@ -433,7 +446,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.touch_all()
                         }
                         let (open, at) = a.open_names()
-                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
+                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size * 25}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
                         s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
                     }
                     .Cancel => {

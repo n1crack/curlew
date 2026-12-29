@@ -10,7 +10,7 @@ pub enum Part { None, Line, Sheet, Grid, Body }
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { AnyCertificate, Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
+pub enum Cmd { AnyCertificate, Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Rail, Follow, Theme, Larger, Smaller, Fit, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
 pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, Forget, Color, Import, Export, Tabs }
@@ -138,6 +138,8 @@ pub struct App {
     hot: i64 = 0
     pressed: bool = false
     zoomed: bool = false
+    /// The size of everything now, in quarters.
+    zoom: i64 = 4
     active: bool = true
     /// The theme is the system's, which was this the last time it said so.
     system: bool = false
@@ -1164,7 +1166,7 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
         ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman, OpenAPI or HAR file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header off or on", "Ctrl /", Cmd.Turn), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
         ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw),
         ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Older in the history", "Alt Up", Cmd.Older), ("Newer in the history", "Alt Down", Cmd.Newer), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Take any certificate, or only trusted ones", "", Cmd.AnyCertificate), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Show or hide the answer", "Alt R", Cmd.Answer), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
-        ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Check for a new version", "", Cmd.Update), ("Quit", "Ctrl Q", Cmd.Quit),
+        ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Normal size", "Ctrl 0", Cmd.Fit), ("Check for a new version", "", Cmd.Update), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
 }
 
@@ -1214,7 +1216,7 @@ priv fn App.refill(mut a: App) {
             // What starts with the text comes before what has it somewhere
             for early in [true, false] {
                 for i in 0..all.len() {
-                    if !a.sizes() && (all[i].2 == .Larger || all[i].2 == .Smaller) { continue }
+                    if !a.sizes() && (all[i].2 == .Larger || all[i].2 == .Smaller || all[i].2 == .Fit) { continue }
                     if fits(all[i].0, q) && curlew.request.lower(" ${all[i].0}").contains(" $q") == early { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) }
                 }
             }
@@ -1277,7 +1279,18 @@ test "a Mac's window has one size" {
     a.list = .None
     a.bird = true
     a.key(.Text("-"), Mods { ctrl: true })
-    assert a.size == 1
+    // Nothing is smaller than 100%
+    assert a.size == 0 && a.effects.is_empty()
+    a.key(.Text("+"), Mods { ctrl: true })
+    assert a.size == 5 && a.effects.len() == 1
+    a.zoom = 5
+    a.key(.Text("+"), Mods { ctrl: true })
+    assert a.size == 6
+    a.zoom = 6
+    a.key(.Text("-"), Mods { ctrl: true })
+    assert a.size == 5
+    a.key(.Text("0"), Mods { ctrl: true })
+    assert a.size == 0
 }
 
 // ---------------------------------------------------------------- new versions
@@ -1590,7 +1603,16 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Larger | .Smaller => {
             // On a Mac's sharp screen the smaller size is half of what it should be
             if !a.sizes() { return }
-            a.size = if c == .Larger { 2 } else { 1 }
+            let to = if c == .Larger { a.zoom + 1 } else { a.zoom - 1 }
+            if to < 4 || to > 8 { return a.say("${a.zoom * 25}% is the ${if to > 8 { "largest" } else { "smallest" }}") }
+            a.size = to
+            a.say("${to * 25}%")
+            a.effects.push(.Settings)
+        }
+        .Fit => {
+            if !a.sizes() { return }
+            a.size = 0
+            a.say("The size of the screen's settings")
             a.effects.push(.Settings)
         }
         .Find => a.ask(.Find),
@@ -1665,7 +1687,7 @@ fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
     }
     match letter {
         "n" | "t" => .Some(.New), "w" => .Some(.Close), "o" => .Some(.Import), "p" => .Some(.Open), "s" => .Some(.Save), "e" => .Some(.Env), "h" => .Some(.History), "i" => .Some(.Headers),
-        "," => .Some(.Settings), "/" => .Some(.Turn), "f" => .Some(.Find), "+" | "=" => .Some(.Larger), "-" => .Some(.Smaller),
+        "," => .Some(.Settings), "/" => .Some(.Turn), "f" => .Some(.Find), "+" | "=" => .Some(.Larger), "-" => .Some(.Smaller), "0" => .Some(.Fit),
         "r" => .Some(.Raw), "b" => .Some(.Rail), "q" => .Some(.Quit), "v" => .Some(.Paste), _ => .None,
     }
 }

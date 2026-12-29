@@ -90,7 +90,8 @@ static BOOL down(int key) { return GetKeyState(key) < 0; }
 static int mods(void) { return (down(VK_SHIFT) ? SHIFT : 0) | (down(VK_CONTROL) ? CTRL : 0) | (down(VK_MENU) ? ALT : 0); }
 static void key(int code, int with, const WCHAR *text, int count) { tell_text(KEY, (int32_t[]){with, code}, 2, text, count); }
 
-static int scale_of(UINT dpi) { return dpi >= 144 ? 2 : 1; }
+/// In quarters: 4 is 100%, 5 is 125%.
+static int scale_of(UINT dpi) { return max(4, min(8, (int)(dpi + 12) / 24)); }
 
 /// The buttons at the right of the title bar, which Curlew draws: 1 is minimize, 2 maximize, 3 close.
 static void tell_frame(void) {
@@ -147,7 +148,7 @@ static void tell_size(void) {
     tell(SIZE_IS, (int32_t[]){r.right, r.bottom, scale_of(GetDpiForWindow(window))}, 3, NULL, 0);
     // Without this wait the new edge shows nothing for a moment. A picture that takes too long comes later
     ULONGLONG limit = GetTickCount64() + 40;
-    while (!cloaked && !over && (picture_w != r.right || picture_h != r.bottom)) {
+    while (!cloaked && !over && (picture_w < r.right || picture_w > r.right + 2 || picture_h < r.bottom || picture_h > r.bottom + 2)) {
         ULONGLONG now = GetTickCount64();
         if (now >= limit || WaitForSingleObject(drawn, (DWORD)(limit - now)) != WAIT_OBJECT_0) break;
     }
@@ -342,10 +343,10 @@ static void open_window(const int32_t *n) {
     int k = scale_of(dpi);
     least_w = n[2];
     least_h = n[3];
-    RECT r = {0, 0, n[0] * k, n[1] * k}, desk;
+    RECT r = {0, 0, n[0] * k / 4, n[1] * k / 4}, desk;
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
     r.top = 0;
-    parts[4] = 36 * k;
+    parts[4] = 9 * k;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &desk, 0);
     int wide = min(r.right - r.left, desk.right - desk.left), high = min(r.bottom - r.top, desk.bottom - desk.top);
     window = CreateWindowExW(WS_EX_ACCEPTFILES, L"Curlew", L"Curlew", WS_OVERLAPPEDWINDOW, desk.left + (desk.right - desk.left - wide) / 2,
@@ -452,7 +453,7 @@ static LRESULT CALLBACK handle(HWND h, UINT what, WPARAM w, LPARAM l) {
             return 0;
         case WM_GETMINMAXINFO: {
             UINT dpi = GetDpiForWindow(h);
-            RECT r = {0, 0, least_w * scale_of(dpi), least_h * scale_of(dpi)};
+            RECT r = {0, 0, least_w * scale_of(dpi) / 4, least_h * scale_of(dpi) / 4};
             AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
             r.top = 0;
             ((MINMAXINFO *)l)->ptMinTrackSize = (POINT){r.right - r.left, r.bottom - r.top};

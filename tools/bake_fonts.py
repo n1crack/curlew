@@ -6,7 +6,7 @@
 
 Fonts: Inter and JetBrains Mono, both under the SIL Open Font License 1.1 (tools/fonts).
 
-Every face comes in two sizes, for screens at 100% and 200%. One face is deflated, and inside, little-endian:
+Every face comes in five sizes, for screens at 100%, 125%, 150%, 175% and 200%. One face is deflated, and inside, little-endian:
     u8 line height, u8 baseline, u16 glyph count
     per glyph, sorted: u16 code point, u8 advance, u8 width, u8 height, i8 left, u8 top, u8 0, u32 offset
     pixels: 4-bit coverage, rows padded to whole bytes, high half first
@@ -18,6 +18,7 @@ from fontTools.ttLib import TTFont
 LATIN = [*range(0x20, 0x7F), *range(0xA0, 0x180), 0x218, 0x219, 0x21A, 0x21B, 0x1E9E]
 SYMBOLS = [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x20BA, 0x2190, 0x2191, 0x2192, 0x2193, 0x2212, 0xFFFD]
 OTHERS = [*range(0x384, 0x3CF), *range(0x400, 0x460)]
+STEPS = (100, 125, 150, 175, 200)
 # name, file, size, line, fixed cell, characters
 FACES = [
     ("MONO", "JetBrainsMono-Regular.woff2", 14, 22, 8, LATIN + SYMBOLS + OTHERS + [*range(0x2500, 0x2580)]),
@@ -52,7 +53,7 @@ def plain(path):
 
 def bake(path, size, line, cell, chars):
     face = freetype.Face(plain(path))
-    face.set_pixel_sizes(0, size)
+    face.set_char_size(round(size * 64))  # At 72 dpi a point is a pixel
     up, down = face.size.ascender / 64, -face.size.descender / 64
     base = round((line - (up + down)) / 2 + up)
     glyphs, pixels = [], bytearray()
@@ -110,6 +111,7 @@ def mark(sizes):
             glyphs.append(struct.pack("<HBBBbBBI", code, size, size, size, 0, 0, 0, len(pixels)))
             for y in range(size):
                 row = [(v * 15 + 127) // 255 for v in grey[y * size:(y + 1) * size]]
+                if size % 2: row.append(0)
                 pixels += bytes(a << 4 | b for a, b in zip(row[::2], row[1::2]))
             code += 1
     return struct.pack("<BBH", sizes[0], 0, len(glyphs)) + b"".join(glyphs) + pixels
@@ -123,9 +125,9 @@ def packed(data):
 here = pathlib.Path(__file__).resolve().parent.parent
 out = ["/// The window's fonts, drawn by tools/bake_fonts.py. Don't edit.", "namespace curlew.window", ""]
 for name, file, size, line, cell, chars in FACES:
-    for by, end in ((1, ""), (2, "_2")):
-        data = packed(bake(pathlib.Path(sys.argv[1]) / file, size * by, line * by, cell * by, chars))
-        print(f"{name}{end}: {len(data)} characters")
-        out.append(f'const FACE_{name}{end}: str = "{data}"')
-for by, end in ((1, ""), (2, "_2")): out.append(f'const FACE_MARK{end}: str = "{packed(mark([24 * by, 38 * by]))}"')
+    for by in STEPS:
+        data = packed(bake(pathlib.Path(sys.argv[1]) / file, size * by / 100, line * by // 100, cell * by // 100, chars))
+        print(f"{name}_{by}: {len(data)} characters")
+        out.append(f'const FACE_{name}_{by}: str = "{data}"')
+for by in STEPS: out.append(f'const FACE_MARK_{by}: str = "{packed(mark([24 * by // 100, 38 * by // 100]))}"')
 (here / "src/window/glyphs.blood").write_text("\n".join(out) + "\n")

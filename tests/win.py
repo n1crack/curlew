@@ -228,10 +228,10 @@ class Windows(unittest.TestCase):
     def test_title_bar_holds_the_tabs(self):
         s = self.open()
         r = w.RECT()
-        k = 2 if user.GetDpiForWindow(w.HWND(s.at)) >= 144 else 1
+        k = max(4, min(8, (user.GetDpiForWindow(w.HWND(s.at)) + 12) // 24)) / 4
         def at(x, y):
             user.GetWindowRect(w.HWND(s.at), c.byref(r))
-            p = w.POINT(x, y); user.ClientToScreen(w.HWND(s.at), c.byref(p))
+            p = w.POINT(int(x), int(y)); user.ClientToScreen(w.HWND(s.at), c.byref(p))
             return p.y << 16 | p.x & 0xffff
         wide = s.size()[0]
         spots = {"the bird": (20 * k, 18 * k), "a tab": (150 * k, 18 * k), "beside the tabs": (wide // 2 + 100 * k, 18 * k), "below": (300 * k, 60 * k), "the top edge": (400 * k, 1),
