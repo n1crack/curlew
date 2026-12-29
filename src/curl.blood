@@ -1,6 +1,78 @@
 /// To and from cURL commands.
 namespace curlew.curl
 
+priv fn digit(c: u8) -> u32 {
+    let low = std.text.ascii_lower(c)
+    if low >= '0' && low <= '9' { (low - '0').to_u32() } else if low >= 'a' && low <= 'f' { (low - 'a').to_u32() + 10 } else { 99 }
+}
+
+/// The number that starts at `at`, of at most `most` digits, and where it ends.
+priv fn number(line: str, at: u64, most: u64, base: u32) -> (u32, u64) {
+    let n: u32 = 0
+    let i = at
+    while i < line.len() && i - at < most && digit(line.byte(i)) < base {
+        n = n * base + digit(line.byte(i))
+        i += 1
+    }
+    (n, i)
+}
+
+/// A character as UTF-8.
+priv fn push_char(mut to: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { return to.push_byte(c.to_u8()) }
+    if c < 0x800 {
+        to.push_byte((0xC0 | (c >> 6)).to_u8())
+    } else {
+        if c < 0x10000 { to.push_byte((0xE0 | (c >> 12)).to_u8()) } else {
+            to.push_byte((0xF0 | (c >> 18)).to_u8())
+            to.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        }
+        to.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+    }
+    to.push_byte((0x80 | (c & 0x3F)).to_u8())
+}
+
+/// Reads what follows a backslash in `$'...'`, the way bash does, and returns where it ends.
+/// Browsers write `!` and other characters like this when they copy a request.
+priv fn unescape(line: str, at: u64, mut to: std.bytes.Bytes) -> u64 fails { curlew.request.Problem } {
+    let c = line.byte(at)
+    let one: u8 = match c { 'n' => '\n', 't' => '\t', 'r' => '\r', 'a' => 7, 'b' => 8, 'v' => 11, 'f' => 12, 'e' | 'E' => 27, '\\' | '\'' | '"' | '?' => c, _ => 0 }
+    if one != 0 {
+        to.push_byte(one)
+        return at + 1
+    }
+    if c == 'c' { fail curlew.request.problem("Unsupported in a command: \\c in quotes") }
+    let octal = c >= '0' && c <= '7'
+    let start = if octal { at } else { at + 1 }
+    let most: u64 = match c { 'x' => 2, 'u' => 4, 'U' => 8, _ => if octal { 3 } else { 0 } }
+    let (n, end) = number(line, start, most, if octal { 8 } else { 16 })
+    // Not an escape: the backslash is only a backslash
+    if end == start {
+        to.push_byte('\\')
+        return at
+    }
+    if n == 0 { fail curlew.request.problem("The command has a zero byte in it") }
+    if c != 'u' && c != 'U' {
+        to.push_byte((n & 0xFF).to_u8())
+        return end
+    }
+    // Browsers write an emoji as two halves
+    if n >= 0xD800 && n < 0xDC00 && line[end..].starts_with("\\u") {
+        let (low, after) = number(line, end + 2, 4, 16)
+        if low >= 0xDC00 && low < 0xE000 {
+            push_char(mut to, 0x10000 + ((n - 0xD800) << 10) + (low - 0xDC00))
+            return after
+        }
+    }
+    if n > 0x10FFFF || (n >= 0xD800 && n < 0xE000) { fail curlew.request.problem("The command has a character that doesn't exist: ${line[at - 1..end]}") }
+    push_char(mut to, n)
+    end
+}
+
+priv fn finished(word: std.bytes.Bytes) -> str fails { curlew.request.Problem } {
+    word.to_str() catch { _ => fail curlew.request.problem("The command has bytes in it that aren't UTF-8 text") }
+}
+
 /// Splits a shell command into words: quotes, backslashes and line continuations.
 pub fn words(line: str) -> Vec<str> fails { curlew.request.Problem } {
     let out: Vec<str> = []
@@ -19,8 +91,8 @@ pub fn words(line: str) -> Vec<str> fails { curlew.request.Problem } {
                 quote = 0
                 ansi = false
             } else if c == '\\' && ansi && next != 0 {
-                cur.push_byte(match next { 'n' => '\n', 't' => '\t', 'r' => '\r', _ => next })
-                i += 1
+                i = unescape(line, i + 1, mut cur)?
+                continue
             } else if c == '\\' && (next == '"' || next == '\\' || next == '$' || next == '`') {
                 cur.push_byte(next)
                 i += 1
@@ -44,7 +116,7 @@ pub fn words(line: str) -> Vec<str> fails { curlew.request.Problem } {
             i += 1
         } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
             if open {
-                out.push(cur.to_str() ?? "")
+                out.push(finished(cur)?)
                 cur.clear()
                 open = false
             }
@@ -55,7 +127,7 @@ pub fn words(line: str) -> Vec<str> fails { curlew.request.Problem } {
         i += 1
     }
     if quote != 0 { fail curlew.request.Problem { text: "The command has an unclosed quote" } }
-    if open { out.push(cur.to_str() ?? "") }
+    if open { out.push(finished(cur)?) }
     out
 }
 
@@ -77,6 +149,8 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
     let r = curlew.request.Request {}
     let method = ""
     let query = false
+    let json = false
+    let cookies: Vec<str> = []
     let form: Vec<str> = []
     let i: u64 = if !w.is_empty() && (w[0] == "curl" || w[0] == "curl.exe") { 1 } else { 0 }
     while i < w.len() {
@@ -119,14 +193,22 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
             "-X" | "--request" => method = curlew.request.upper(value),
             "--url" => r.url = move value,
             "-H" | "--header" => {
-                let c = value.find(":") catch { std.NotFound {} => { continue } }
+                if value.starts_with("@") { fail curlew.request.problem("Reading headers from a file ($value) isn't supported when importing") }
+                let c = value.find(":") catch { std.NotFound {} => {
+                    // `Name;` is how curl sends a header without a value
+                    if value.len() > 1 && (value.find(";") ?? 0) == value.len() - 1 { r.headers.push((value[..value.len() - 1].trim().clone(), "")) }
+                    continue
+                } }
                 r.headers.push((value[..c].trim().clone(), value[c + 1..].trim().clone()))
             }
             "-x" | "--proxy" => r.set_header(curlew.proxy.LINE, value),
             "--socks5" | "--socks5-hostname" => r.set_header(curlew.proxy.LINE, "socks5h://$value"),
             "-A" | "--user-agent" => r.set_header("User-Agent", value),
             "-e" | "--referer" => r.set_header("Referer", value),
-            "-b" | "--cookie" => r.set_header("Cookie", value),
+            "-b" | "--cookie" => {
+                if value.starts_with("@") || (!value.is_empty() && !value.contains("=")) { fail curlew.request.problem("Reading cookies from a file ($value) isn't supported when importing") }
+                if !value.is_empty() { cookies.push(move value) }
+            }
             "-u" | "--user" => r.set_header("Authorization", basic(value)),
             "-F" | "--form" | "--form-string" => {
                 let eq = value.find("=") catch { std.NotFound {} => fail curlew.request.problem("$flag needs name=value") }
@@ -138,21 +220,28 @@ pub fn read(line: str) -> curlew.request.Request fails { curlew.request.Problem 
             "--data-binary" if value.starts_with("@") && value != "@-" => r.set_header(curlew.upload.BODY_FILE, value[1..].clone()),
             "-d" | "--data" | "--data-raw" | "--data-ascii" | "--data-binary" | "--json" => {
                 if value.starts_with("@") && flag != "--data-raw" { fail curlew.request.problem("Reading a body from a file ($value) isn't supported when importing") }
-                if flag == "--json" { r.default_header("Content-Type", "application/json") }
+                if flag == "--json" { json = true }
                 if !r.body.is_empty() && flag != "--json" { r.body.push("&") }
                 r.body.push(value)
             }
             "--data-urlencode" => {
                 if !r.body.is_empty() { r.body.push("&") }
-                let eq = value.find("=") ?? 0
-                if eq > 0 { r.body.push(value[..eq + 1]) }
-                std.url.encode_component(mut r.body, value[if eq > 0 { eq + 1 } else { 0 }..])
+                // `name=text`, `=text` or `text`; without a =, an @ comes before a file
+                let eq = value.find("=") ?? value.len()
+                if eq == value.len() && value.contains("@") { fail curlew.request.problem("Reading a body from a file ($value) isn't supported when importing") }
+                if eq > 0 && eq < value.len() { r.body.push(value[..eq + 1]) }
+                std.url.encode_component(mut r.body, value[if eq < value.len() { eq + 1 } else { 0 }..])
             }
             "-o" | "--output" | "-m" | "--max-time" | "--connect-timeout" | "-w" | "--write-out" => {}
             _ => fail curlew.request.Problem { text: "Unsupported cURL option: $flag" },
         }
     }
     if r.url.is_empty() { fail curlew.request.Problem { text: "The command has no address" } }
+    if !cookies.is_empty() { r.default_header("Cookie", std.text.join(cookies, "; ")) }
+    if json {
+        r.default_header("Content-Type", "application/json")
+        r.default_header("Accept", "application/json")
+    }
     if query && !r.body.is_empty() {
         r.add_query(std.mem.take(mut r.body))
     }
@@ -183,7 +272,7 @@ pub fn write(asked: curlew.request.Request) -> str {
     if r.two { out.push(if r.url.starts_with("http://") { " --http2-prior-knowledge" } else { " --http2" }) }
     if curlew.request.lower(r.proxy) == "none" { out.push(" --noproxy '*'") } else if !r.proxy.is_empty() { out.push(" -x ${quoted(r.proxy)}") }
     // curl writes the header of a form with files itself
-    for h in r.headers { if !form || !std.text.eq_ignore_ascii_case(h.0, "content-type") { out.push(" \\\n  -H ${quoted("${h.0}: ${h.1}")}") } }
+    for h in r.headers { if !form || !std.text.eq_ignore_ascii_case(h.0, "content-type") { out.push(" \\\n  -H ${quoted(if h.1.is_empty() { "${h.0};" } else { "${h.0}: ${h.1}" })}") } }
     if !r.file.is_empty() { out.push(" \\\n  --data-binary ${quoted("@${r.file}")}") }
     if form { for f in curlew.upload.fields(r.body) { out.push(" \\\n  ${if f.file { "-F" } else { "--form-string" }} ${quoted("${f.name}=${if f.file { "@" } else { "" }}${f.value}")}") } } else if !r.body.is_empty() { out.push(" \\\n  --data-raw ${quoted(r.body)}") }
     out
@@ -281,4 +370,40 @@ test "-G moves the data into the query" {
 test "quotes and line breaks follow the shell" {
     assert words("a 'b c' \"d\\\"e\" \\\n  f\\ g $'x\\ty' ''")? == ["a", "b c", "d\"e", "f g", "x\ty", ""]
     assert (try words("curl 'open")).is_err()
+}
+
+test "what a browser escapes is read as bash reads it" {
+    let r = read("curl 'https://x.dev/a' --data-raw $'{\"m\":\"Hello\\u0021 it\\'s\"}'")?
+    assert r.body == "{\"m\":\"Hello! it's\"}"
+    assert words("$'\\041\\x41\\x4g\\u21\\u00fc\\U1F600\\q\\?\\\"\\0101'")? == ["!A\u{4}g!ü😀\\q?\"\u{8}1"]
+    assert words("$'\\u20ac \\ud83d\\ude00 \\xc3\\xbc'")? == ["€ 😀 ü"]
+    for bad in ["$'\\ud83d'", "$'\\ud83d\\u0041'", "$'\\U110000'", "$'\\xfc'", "$'\\0'", "$'\\cA'"] { assert (try words(bad)).is_err() }
+}
+
+test "cookies are sent together, and a header of one's own wins" {
+    assert read("curl x.dev -b a=1 --cookie 'b=2; c=3'")?.header("cookie") == Option.Some("a=1; b=2; c=3")
+    let r = read("curl x.dev -H 'Cookie: c=3' -b a=1")?
+    assert r.headers.len() == 1 && r.header("cookie") == Option.Some("c=3")
+    assert read("curl x.dev -b ''")?.headers.is_empty()
+}
+
+test "--json asks for JSON too, unless a header says otherwise" {
+    let r = read("curl x.dev --json '{}'")?
+    assert r.header("accept") == Option.Some("application/json") && r.header("content-type") == Option.Some("application/json")
+    let own = read("curl x.dev --json '{}' -H 'Accept: a/b' -H 'Content-Type: c/d'")?
+    assert own.headers.len() == 2 && own.header("accept") == Option.Some("a/b") && own.header("content-type") == Option.Some("c/d")
+}
+
+test "a header without a value, both ways" {
+    let r = read("curl x.dev -H 'X-E;' -H 'X-A; b' -H 'X-B' -H ';'")?
+    assert r.headers == [("X-E", "")]
+    assert write(r).contains("-H 'X-E;'") && read(write(r))?.headers == r.headers
+}
+
+test "--data-urlencode takes text with and without a name" {
+    assert read("curl x.dev --data-urlencode '=x y' --data-urlencode 'x&y' --data-urlencode 'a@b=c d'")?.body == "x%20y&x%26y&a@b=c%20d"
+}
+
+test "files that curl would read are refused" {
+    for bad in ["-b cookies.txt", "-b @a=b", "-H @heads.txt", "--data-urlencode a@f.txt", "--data-urlencode @f.txt"] { assert (try read("curl x.dev $bad")).is_err() }
 }
