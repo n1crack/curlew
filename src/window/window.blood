@@ -181,6 +181,9 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
     converse(move a, move d, s, fd, desk, options, source, automatic, browser)?
 }
 
+/// Opens the window anew, with the program that is at the place of this one now.
+priv fn start_again() needs { std.sys.Process, Win } { if std.os.target() is .Windows { Win.again() } else { curlew.update.start_again() } }
+
 /// Everything between the display's first word and its last.
 priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, desk: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool, browser: str) needs { std.sys.Random, curlew.ws.Wire, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
@@ -319,7 +322,7 @@ priv fn also(some: Vec<curlew.checks.Check>, more: Vec<curlew.checks.Check>) -> 
 /// Ten seconds.
 priv const NAP: u64 = 10_000_000_000
 
-priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, desk: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, desk: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { std.sys.Process, http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let c = Canvas.blank(1, 1, 4)
     let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
@@ -512,6 +515,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                                 continue
                             } }
                         }
+                        if a.again { start_again() }
                         return
                     }
                     .LookUp => { let _ = jobs.try_send(Job { id: LOOK_UP, request: curlew.request.Request {}, options }) }

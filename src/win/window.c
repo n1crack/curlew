@@ -623,6 +623,19 @@ void curlew_win_stop(void) {
     post(END, NULL, 0);
 }
 
+/// Starts the program at our place, which an update may have changed. Windows still knows us by the name we started with.
+void curlew_win_again(void) {
+    static WCHAR path[32768], line[] = L"curlew window";
+    DWORD n = GetModuleFileNameW(NULL, path, 32768);
+    if (!n || n == 32768) return;
+    STARTUPINFOW how = {.cb = sizeof how};
+    PROCESS_INFORMATION it;
+    AllowSetForegroundWindow(ASFW_ANY);
+    if (!CreateProcessW(path, line, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &how, &it)) return;
+    CloseHandle(it.hThread);
+    CloseHandle(it.hProcess);
+}
+
 /// Whether Explorer started us, rather than a terminal or another program that reads what we say.
 /// The console that Windows made for us goes away.
 int32_t curlew_win_from_explorer(void) {

@@ -52,6 +52,21 @@ priv const PLACE: str = """
     exec sh -c "$$1"
     """
 
+/// Opens the window of the program that now is where this one was. Linux says when the file of a running one is gone.
+priv const AGAIN: str = """
+    me=$$(readlink "/proc/$$PPID/exe" 2>/dev/null || ps -o comm= -p "$$PPID")
+    me=$${me% (deleted)}
+    case "$$me" in
+        */Curlew.app/Contents/MacOS/curlew) exec open -n "$${me%/Contents/*}" ;;
+        *) nohup "$$me" window </dev/null >/dev/null 2>&1 & ;;
+    esac
+    """
+
+pub fn start_again() needs { std.sys.Process } {
+    // When it can't, the new one still is there for the next time
+    let _ = (try std.sys.Process.run_status(std.sys.Command { args: ["-c", AGAIN], timeout_ns: 10_000_000_000, ..std.sys.command("/bin/sh") })).is_ok()
+}
+
 /// The same on Windows, before the installer's own text. A program that runs can be renamed there, but not replaced.
 priv const WINDOWS_PLACE: str = """
     $$me = (Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId=$$PID").ParentProcessId).Path

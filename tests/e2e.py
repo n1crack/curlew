@@ -1035,6 +1035,17 @@ class Window(Base):
         self.assertFalse(mark.exists())
         s.click(1048, 745)
         self.wait_for(mark.exists, "the installer")
+        # What the installer would have done: another program is at that place now
+        again = pathlib.Path(self.home, "again")
+        new = pathlib.Path(self.home, "new")
+        new.write_text(f'#!/bin/sh\necho "$@" > "{again}"\n')
+        new.chmod(0o755)
+        time.sleep(0.3)
+        s.settle()
+        os.replace(new, program)
+        s.click(1048, 745)
+        self.wait_for(lambda: again.exists() and again.read_text() == "window\n", "the new one")
+        self.assertEqual(s.program.wait(5), 0)
 
     def test_window_fits_dense_screens_and_remembers(self):
         s = self.window(settings="Xft.dpi:\t192\n")

@@ -54,7 +54,10 @@ pub fn App.leave_answer(mut a: App, which: u64) {
     let quit = a.leave.quit
     a.touch_all()
     match which {
-        STAY => a.leave = Leave {},
+        STAY => {
+            a.leave = Leave {}
+            a.again = false
+        }
         DROP => if quit {
             a.dropped = true
             a.quit_now()

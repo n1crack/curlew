@@ -284,6 +284,9 @@ pub struct App {
     /// A newer version, when there is one.
     newer: str = ""
     updating: bool = false
+    /// The version that is installed and starts next time, and whether that is to be right after this window.
+    ready: str = ""
+    again: bool = false
     /// It was asked, and nothing newer was there.
     latest: bool = false
     /// Somebody asked for it, so the answer is said even when there's nothing new.
@@ -419,17 +422,23 @@ pub struct Layout {
     left: i64, edge: i64, rail_to: i64, stacked: bool,
 }
 
+/// How far the list of requests reaches when it has a place of its own, or 0.
+pub fn App.list_w(a: App) -> i64 {
+    if !a.rail || a.w < NARROW { 0 } else if a.rail_w > 0 { std.num.max(184 + DOCK, std.num.min(a.rail_w, std.num.min(440 + DOCK, a.w - 560))) } else if a.w < 1100 { 248 } else { 288 }
+}
+
 pub fn App.layout(a: App) -> Layout {
     let (w, h) = (a.w, a.h)
-    let docked = a.rail && w >= NARROW
-    let r: i64 = if !docked { 0 } else if a.rail_w > 0 { std.num.max(184 + DOCK, std.num.min(a.rail_w, std.num.min(440 + DOCK, w - 560))) } else if w < 1100 { 248 } else { 288 }
+    // The list is about requests, so a page does without it
+    let r = if a.page == .Request { a.list_w() } else { 0 }
+    let docked = r > 0
     let x0: i64 = if docked { r } else if w >= NARROW { DOCK + 4 } else { (if a.bird { 44 } else { 8 }) + 36 }
     let cx: i64 = if docked { r } else if w >= NARROW { DOCK + 4 } else { 12 }
     let env_w = std.num.max(std.num.min(74 + a.env_label().len().to_i64() * CELL, 200), 88)
     let send = rect(w - 108, 8, 96, 40)
     let save = rect(send.x - 72, 8, 64, 40)
     // It counts for every request, so it's beside the tabs
-    let env = rect(w - 12 - env_w - if a.win { 3 * BUTTON_W } else { 0 }, if a.bird { 56 } else { 1 - TITLE }, env_w, 30)
+    let env = rect(w - 12 - env_w - if a.win { 3 * BUTTON_W } else { 0 }, if a.bird { 56 } else { 4 - TITLE }, env_w, 30)
     // A list takes the whole bar
     let asking = a.asks_in_bar()
     // Save is there only while there is something to save
@@ -453,7 +462,10 @@ pub fn App.layout(a: App) -> Layout {
     if a.page != .Request {
         // Everything between the bar and the footer
         let y = 56 + a.strip_h()
-        let card = rect(cx, y, w - cx - 12, h - 36 - y)
+        // With room to spare it keeps off the edges; the room grows with the window, so nothing jumps
+        let all = w - cx - 12
+        let air = std.num.max(std.num.min((all - 720) / 4, 48), 0)
+        let card = rect(cx + air, y, all - 2 * air, h - 36 - y)
         return Layout {
             docked, rail, rail_to: if rail.is_empty() { if w >= NARROW { DOCK } else { 0 } } else { rail.x + rail.w }, left: cx, edge: w, stacked: false,
             rail_button: if w >= NARROW { Rect {} } else { rect(if a.bird { 44 } else { 8 }, 14, 28, 28) },
@@ -1486,6 +1498,11 @@ test "a Mac's window has one size" {
 /// Looks for a new version, or gets the one that was found.
 fn App.update(mut a: App) {
     if a.updating { return }
+    if !a.ready.is_empty() && a.newer.is_empty() {
+        a.close_env()
+        a.again = true
+        return a.leave_all()
+    }
     if a.newer.is_empty() {
         a.curious = true
         a.effects.push(.LookUp)
@@ -1506,7 +1523,8 @@ pub fn App.daily(mut a: App) {
 }
 
 pub fn App.looked_up(mut a: App, version: str, problem: str) {
-    a.newer = version.clone()
+    // This program still is the old one
+    a.newer = if version == a.ready { "" } else { version.clone() }
     a.latest = version.is_empty() && problem.is_empty()
     a.touch(a.layout().footer)
     if a.page == .Settings { a.touch_all() }
@@ -1517,13 +1535,15 @@ pub fn App.looked_up(mut a: App, version: str, problem: str) {
 pub fn App.installed(mut a: App, problem: str) {
     a.updating = false
     if !problem.is_empty() { return a.say(problem) }
-    a.say("Curlew ${a.newer} is installed. It runs from the next start")
+    a.say("Curlew ${a.newer} is installed. Restart to use it")
+    a.ready = a.newer.clone()
     a.newer = ""
+    a.touch_all()
 }
 
 /// The button for a new version, beside the one for all commands.
 pub fn App.news_rect(a: App) -> Rect {
-    if a.newer.is_empty() || a.updating { return Rect {} }
+    if a.updating || (a.newer.is_empty() && a.ready.is_empty()) { return Rect {} }
     let c = a.layout().commands
     rect(c.x - 130, c.y + 1, 122, 24)
 }
@@ -1550,6 +1570,14 @@ test "a new version is offered, not forced" {
     a.run(.Update)
     a.installed("")
     assert a.newer.is_empty() && a.notice.contains("9.0.0")
+    // It is one press away, and looking again doesn't offer it twice
+    a.looked_up("9.0.0", "")
+    assert a.newer.is_empty() && !a.news_rect().is_empty()
+    a.effects.clear()
+    a.pressed(b.x + 5, b.y + 5, 1, Mods {})
+    assert a.again && a.effects.find_index({ e => e is .Quit }).is_some()
+    a.run(.Quit)
+    assert !a.again
     a.looks = false
     a.wall += 24 * 60 * MINUTE.to_i64()
     a.effects.clear()
@@ -1826,6 +1854,11 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.say(if a.follow { "Redirects are followed" } else { "Redirects are shown, not followed" })
         }
         .Rail => {
+            if a.page != .Request {
+                // It belongs to the requests, so it leads back to them
+                a.leave_page()
+                if !a.layout().rail.is_empty() { return }
+            }
             let from = a.seen()
             if a.w < NARROW { a.over = !a.over } else { a.rail = !a.rail }
             a.glide_from(move from)
@@ -1913,6 +1946,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Update => a.update(),
         .Quit => {
             a.close_env()
+            a.again = false
             a.leave_all()
         }
     }

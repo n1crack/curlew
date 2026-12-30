@@ -323,9 +323,11 @@ pub fn App.tab_strip(a: App) -> Rect {
     // After the window's own buttons, the bird and the name
     if !a.bird {
         let left: i64 = if a.win { 112 } else { 178 }
-        return rect(left, 1 - TITLE, a.layout().env.x - 8 - left, STRIP - 6)
+        // They stand on what is below, with some air above them
+        return rect(left, 5 - TITLE, a.layout().env.x - 8 - left, TITLE - 5)
     }
-    let left = a.seen().left
+    // They stay where they are when a page opens
+    let left = if a.page == .Request || a.list_w() == 0 { a.seen().left } else { a.list_w() }
     rect(left, 56, a.layout().env.x - 8 - left, STRIP - 6)
 }
 

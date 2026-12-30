@@ -46,7 +46,8 @@ pub fn App.back_word(a: App) -> str { if a.is_blank() { "Back" } else { "Back to
 pub fn App.back_button(a: App) -> Rect {
     if a.page == .Request || a.asks_in_bar() { return Rect {} }
     let w = std.num.min(std.text.char_count(a.back_word()).to_i64() * 8 + 62, 300)
-    rect(a.w - 12 - w, 12, w, 32)
+    let r = a.layout().card
+    rect(r.x + r.w - w, 12, w, 32)
 }
 
 pub fn App.draw_page_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
@@ -102,7 +103,7 @@ pub fn App.settings(a: App) -> Vec<Setting> {
         Setting { name: "Long lines", note: "In an answer that is wider than the window", choices: ["Wrap", "Run on"], on: on(a.wrap) },
         Setting { name: "Redirects", note: "When an answer points to another address", choices: ["Follow", "Stop"], on: on(a.follow) },
         Setting { name: "New versions", note: "Look for one once a day, and show a button here and below", choices: ["Look", "Don't"], on: on(a.looks) },
-        Setting { name: a.version_word().0, note: a.version_word().1, choices: [if a.newer.is_empty() { "Check now" } else { "Update" }], on: 1 },
+        Setting { name: a.version_word().0, note: a.version_word().1, choices: [if !a.newer.is_empty() { "Update" } else if !a.ready.is_empty() { "Restart" } else { "Check now" }], on: 1 },
         Setting { name: "Cookies", note: "What servers ask to keep. It goes along the next time", choices: ["Keep", "Don't", "Show ${a.cookies.len()}"], on: on(a.crumbs) },
         Setting { name: "Size", note: "Of everything in the window", choices: ["100%", "125%", "150%", "175%", "200%"], on: (a.zoom - 4).to_u64() },
     ]
@@ -116,6 +117,7 @@ priv fn App.version_word(a: App) -> (str, str) {
     let name = "Curlew ${curlew.VERSION}"
     if a.updating { return (name, "Getting ${a.newer}…") }
     if !a.newer.is_empty() { return (name, "Version ${a.newer} is out") }
+    if !a.ready.is_empty() { return (name, "Version ${a.ready} is installed. Your tabs come back after a restart") }
     (name, if a.curious { "Looking for a newer one…" } else if a.latest { "This is the newest version" } else { "Look for a newer one now" })
 }
 
@@ -268,6 +270,25 @@ test "pages lie over the tab, and the way back is always there" {
     a.run(.Settings)
     a.key(.Escape, Mods {})
     assert a.tab_count() == 3 && a.is_blank()
+}
+
+test "a page hides the list of requests and gives it back, and the tabs stay in place" {
+    for bird in [true, false] {
+        let a = App { w: 1400, h: 760, bird }
+        let tabs = a.tab_strip()
+        assert !a.layout().rail.is_empty()
+        for page in [Page.Variables, .Settings, .History, .Cookies] {
+            a.go_page(page)
+            let r = a.layout().card
+            assert a.layout().rail.is_empty() && a.tab_strip() == tabs && r.x == DOCK + 4 + 48 && r.x + r.w == a.w - 12 - 48
+        }
+        // Small windows have no room to spare
+        a.w = 700
+        assert a.layout().card.w > 620
+        a.w = 1400
+        a.run(.Rail)
+        assert a.page == .Request && !a.layout().rail.is_empty()
+    }
 }
 
 test "an answer under a page stays as it was, and every setting is in reach" {

@@ -3,7 +3,7 @@
 Keys and clicks are posted to Curlew's window alone, and its key state is set through Windows, so nothing reaches another
 program. A window does appear on the screen for a moment. The clipboard's text is put back at the end.
 """
-import ctypes as c, ctypes.wintypes as w, http.server, json, os, struct, subprocess, sys, tempfile, threading, time, unittest, zlib
+import ctypes as c, ctypes.wintypes as w, http.server, json, os, shutil, struct, subprocess, sys, tempfile, threading, time, unittest, zlib
 
 PROGRAM = os.path.abspath(sys.argv.pop(1)) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.abspath("curlew.exe")
 user, gdi, kernel = c.WinDLL("user32"), c.WinDLL("gdi32"), c.WinDLL("kernel32")
@@ -291,6 +291,54 @@ class Windows(unittest.TestCase):
         got = self.wait_for(ours, "the window")
         user.PostMessageW(got[0], 0x10, 0, 0)
         self.wait_for(lambda: not ours(), "the window gone")
+
+    def test_updates_and_starts_again(self):
+        global PROGRAM
+        place = os.path.join(self.home, "bin")
+        os.makedirs(place)
+        mine = shutil.copy(PROGRAM, os.path.join(place, "curlew.exe"))
+        shutil.copy(PROGRAM, os.path.join(place, "new.exe"))
+        class Place(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self):
+                self.send_response(302 if self.path == "/latest" else 200)
+                if self.path == "/latest": self.send_header("Location", "/releases/tag/v99.0.0")
+                self.end_headers()
+                # Like the real one: a program that runs is renamed, and the new one takes its place
+                if self.path == "/install.ps1": self.wfile.write(b"# Installs Curlew\nMove-Item \"$env:CURLEW_BIN\\curlew.exe\" \"$env:CURLEW_BIN\\curlew.exe.old\"\nMove-Item \"$env:CURLEW_BIN\\new.exe\" \"$env:CURLEW_BIN\\curlew.exe\"\n")
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Place)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        whole, had = PROGRAM, tops()
+        try:
+            PROGRAM = mine
+            s = Window(env={"CURLEW_HOME": self.home, "CURLEW_UPDATES": f"http://127.0.0.1:{server.server_port}"})
+        finally: PROGRAM = whole
+        self.addCleanup(s.close)
+        self.w = s
+        s.type("example.com/kept")
+        wide, high = s.size()
+        self.wait_for(lambda: "looked = " in open(self.home + "/window").read() if os.path.exists(self.home + "/window") else False, "the daily look")
+        time.sleep(0.5)
+        s.click(wide - 150, high - 15)
+        self.wait_for(lambda: os.path.exists(mine + ".old") and not os.path.exists(os.path.join(place, "new.exe")), "the installer")
+        time.sleep(1)
+        s.click(wide - 150, high - 15)
+        self.assertEqual(s.program.wait(5), 0)
+        ours = lambda: [h for h in tops() if h not in had]
+        got = self.wait_for(ours, "the new window")
+        # It is the new program, and what was typed is there
+        pid, path, n = w.DWORD(), c.create_unicode_buffer(1024), w.DWORD(1024)
+        user.GetWindowThreadProcessId(w.HWND(got[0]), c.byref(pid))
+        kernel.OpenProcess.restype = w.HANDLE
+        it = w.HANDLE(kernel.OpenProcess(0x1000, False, pid))
+        kernel.QueryFullProcessImageNameW(it, 0, path, c.byref(n))
+        kernel.CloseHandle(it)
+        self.assertTrue(path.value.lower().endswith("\\bin\\curlew.exe"), path.value)
+        with open(self.home + "/drafts", encoding="utf-8") as f: self.assertIn("example.com/kept", f.read())
+        user.PostMessageW(got[0], 0x10, 0, 0)
+        self.wait_for(lambda: not ours(), "the new window gone")
 
     def test_rests_and_leaves(self):
         s = self.open()

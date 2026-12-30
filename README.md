@@ -78,7 +78,7 @@ Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Curlew", "$env:APPDATA\Microsof
 
 ### Updates
 
-`curlew update` gets the newest version. The window asks GitHub once a day which version is the newest, with an ordinary request that says nothing about you, and shows a button when there is one. Nothing is installed until you click it. Turn it off in Settings under "New versions", or with `CURLEW_UPDATES=off`. On a Mac the menu also has "Check for Updates…".
+`curlew update` gets the newest version. The window asks GitHub once a day which version is the newest, with an ordinary request that says nothing about you, and shows a button when there is one. Nothing is installed until you click it. Then one more click restarts Curlew, with your tabs as they were. Turn it off in Settings under "New versions", or with `CURLEW_UPDATES=off`. On a Mac the menu also has "Check for Updates…".
 
 An update runs the same install script, and replaces the program where it is. It needs `curl` or `wget`, and on Windows only PowerShell, which is part of it.
 

@@ -12,6 +12,7 @@ shareable extern service Win {
     fn tell(messages: [u8]) = "curlew_win_tell"
     fn draw(rows: [u8], wide: i32, high: i32, x: i32, y: i32, w: i32, h: i32) = "curlew_win_draw"
     fn stop() = "curlew_win_stop"
+    fn again() = "curlew_win_again"
     fn from_explorer() -> i32 = "curlew_win_from_explorer"
     fn watch(path: std.ffi.CStr) = "curlew_win_watch"
 }
