@@ -8,7 +8,7 @@ blood test
 echo "== Lint"
 blood lint
 echo "== Build"
-blood build curlew.main -o ./curlew
+blood build curlew.main --opt s -o ./curlew
 echo "== End-to-end tests"
 python3 tests/e2e.py ./curlew Commands & commands=$!
 python3 tests/https.py ./curlew & https=$!

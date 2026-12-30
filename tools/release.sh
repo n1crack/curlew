@@ -52,8 +52,8 @@ pack() {
 }
 
 # x86-64-v2 is every PC since about 2009. Blood's own default needs AVX2 and stops older ones with "Illegal instruction"
-BLOOD_CPU=x86-64-v2 BLOOD_CC=$work/cc-x86_64/clang BLOOD_MUSL_SYSROOT=$work/x86_64 blood build curlew.main --target x86_64-unknown-linux-musl -o "$work/curlew-x86_64"
-BLOOD_CPU=generic BLOOD_CC=$work/cc-aarch64/clang BLOOD_MUSL_SYSROOT=$work/aarch64 blood build curlew.main --target aarch64-unknown-linux-musl -o "$work/curlew-aarch64"
+BLOOD_CPU=x86-64-v2 BLOOD_CC=$work/cc-x86_64/clang BLOOD_MUSL_SYSROOT=$work/x86_64 blood build curlew.main --opt s --target x86_64-unknown-linux-musl -o "$work/curlew-x86_64"
+BLOOD_CPU=generic BLOOD_CC=$work/cc-aarch64/clang BLOOD_MUSL_SYSROOT=$work/aarch64 blood build curlew.main --opt s --target aarch64-unknown-linux-musl -o "$work/curlew-aarch64"
 pack x86_64
 pack aarch64
 tools/windows.sh "$out"

@@ -27,6 +27,7 @@ pub fn Trip.ready(t: Trip, s: curlew.store.Store, o: curlew.send.Options) -> cur
 pub fn Trip.finish(mut t: Trip, s: curlew.store.Store, a: curlew.send.Answer, o: curlew.send.Options) needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
     // It isn't worth keeping; what goes wrong here shows up the next time
     if a.status == 401 && curlew.oauth.is_on(t.request) { let _ = (try curlew.oauth.refused(s, t.request, t.vars)).is_ok() }
+    if curlew.script.lines(t.request, curlew.script.AFTER).is_empty() { return }
     t.play(s, curlew.script.AFTER, .Some(a.clone()), o, 0)?
 }
 

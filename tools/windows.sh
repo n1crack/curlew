@@ -42,7 +42,7 @@ exec clang "\${args[@]}" -nostdlib -Wl,/lldmingw -Wl,/ENTRY:mainCRTStartup "$lib
 END
 chmod +x "$work/cc/clang"
 
-BLOOD_CPU=x86-64-v2 BLOOD_CC=$work/cc/clang blood build curlew.main --target x86_64-pc-windows-msvc -o "$work/curlew.exe"
+BLOOD_CPU=x86-64-v2 BLOOD_CC=$work/cc/clang blood build curlew.main --opt s --target x86_64-pc-windows-msvc -o "$work/curlew.exe"
 
 folder=$work/pack/curlew-windows-x86_64
 mkdir -p "$folder/licenses"

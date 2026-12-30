@@ -10,7 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
 
-blood build curlew.main -o "$work/curlew"
+blood build curlew.main --opt s -o "$work/curlew"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses" "$work/Curlew.iconset"
 cp "$work/curlew" "$app/Contents/MacOS/curlew"
