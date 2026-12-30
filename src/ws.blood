@@ -40,7 +40,7 @@ pub fn line(mine: bool, text: str) -> str { "${if mine { "→" } else { "←" }}
 /// `each` gets the answer so far and the newest message, first an empty one when the connection is there. It says false to go.
 pub fn talk(r: curlew.request.Request, o: curlew.send.Options, next: () -> Next, each: (curlew.send.Answer, bool, Heard) -> bool) -> curlew.send.Answer needs { Wire, std.sys.Clock } fails { curlew.request.Problem } {
     let started = std.sys.Clock.now()
-    let (id, a) = Wire.open(r, o.timeout_ms)?
+    let (id, a) = Wire.open(curlew.send.with_cookies(r), o.timeout_ms)?
     defer Wire.drop(id)
     a.ms = (std.sys.Clock.now() - started) / 1_000_000
     let patience = std.num.min(o.timeout_ms, PATIENCE_MS)

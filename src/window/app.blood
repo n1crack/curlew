@@ -10,7 +10,7 @@ pub enum Part { None, Line, Sheet, Grid, Body, Pick }
 pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelled }
 
 @derive(Copy, Eq)
-pub enum Cmd { Pick, Links, AnyCertificate, Two, Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Readable, Rail, Follow, Theme, Larger, Smaller, Fit, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
+pub enum Cmd { Pick, Links, AnyCertificate, Two, Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Readable, Rail, Follow, Theme, Larger, Smaller, Fit, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit, Script, Cookies, SignIn, Versus, Aside, Again }
 
 @derive(Copy, Eq)
 pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, NewMethod, Forget, Color, Import, Export, Tabs, View }
@@ -23,11 +23,11 @@ pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar || ask == .
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, Update, MoreTabs, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridSplit, GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Picker, Sweep(u64), Leave(u64), CopyAnswer }
+pub enum Zone { None, SignIn, Update, PageBack, Crumb(u64), CrumbDrop(u64), CrumbsOut, VarEnv, VarIn(u64), MoreTabs, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridSplit, GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Picker, Sweep(u64), Leave(u64), CopyAnswer }
 
 /// What a suggestion at the caret puts in the text.
 @derive(Copy, Eq)
-pub enum Fill { Var, Define, Name, Value, Method, Address }
+pub enum Fill { Var, Define, Name, Value, Method, Address, Word }
 
 pub struct Hint { name: str, note: str = "", fill: Fill }
 
@@ -49,7 +49,11 @@ pub enum Effect {
     Import(str),
     /// The same, from text that was pasted or received.
     ImportText(str),
-    SetVar { name: str, value: str },
+    SetVar { env: str, name: str, value: str },
+    /// Writes the cookies after some were taken away.
+    Cookies,
+    /// Looks whether the requests of the folder need each other.
+    Chart,
     Export { path: str, folder: str },
     MakeFolder(str),
     RemoveFolder(str),
@@ -69,7 +73,7 @@ pub enum Effect {
     Curl(curlew.request.Request),
     /// Sends one of the open sweep.
     Shoot(u64),
-    Code { request: curlew.request.Request, python: bool },
+    Code { request: curlew.request.Request, language: u64 },
     /// The theme or the size changed.
     Settings,
     /// Shows `menu` at the pointer; `picked` says what became of it.
@@ -77,6 +81,9 @@ pub enum Effect {
     Run(Cmd),
     /// Asks for the newest version, or gets it.
     LookUp,
+    SignIn(curlew.oauth.Plan),
+    StopSignIn,
+    SignOut(curlew.oauth.Plan),
     Install,
     Quit,
 }
@@ -117,6 +124,10 @@ pub enum Pick {
     ExportFolder(str),
     /// A value of the answer, and the name it had there.
     AsVariable(str, str),
+    /// The same for what is selected in the request, which then uses it.
+    TurnInto(str, str),
+    /// The name that a script gives it, and how it gets there.
+    Take(str, str),
     SendAll(str),
     ImportText(str),
 }
@@ -139,6 +150,13 @@ pub struct App {
     dark: bool = true
     /// How web pages are shown: 0 as HTML, 3 as Markdown, 4 only their links, 5 what the request picks.
     pages: u64 = 0
+    /// The answer is shown as what changed in it, against the one before or the one that was put aside for that.
+    versus: bool = false
+    aside: Option<Kept> = Option.None
+    /// Tokens that are kept, whether somebody signs in now, and what they have to know.
+    tokens: Vec<curlew.oauth.Token> = []
+    signing: bool = false
+    sign_note: str = ""
     /// Windows: the title bar has the window's three buttons at its right, and Curlew draws them.
     win: bool = false
     hot: i64 = 0
@@ -211,6 +229,10 @@ pub struct App {
     wanted: str = ""
     /// A value from the answer that waits for a name.
     taken: str = ""
+    /// The environment that gets it, whether the list of them is open, and whether its name takes the place of what is selected.
+    var_env: str = ""
+    var_open: bool = false
+    turns: bool = false
     /// The layout that the columns are leaving, and since when.
     glide: Option<Glide> = Option.None
     /// The bird is in the bar at the top; a Mac has it in the title bar.
@@ -316,7 +338,11 @@ pub struct App {
     marks: Vec<Mark> = []
     /// What the tab on show is; for anything but a request, the request's own parts are empty.
     page: Page = Page.Request
-    from_new: bool = false
+    /// The cookies of this machine, and whether they're kept and sent.
+    cookies: Vec<curlew.cookies.Cookie> = []
+    crumbs: bool = true
+    /// The row of the history that the arrow keys went to.
+    found_at: str = ""
     /// The setting that the arrow keys change.
     setting: u64 = 0
     /// The time of day, for the ages in the history, and when those were last drawn.
@@ -421,8 +447,8 @@ pub fn App.layout(a: App) -> Layout {
     let ay: i64 = if wide { 56 + a.strip_h() } else { 64 + a.strip_h() + card_h }
     let rail = if docked { rect(DOCK, a.side_y(), r - 8 - DOCK, h - 28 - a.side_y()) } else if a.over && w < NARROW { rect(DOCK, 56, 248, h - 84) } else { Rect {} }
     if a.page != .Request {
-        // Everything between the bar and the footer; a list in the bar pushes it down
-        let y = if a.bird || asking { 56 + a.strip_h() } else { 8 }
+        // Everything between the bar and the footer
+        let y = 56 + a.strip_h()
         let card = rect(cx, y, w - cx - 12, h - 36 - y)
         return Layout {
             docked, rail, rail_to: if rail.is_empty() { if w >= NARROW { DOCK } else { 0 } } else { rail.x + rail.w }, left: cx, edge: w, stacked: false,
@@ -499,15 +525,21 @@ priv const HEADERS_W: i64 = 100
 
 /// The ways this body can be shown: what `view_now` says for it, its name and its key.
 pub fn App.body_views(a: App) -> Vec<(u64, str, str)> {
+    let out = a.plain_views()
+    if a.rival().is_some() { out.push((6, "Changes", "Alt B")) }
+    out
+}
+
+priv fn App.plain_views(a: App) -> Vec<(u64, str, str)> {
     if a.answer.is_page() { return [(3, "Markdown", "Ctrl Shift R"), (4, "Links", ""), (5, "Picked data", "Alt X"), (0, "HTML", "")] }
-    if a.answer.is_json() { return [(0, "JSON", ""), (2, "As received", "Ctrl R")] }
+    if a.answer.is_json() { return [(0, "JSON", ""), (2, "As received", "Ctrl R"), (5, "Picked data", "Alt X")] }
     [(0, "Body", "")]
 }
 
 /// What the body is shown as, also while its headers show.
 pub fn App.body_view(a: App) -> str {
     let all = a.body_views()
-    let now = if a.raw { 2 } else if a.answer.is_page() { a.pages } else { 0 }
+    let now = if a.raw { 2 } else { a.way() }
     all[all.find_index({ v => v.0 == now }) ?? (all.len() - 1)].1.clone()
 }
 
@@ -515,10 +547,17 @@ priv fn App.body_w(a: App) -> i64 { a.body_view().len().to_i64() * 8 + if a.body
 
 /// Shows the body in one of those ways.
 pub fn App.show_as(mut a: App, view: u64) {
+    a.versus = view == 6 && a.rival().is_some()
     if view == 5 { return a.to_pick() }
+    if view == 6 {
+        a.headers = false
+        a.raw = false
+        a.rebuild()
+        return a.touch_all()
+    }
     a.headers = false
     a.raw = view == 2
-    if a.answer.is_page() {
+    if a.answer.is_page() || (view == 0 && a.pages == 5) {
         a.pages = view
         a.effects.push(.Settings)
     }
@@ -534,7 +573,40 @@ pub fn App.answer_view(a: App, i: u64) -> Rect {
 }
 
 /// Which of the four it is.
-pub fn App.view_now(a: App) -> u64 { if a.headers { 1 } else if a.raw { 2 } else if a.answer.is_page() { a.pages } else { 0 } }
+pub fn App.view_now(a: App) -> u64 { if a.headers { 1 } else if a.raw { 2 } else { a.way() } }
+
+/// How this kind of answer is shown. JSON knows only one other way.
+priv fn App.way(a: App) -> u64 { if a.versus && a.rival().is_some() { 6 } else { a.plain_way() } }
+
+/// The answer that this one is compared with: what was put aside, or the last one of the same request before it.
+pub fn App.rival(a: App) -> Option<u64> {
+    if a.bare || a.flows || a.answer.status == 0 { return .None }
+    if a.aside is .Some(one) && one.at != a.past { return .Some(a.kept.len()) }
+    let .Some(here) = a.kept.find_index({ k => k.at == a.past }) else { return .None }
+    for back in 0..here {
+        let i = here - 1 - back
+        if a.kept[i].request.url == a.kept[here].request.url && a.kept[i].request.method == a.kept[here].request.method { return .Some(i) }
+    }
+    .None
+}
+
+/// What is different from it, after a line that says how much.
+priv fn App.changes(a: App) -> str {
+    let .Some(i) = a.rival() else { return "" }
+    let old = if i < a.kept.len() { a.kept[i].clone() } else if a.aside is .Some(one) { one.clone() } else { return "" }
+    let d = curlew.compare.of(curlew.compare.text_of(old.answer.unpack()), curlew.compare.text_of(a.answer))
+    let status = if old.answer.status == a.answer.status { "" } else { "- ${old.answer.status}\n+ ${a.answer.status}\n\n" }
+    "  … ${d.said()} since the answer ${if i < a.kept.len() { "before" } else { "that was put aside" }}${if status.is_empty() && d.text.is_empty() { "" } else { "\n\n" }}$status${std.text.trim_end(d.text)}"
+}
+
+/// Puts this answer aside, so that any other can be compared with it.
+fn App.put_aside(mut a: App) {
+    let .Some(i) = a.kept.find_index({ k => k.at == a.past }) else { return a.say("Send the request first") }
+    a.aside = .Some(a.kept[i].clone())
+    a.say("Put aside. Another answer now has Changes in the list over it")
+}
+
+priv fn App.plain_way(a: App) -> u64 { if a.answer.is_page() || (a.pages == 5 && a.answer.is_json()) { a.pages } else { 0 } }
 
 pub fn between(from: i64, to: i64, left: i64) -> i64 { to + (from - to) * left / 1000 }
 
@@ -907,13 +979,16 @@ pub fn App.rebuild(mut a: App) {
         let pretty = std.bytes.Bytes.new()
         let nice = !a.raw && a.answer.is_json() && a.answer.body.len() <= 4_194_304
         if nice { std.json.format_pretty_into(a.answer.body, std.json.PrettyOptions {}, mut pretty) catch { std.json.Bad { .. } => nice = false } }
-        if a.view_now() == 3 {
+        if a.view_now() == 6 {
+            out.push_bytes(curlew.paint.safe(std.bytes.of_str(a.changes())))
+            a.plain = false
+        } else if a.view_now() == 3 {
             out.push_bytes(curlew.paint.safe(std.bytes.of_str(curlew.readable.markdown(a.answer.body, a.answer.url))))
             a.plain = false
         } else if a.view_now() == 5 {
             let what = a.with_values(a.picker.text)
             if !what.trim().is_empty() {
-                let data = if (try curlew.pick.read(what)) is .Ok(p) { p.from_page(a.answer.body, a.answer.url) } else { "" }
+                let data = if (try curlew.pick.read(what)) is .Ok(p) { if a.answer.is_page() { p.from_page(a.answer.body, a.answer.url) } else { p.from_json(a.answer.body) } } else { "" }
                 out.push_bytes(curlew.paint.safe(std.bytes.of_str(data)))
             }
         } else if a.view_now() == 4 {
@@ -933,6 +1008,7 @@ pub fn App.rebuild(mut a: App) {
     if a.view_now() == 3 { a.marks = marks_in_text(a.shown) }
     if a.view_now() == 4 { a.marks = marks_in_links(a.shown) }
     if a.view_now() == 5 { a.marks = marks_in_columns(a.shown) }
+    if a.view_now() == 6 { a.marks = marks_in_changes(a.shown) }
     a.lay_out()
 }
 
@@ -1250,9 +1326,9 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
     [
         ("New request", "Ctrl N", Cmd.New), ("Close this tab", "Ctrl W", Cmd.Close), ("Bring back the closed tab", "Ctrl Shift T", Cmd.Reopen), ("Next tab", "Ctrl Tab", Cmd.NextTab), ("Previous tab", "Ctrl Shift Tab", Cmd.LastTab), ("Discard the changes", "Alt U", Cmd.Discard), ("Open a saved request", "Ctrl P", Cmd.Open), ("Save", "Ctrl S", Cmd.Save),
         ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit variables", "Ctrl Shift E", Cmd.EditEnv), ("Settings", "Ctrl ,", Cmd.Settings),
-        ("History", "Ctrl H", Cmd.History),
-        ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman, OpenAPI or HAR file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header off or on", "Ctrl /", Cmd.Turn), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
-        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw), ("Show a web page as Markdown, or as HTML", "Ctrl Shift R", Cmd.Readable), ("Show only the links of a web page", "", Cmd.Links), ("Pick data from a web page", "Alt X", Cmd.Pick),
+        ("History", "Ctrl H", Cmd.History), ("Cookies", "Alt O", Cmd.Cookies),
+        ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Sign in or out with OAuth 2", "", Cmd.SignIn), ("What changed since the last answer", "Alt B", Cmd.Versus), ("Put the answer aside to compare others with it", "", Cmd.Aside), ("Repeat this request and see how fast it is", "", Cmd.Again), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman, OpenAPI or HAR file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header off or on", "Ctrl /", Cmd.Turn), ("Write a script: before it's sent, or on the answer", "Alt K", Cmd.Script), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
+        ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw), ("Show a web page as Markdown, or as HTML", "Ctrl Shift R", Cmd.Readable), ("Show only the links of a web page", "", Cmd.Links), ("Pick data from the answer", "Alt X", Cmd.Pick),
         ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Older in the history", "Alt Up", Cmd.Older), ("Newer in the history", "Alt Down", Cmd.Newer), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Take any certificate, or only trusted ones", "", Cmd.AnyCertificate), ("Use HTTP/2, or not", "", Cmd.Two), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Show or hide the answer", "Alt R", Cmd.Answer), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
         ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Normal size", "Ctrl 0", Cmd.Fit), ("Check for a new version", "", Cmd.Update), ("Quit", "Ctrl Q", Cmd.Quit),
     ]
@@ -1267,7 +1343,7 @@ priv fn fits(s: str, q: str) -> bool {
 
 priv const TYPES: [(str, str); 7] = [("JSON", "application/json"), ("GraphQL", "application/graphql"), ("Form", "application/x-www-form-urlencoded"), ("Files", "multipart/form-data"), ("Text", "text/plain"), ("XML", "application/xml"), ("No body", "")]
 
-priv const ADDS: [(str, str); 4] = [("Header", "Alt A"), ("Query parameter", "Alt P"), ("Variable", "Alt V"), ("Format the body", "Alt J")]
+priv const ADDS: [(str, str); 5] = [("Header", "Alt A"), ("Query parameter", "Alt P"), ("Variable", "Alt V"), ("Line of a script", "Alt K"), ("Format the body", "Alt J")]
 
 priv const MORE: [(str, str); 4] = [("Send all", "Alt S"), ("New folder", "Ctrl Shift N"), ("Import", "Ctrl O"), ("Export all", "Ctrl Shift O")]
 
@@ -1275,7 +1351,7 @@ priv const MORE: [(str, str); 4] = [("Send all", "Alt S"), ("New folder", "Ctrl 
 /// In a menu's row: what is before it names a menu of its own, with what is after it inside. window.m knows it, too.
 priv const INSIDE: str = " ▸ "
 
-priv const COPIES: [str; 7] = ["Whole Request", "First Line", "Address", "Body", "as cURL", "as JavaScript (fetch)", "as Python (requests)"]
+priv const COPIES: [str; 9] = ["Whole Request", "First Line", "Address", "Body", "as cURL", "as JavaScript (fetch)", "as Python (requests)", "as Go", "as PHP"]
 
 /// The rows that match what is typed.
 priv fn App.refill(mut a: App) {
@@ -1362,7 +1438,7 @@ test "the views of an answer are where they are drawn" {
     // The body's name opens the ways to show it, and closes them again
     let r = a.answer_view(0)
     a.pressed(r.x + 9, r.y + 12, 1, Mods {})
-    assert a.list is .Some(l) && l.ask == .View && l.rows.len() == 2 && l.at == 0
+    assert a.list is .Some(l) && l.ask == .View && l.rows.len() == 3 && l.at == 0
     a.pressed(r.x + 9, r.y + 12, 1, Mods {})
     assert a.list.is_none()
     a.ask(.View)
@@ -1488,7 +1564,7 @@ priv fn App.copy_as(mut a: App, way: u64) {
         4 => a.run(.Curl),
         _ => {
             let r = request_of(a.method, a.address(), a.request_text()) catch { curlew.request.Problem { text } => return a.say(text) }
-            a.effects.push(.Code { request: r, python: way == 6 })
+            a.effects.push(.Code { request: r, language: way - 5 })
         }
     }
 }
@@ -1525,7 +1601,22 @@ priv fn App.choose(mut a: App, send: bool) {
     if ask == .NewVar {
         if typed.is_empty() || typed.starts_with("#") || !is_name(typed) { return a.say("A name can't have spaces or signs like : = / in it") }
         a.list = .None
-        a.effects.push(.SetVar { name: typed, value: std.mem.take(mut a.taken) })
+        a.effects.push(.SetVar { env: a.var_env.clone(), name: typed.clone(), value: std.mem.take(mut a.taken) })
+        if std.mem.take(mut a.turns) {
+            // The rest of the text stays, and Ctrl Z takes it back
+            let text = "{{$typed}}"
+            match a.part {
+                .Line => a.line.insert(text),
+                .Sheet => a.sheet.insert(text),
+                .Grid => {
+                    a.cell.insert(text)
+                    a.cell_changed()
+                }
+                _ => {}
+            }
+            a.sync()
+            a.note_change()
+        }
         return a.touch_all()
     }
     if ask == .NewMethod {
@@ -1594,7 +1685,7 @@ priv fn App.choose(mut a: App, send: bool) {
         }
         .Auth => a.set_auth(row.at),
         .More => a.run([Cmd.Sweep, Cmd.NewFolder, Cmd.Import, Cmd.Export][row.at]),
-        .Add => a.run([Cmd.Header, Cmd.Param, Cmd.Var, Cmd.Tidy][row.at]),
+        .Add => a.run([Cmd.Header, Cmd.Param, Cmd.Var, Cmd.Script, Cmd.Tidy][row.at]),
         .Copy => a.copy_as(row.at),
         .Color => {
             a.colors.retain { one => one.0 != a.folder }
@@ -1659,7 +1750,7 @@ fn App.again(mut a: App, i: u64) {
 /// What can only be done with a request on show.
 priv fn of_request(c: Cmd) -> bool {
     match c {
-        .AnyCertificate | .SaveAs | .Method | .Curl | .CopyAnswer | .Headers | .Raw | .Find | .Next | .Before | .Rename | .Delete | .KeepAnswer | .Header | .Param | .Type | .Var | .CopyAs | .Auth | .Tidy | .Turn | .Made | .Duplicate | .Discard | .Answer => true,
+        .AnyCertificate | .SaveAs | .Method | .Curl | .CopyAnswer | .Headers | .Raw | .Find | .Next | .Before | .Rename | .Delete | .KeepAnswer | .Header | .Param | .Type | .Var | .CopyAs | .Auth | .Tidy | .Turn | .Made | .Duplicate | .Discard | .Answer | .Script => true,
         _ => false,
     }
 }
@@ -1668,9 +1759,11 @@ pub fn App.run(mut a: App, c: Cmd) {
     if a.page != .Request {
         a.close_env()
         // Asked for once more, a page goes away
-        if c == (match a.page { .Variables => Cmd.EditEnv, .History => Cmd.History, _ => Cmd.Settings }) { return a.leave_page() }
+        if c == (match a.page { .Variables => Cmd.EditEnv, .History => Cmd.History, .Cookies => Cmd.Cookies, _ => Cmd.Settings }) { return a.leave_page() }
         if c == .Save { return }
-        if of_request(c) { return a.say("There is no request in this tab") }
+        // Closing means the page, and the rest is about the request under it
+        if c == .Close || of_request(c) { a.leave_page() }
+        if c == .Close { return }
     }
     match c {
         .New => {
@@ -1683,6 +1776,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .SaveAs => a.ask(.SaveAs),
         .Env => a.ask(.Env),
         .History => a.go_page(.History),
+        .Cookies => a.go_page(.Cookies),
         .Method => a.ask(.Method),
         .Paste => a.effects.push(.Paste),
         .Curl => {
@@ -1762,11 +1856,16 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Grid => a.turn_grid(),
         .Made => a.turn_half(!a.asks()),
         .Header => a.start_header(),
+        .Script => a.start_script(),
         .Param => a.start_param(),
         .Type => a.ask(.Type),
         .Var => a.start_var(),
         .CopyAs => a.ask(.Copy),
         .Auth => a.ask(.Auth),
+        .Versus => if a.versus { a.show_as(if a.answer.is_page() { a.pages } else { 0 }) } else if a.rival().is_some() { a.show_as(6) } else { return a.say("There is no earlier answer of this request to compare with") },
+        .Aside => a.put_aside(),
+        .Again => a.open_repeat(),
+        .SignIn => if oauth_way(read_pairs(a.address(), a.request_text())).is_some() { a.sign() } else { a.ask(.Auth) },
         .Tidy => a.tidy_body(),
         .Sweep => a.open_sweep(if a.name.is_empty() { a.place.clone() } else { folder_of(a.name) }),
         .Turn => a.turn_line(),
@@ -1814,7 +1913,7 @@ pub fn App.run(mut a: App, c: Cmd) {
 // ---------------------------------------------------------------- keys
 
 fn shortcut(letter: str, m: Mods) -> Option<Cmd> {
-    if m.alt && !m.ctrl { return match letter { "x" => .Some(.Pick), "m" => .Some(.Method), "z" => .Some(.Wrap), "v" => .Some(.Var), "a" => .Some(.Header), "p" => .Some(.Param), "t" => .Some(.Type), "c" => .Some(.CopyAs), "l" => .Some(.Auth), "j" => .Some(.Tidy), "s" => .Some(.Sweep), "g" => .Some(.Grid), "u" => .Some(.Discard), "r" => .Some(.Answer), _ => .None } }
+    if m.alt && !m.ctrl { return match letter { "x" => .Some(.Pick), "b" => .Some(.Versus), "m" => .Some(.Method), "z" => .Some(.Wrap), "v" => .Some(.Var), "a" => .Some(.Header), "p" => .Some(.Param), "t" => .Some(.Type), "c" => .Some(.CopyAs), "l" => .Some(.Auth), "j" => .Some(.Tidy), "k" => .Some(.Script), "o" => .Some(.Cookies), "s" => .Some(.Sweep), "g" => .Some(.Grid), "u" => .Some(.Discard), "r" => .Some(.Answer), _ => .None } }
     if !m.ctrl { return .None }
     if m.shift {
         return match letter { "s" => .Some(.SaveAs), "c" => .Some(.Curl), "b" => .Some(.CopyAnswer), "l" => .Some(.Follow), "d" => .Some(.Theme), "e" => .Some(.EditEnv), "a" => .Some(.KeepAnswer), "+" => .Some(.Larger), "v" => .Some(.Paste), "t" => .Some(.Reopen), "]" | "}" => .Some(.NextTab), "[" | "{" => .Some(.LastTab), "n" => .Some(.NewFolder), "o" => .Some(.Export), "r" => .Some(.Readable), _ => .None }
@@ -2212,6 +2311,13 @@ priv fn App.list_key(mut a: App, k: Key, m: Mods) {
     let at = l.at
     let count = l.rows.len()
     let ask = l.ask
+    if ask == .NewVar && (k == .Up || k == .Down || k == .Tab) {
+        // The next environment, or the one before
+        let all = a.var_envs()
+        let now = all.find_index({ e => e == a.var_env }) ?? 0
+        a.var_env = all[(now + if k == .Up { all.len() - 1 } else { 1 }) % all.len()].clone()
+        return a.touch_all()
+    }
     match k {
         .Escape => a.list = .None,
         .Enter => return a.choose(m.ctrl),
@@ -2257,7 +2363,7 @@ pub fn App.pasted(mut a: App, raw: str) {
     }
     if a.leave.open { return }
     if a.vars_open() { return a.vars_pasted(text) }
-    if a.page == .History { return a.past_pasted(text) }
+    if a.page == .History || a.page == .Cookies { return a.past_pasted(text) }
     if a.page != .Request { return }
     if a.part == .Pick { return a.pick_pasted(text) }
     let first = std.text.trim_start(text)
@@ -2323,6 +2429,10 @@ pub fn App.suggest(mut a: App, all: bool) {
         }
         if !exact && !typed.is_empty() { rows.push(Hint { name: typed.clone(), note: "set it in ${if !a.env.is_empty() { a.env } else if !a.envs.is_empty() { a.envs[0] } else { "dev" }}", fill: .Define }) }
         a.hint_from = start + i + 2
+    } else if a.part == .Grid && a.cell_part == STEPS {
+        let (from, some) = a.script_hints(before, all)
+        a.hint_from = from
+        rows = some
     } else if a.part == .Grid {
         a.hint_from = 0
         if a.cell_part != HEADS || (before.is_empty() && !all) { return }
@@ -2361,6 +2471,39 @@ pub fn App.suggest(mut a: App, all: bool) {
     a.hint_at = if rows[0].fill == .Address { .None } else { .Some(0) }
     a.hints = move rows
     a.touch_all()
+}
+
+/// What can come next in a line of a script, and where the word starts that it takes the place of.
+priv fn App.script_hints(a: App, before: str, all: bool) -> (u64, Vec<Hint>) {
+    let out: Vec<Hint> = []
+    let start = if before.trim().starts_with("if ") && before.contains(":") { (before.rfind(":") ?? 0) + 1 } else { 0 }
+    let line = std.text.trim_start(before[start..]).clone()
+    if line.starts_with("run ") {
+        let typed = curlew.request.lower(line[4..])
+        for n in a.names { if hit(n.0, typed) && n.0 != line[4..] && n.0 != a.name && out.len() < 20 { out.push(Hint { name: n.0.clone(), note: n.1.clone(), fill: .Word }) } }
+        return (before.len() - (line.len() - 4), out)
+    }
+    let from = before.len()
+    while from > 0 && (before.byte(from - 1) == '.' || before.byte(from - 1) >= 0x80 || curlew.script.is_word("a${before[from - 1..from]}")) { from -= 1 }
+    let word = before[from..].clone()
+    // In a text there is nothing to offer
+    if std.text.count(before[..from], "\"") % 2 == 1 || (word.is_empty() && !all) { return (from, out) }
+    if (try word.rfind(".")) is .Ok(dot) {
+        let typed = curlew.request.lower(word[dot + 1..])
+        let known: Vec<(str, str)> = if word[..dot] == "request" { [("body", ""), ("url", ""), ("method", "")] } else if a.answer.body.len() > 1_048_576 { [] } else { curlew.script.below(a.answer, word[..dot]) }
+        for one in known { if hit(one.0, typed) && one.0 != word[dot + 1..] && out.len() < 40 { out.push(Hint { name: one.0.clone(), note: one.1.clone(), fill: .Word }) } }
+        return (from + dot + 1, out)
+    }
+    let low = curlew.request.lower(word)
+    if line.len() == word.len() {
+        for one in [("run ", "another saved request"), ("expect ", "what has to be so"), ("header ", "add one before it's sent"), ("say ", "show a value")] { if one.0.starts_with(low) { out.push(Hint { name: one.0.clone(), note: one.1.clone(), fill: .Word }) } }
+        if start == 0 && "if ".starts_with(low) { out.push(Hint { name: "if ", note: "only when something is so", fill: .Word }) }
+        return (from, out)
+    }
+    for one in [("body", "of the answer"), ("status", "of the answer"), ("time", "of the answer, in ms"), ("request", "its body, url or method")] { if one.0.starts_with(low) && one.0 != word { out.push(Hint { name: one.0.clone(), note: one.1.clone(), fill: .Word }) } }
+    for v in a.values { if hit(v.0, low) && curlew.script.is_word(v.0) && v.0 != word && out.find_index({ row => row.name == v.0 }).is_none() { out.push(Hint { name: v.0.clone(), note: if v.2 { "secret" } else { v.1.clone() }, fill: .Word }) } }
+    for f in curlew.script.FUNCTIONS { if f.0.starts_with(low) { out.push(Hint { name: if f.1 == 0 { "${f.0}()" } else { "${f.0}(" }, note: f.2.clone(), fill: .Word }) } }
+    (from, out)
 }
 
 pub fn is_name(s: str) -> bool {
@@ -2413,6 +2556,7 @@ priv fn App.take_hint(mut a: App, i: u64) {
         .Value => to = line_end,
         .Method => if !rest.starts_with(" ") { text.push(" ") },
         .Address => to += rest.find(" ") ?? rest.len(),
+        .Word => {}
     }
     e.go(from, false)
     e.go(to, true)
@@ -2425,6 +2569,7 @@ priv fn App.take_hint(mut a: App, i: u64) {
         a.cell = e
         a.cell_changed()
         if h.fill == .Name { a.grid_go(a.cell_part, a.cell_at, true) }
+        if h.fill == .Word && (h.name.ends_with(" ") && h.name != "say ") { a.suggest(true) }
     } else if a.part == .Sheet { a.sheet = e } else { a.line = e }
     a.sync()
     if a.part == .Sheet { a.keep_caret() }
@@ -2537,6 +2682,10 @@ pub fn App.list_box(a: App) -> Rect {
             .Tabs => (std.num.min(a.tab_more().x, a.w - w - 12), a.tab_more().y + 32),
             .Forget => (a.past_clear().x + a.past_clear().w - w, a.past_clear().y + 30),
             .View => (std.num.min(a.answer_views().x, a.w - w - 12), a.answer_views().y + 30),
+            .NewVar if a.turns => {
+                let r = if a.part == .Grid { a.grid_cell(a.row_here(), true) } else if a.part == .Sheet { rect(at.sheet.x + 44, at.sheet.y + 8, 0, ((std.num.max(row_of(a.sheet_rows(a.sheet_cols()), a.sheet.caret).to_i64() - a.sheet_top.to_i64(), 0) + 1) * ROW)) } else { rect(at.field.x + LINE_X, l.y - 4, 0, 0) }
+                (std.num.min(r.x, a.w - w - 12), std.num.max(std.num.min(r.y + r.h + 4, a.h - a.var_h() - 30), 8))
+            }
             .NewVar => (at.body.x + 12, at.body.y + 8),
             .More => (std.num.max(at.rail.x + at.rail.w - 62, 14), a.side_y() + 30),
             .Delete | .Color => {
@@ -2551,12 +2700,41 @@ pub fn App.list_box(a: App) -> Rect {
                 (std.num.min(b.x, a.w - w - 12), b.y + b.h + 4)
             }
         } }
-        return rect(std.num.max(x, 12), y, w, if is_typed(list.ask) { 112 } else { rows_h - 33 })
+        return rect(std.num.max(x, 12), y, w, if list.ask == .NewVar { a.var_h() } else if is_typed(list.ask) { 112 } else { rows_h - 33 })
     }
     if a.part != .Line || (a.problem.is_empty() && (try curlew.items.read(a.item())).is_err()) { Rect {} } else { rect(l.x, l.y, l.w, 36) }
 }
 
 /// Where the rail's rows start: the first one, and how many fit.
+/// Asks for the name of a variable. With `turns`, that takes the place of what is selected.
+priv fn App.name_it(mut a: App, name: str, value: str, turns: bool) {
+    a.turns = turns
+    a.var_open = false
+    a.var_env = if !a.env.is_empty() { a.env.clone() } else if !a.envs.is_empty() { a.envs[0].clone() } else { "dev" }
+    a.ask(.NewVar)
+    a.taken = value.clone()
+    let query = Edit.of(if is_name(name) { name } else { "" })
+    query.all()
+    a.list = .Some(List { ask: .NewVar, query })
+    a.touch_all()
+}
+
+/// The box for a new variable also says where it goes; the list of environments opens inside it.
+priv fn App.var_h(a: App) -> i64 { 150 + if a.var_open { a.var_envs().len().to_i64() * 28 + 4 } else { 0 } }
+
+pub fn App.var_envs(a: App) -> Vec<str> {
+    let out: Vec<str> = [e.clone() for e in a.envs]
+    if !out.contains(a.var_env) { out.push(a.var_env.clone()) }
+    out.truncate(std.num.min(out.len(), 12))
+    out
+}
+
+/// The button with the environment's name, or a row under it.
+pub fn App.var_rect(a: App, row: Option<u64>) -> Rect {
+    let r = a.list_box()
+    if row is .Some(n) { rect(r.x + 12, r.y + 104 + n.to_i64() * 28, r.w - 24, 28) } else { rect(r.x + 12, r.y + 70, r.w - 24, 30) }
+}
+
 /// Cancel, and the button that does what the box asks.
 pub fn App.box_button(a: App, accept: bool) -> Rect {
     let .Some(l) = a.list else { return Rect {} }
@@ -2588,6 +2766,10 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     let box = a.list_box()
     if box.has(x, y) {
         let .Some(list) = a.list else { return .None }
+        if a.list is .Some(open) && open.ask == .NewVar {
+            if a.var_rect(.None).has(x, y) { return .VarEnv }
+            if a.var_open { for n in 0..a.var_envs().len() { if a.var_rect(.Some(n)).has(x, y) { return .VarIn(n) } } }
+        }
         for accept in [false, true] { if a.box_button(accept).has(x, y) { return if accept { .Accept } else { .Cancel } } }
         if y < a.list_top() { return .None }
         let i = list.top + ((y - a.list_top()) / 30).to_u64()
@@ -2624,7 +2806,9 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
         return .None
     }
     if a.news_rect().has(x, y) { return .Update }
-    if a.page != .Request { return if !l.card.has(x, y) { if l.footer.has(x, y) && !a.history.is_empty() { .Latest } else { .None } } else if a.vars_open() { a.vars_zone(x, y) } else if a.page == .Settings { a.settings_zone(x, y) } else if a.page == .History { a.past_zone(x, y) } else { .None } }
+    if a.back_button().has(x, y) { return .PageBack }
+    if a.sign_button().has(x, y) { return .SignIn }
+    if a.page != .Request { return if !l.card.has(x, y) { if l.footer.has(x, y) && !a.history.is_empty() { .Latest } else { .None } } else if a.vars_open() { a.vars_zone(x, y) } else if a.page == .Settings { a.settings_zone(x, y) } else if a.page == .History { a.past_zone(x, y) } else if a.page == .Cookies { a.crumb_zone(x, y) } else { .None } }
     for i in 0..TOOLS { if a.tool_rect(i).has(x, y) { return .Tool(i) } }
     let top = l.card
     if top.has(x, y) && y >= top.y + top.h - NOTE && a.trouble.is_some() { return .Trouble }
@@ -2728,6 +2912,10 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .Leave(_) => a.leave_box(),
         .Cell(_) | .Lock(_) | .Drop(_) | .Side(_) | .Use | .Panel => a.vars_box(),
         .Setting(_) => l.card,
+        .PageBack => a.back_button(),
+        .SignIn => a.sign_button(),
+        .VarEnv | .VarIn(_) => a.list_box(),
+        .Crumb(_) | .CrumbDrop(_) | .CrumbsOut => l.card,
     }
 }
 
@@ -2754,6 +2942,7 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
         return a.touch(rail)
     }
     if a.page == .History { return a.past_wheel(by) }
+    if a.page == .Cookies { return a.crumb_wheel(by) }
     let made = a.layout().made
     if made.has(x, y) {
         let rows = a.made_rows().len()
@@ -2863,6 +3052,11 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
             a.grip = x - a.tab_rect(a.tab).x
         }
         .TabClose(i) => a.leave_tab(i),
+        .PageBack => a.leave_page(),
+        .SignIn => a.sign(),
+        .Crumb(i) => a.effects.push(.Clip(a.cookies[i].value.clone())),
+        .CrumbDrop(i) => a.drop_crumb(i),
+        .CrumbsOut => a.drop_crumbs(),
         .DiscardButton => a.run(.Discard),
         .Dock(n) => a.dock_pressed(n),
         .Saved(i) => {
@@ -2894,6 +3088,15 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
             a.touch_all()
         }
         .Accept => a.choose(false),
+        .VarEnv => {
+            a.var_open = !a.var_open
+            a.touch_all()
+        }
+        .VarIn(n) => {
+            a.var_env = a.var_envs()[n].clone()
+            a.var_open = false
+            a.touch_all()
+        }
         .AddFolder => if was != .Some(.More) { a.ask(.More) },
         // It opens when the button comes up, because it can be dragged
         .Folder(i) => {
@@ -3016,7 +3219,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             if a.tab_count() > 1 { rows.push(("Close Others", .CloseOthers(i))) }
             if a.is_passing(i) { rows.push(("Keep Open", .StayOpen(i))) }
             if a.tab_label(i).2 && !(if i == a.tab { a.name.is_empty() } else { a.tabs[i].name.is_empty() }) { rows.push(("Discard Changes", .DiscardTab(i))) }
-            if (if i == a.tab { a.page } else { a.tabs[i].page }) == .Request { rows.push(("Rename", .NameTab(i))) }
+            rows.push(("Rename", .NameTab(i)))
             rows.push(("Bring Back the Closed Tab", .Run(.Reopen)))
             rows.push(("", .Line))
             rows.push(("New Request", .Run(.New)))
@@ -3053,9 +3256,13 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             let chosen = a.cell.selected()
             if z is .GridCell(_) {
                 // A click on what is selected keeps it
+                let (at, of, in_value, caret, anchor) = (a.cell_at, a.cell_part, a.cell_value, a.cell.caret, a.cell.anchor)
                 a.grid_pressed(z, x, Mods {})
                 a.drag = .None
-                if !chosen.is_empty() && a.cell.text.contains(chosen) { a.cell.all() }
+                if !chosen.is_empty() && (a.cell_at, a.cell_part, a.cell_value) == (at, of, in_value) {
+                    a.cell.go(anchor, false)
+                    a.cell.go(caret, true)
+                }
             } else { a.focus(if z == .Line { .Line } else { .Sheet }) }
             let chosen = if z == .Line { a.line.selected() } else if z == .Sheet { a.sheet.selected() } else { a.cell.selected() }
             if chosen.is_empty() { if z == .Line { a.point_line(x, false) } else if z == .Sheet { a.point_sheet(x, y, false) } } else {
@@ -3065,6 +3272,13 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("Paste", .Run(.Paste)))
             rows.push(("Select All", .Press("a")))
             rows.push(("", .Line))
+            // Without a selection, a cell of the table is all of its value
+            let value = if !chosen.is_empty() { chosen.clone() } else if z is .GridCell(_) && a.cell_value { a.cell.text.clone() } else { "" }
+            if !value.trim().is_empty() && !value.contains("\n") && !value.contains("{{") && !(z is .GridCell(_) && a.cell_part == STEPS) {
+                let name = if z is .GridCell(_) && a.cell_value { a.pairs[a.cell_at].name.clone() } else if z == .Sheet { if value_at(a.sheet.text, std.num.min(a.sheet.caret, a.sheet.anchor)) is .Some(v) { v.0.clone() } else { "" } } else if value.contains("://") || value.contains(".") { "host" } else { "" }
+                rows.push(("Turn into a Variable…", .TurnInto(name, value)))
+                rows.push(("", .Line))
+            }
             if z == .Sheet {
                 if a.sheet.text[..a.sheet.caret].contains("\n\n") { rows.push(("Format the Body", .Run(.Tidy))) } else if !a.grid { rows.push((if a.sheet.text[a.sheet.line_start()..].starts_with("#") { "Turn This Header On" } else { "Turn This Header Off" }, .Run(.Turn))) }
             }
@@ -3086,6 +3300,12 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             let value = if by_hand { a.marked() } else if found is .Some(v) { v.1.clone() } else { "" }
             if !value.trim().is_empty() && !value.contains("\n") {
                 rows.push(("Save as Variable…", .AsVariable(if found is .Some(v) { v.0.clone() } else { "" }, value.trim().clone())))
+                let path = if a.raw || !curlew.request.looks_like_json(a.shown) { "" } else { path_at(a.shown, std.num.min(a.mark, a.mark_end)) }
+                if !path.is_empty() {
+                    let name = if found is .Some(v) { v.0.clone() } else { "" }
+                    rows.push(("Take It from Every Answer", .Take(if curlew.script.is_word(name) && !curlew.script.is_taken(name) { name } else { "value" }, path.clone())))
+                    rows.push(("Copy Its Path", .Copy(path.clone())))
+                }
                 if !by_hand { rows.push(("Copy the Value", .Copy(value.clone()))) }
                 rows.push(("", .Line))
             }
@@ -3097,6 +3317,8 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("Select All", .Press("a")))
             rows.push(("Copy the Whole Answer", .Run(.CopyAnswer)))
             rows.push(("Save the Answer…", .Run(.KeepAnswer)))
+            rows.push(("Put Aside to Compare", .Run(.Aside)))
+            if a.rival().is_some() { rows.push((if a.versus { "Hide What Changed" } else { "Show What Changed" }, .Run(.Versus))) }
             rows.push(("", .Line))
             rows.push(("Find…", .Run(.Find)))
             rows.push((if a.wrap { "Don't Wrap Long Lines" } else { "Wrap Long Lines" }, .Run(.Wrap)))
@@ -3192,13 +3414,12 @@ pub fn App.picked(mut a: App, i: u64) {
         }
         .ImportText(text) => a.effects.push(.ImportText(text.clone())),
         .SendAll(folder) => a.open_sweep(folder),
-        .AsVariable(name, value) => {
-            a.ask(.NewVar)
-            a.taken = value.clone()
-            let query = Edit.of(if is_name(name) { name } else { "" })
-            query.all()
-            a.list = .Some(List { ask: .NewVar, query })
+        .Take(name, path) => {
+            a.add_step("After", "$name = $path")
+            a.say("From now on, {{$name}} is taken from every answer to this request")
         }
+        .AsVariable(name, value) => a.name_it(name, value, false),
+        .TurnInto(name, value) => a.name_it(name, value, true),
         .ExportFolder(folder) => {
             a.folder = folder.clone()
             a.export()

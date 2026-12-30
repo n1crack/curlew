@@ -2,10 +2,10 @@
 namespace curlew.batch
 
 /// How one of them ended. Without a status, `problem` says why there was no answer.
-pub struct Shot { name: str, method: str, status: u64 = 0, ms: u64 = 0, problem: str = "", ok: bool = false, checks: Vec<curlew.checks.Check> = [] }
+pub struct Shot { name: str, method: str, status: u64 = 0, ms: u64 = 0, us: u64 = 0, problem: str = "", ok: bool = false, checks: Vec<curlew.checks.Check> = [] }
 
-/// How a run is told: the folder or request, a line for each request instead of a dot, and a file for a CI server.
-pub struct Told { from: str = "", each: bool = false, junit: str = "" }
+/// How a run is told, and the environment it has: the folder or request, a line for each request instead of a dot, and a file for a CI server.
+pub struct Told { from: str = "", each: bool = false, junit: str = "", env: str = "" }
 
 /// Requests on their way at once.
 priv const WIDE: u64 = 16
@@ -17,10 +17,19 @@ pub fn names_in(names: Vec<str>, folder: str) -> Vec<str> { [n.clone() for n in 
 /// Why it isn't good, a line for each reason.
 pub fn Shot.why(s: Shot) -> Vec<str> { if s.problem.is_empty() { curlew.checks.wrong(s.checks) } else { [s.problem.clone()] } }
 
-priv fn shoot(name: str, base: str, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options) -> Shot needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock } {
+/// Sends one with the values so far, and adds those that its script sets.
+priv fn shoot(name: str, s: curlew.store.Store, r: curlew.request.Request, shared: std.sync.Mutex<curlew.flow.Trip>, o: curlew.send.Options) -> Shot needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     try {
-        let a = curlew.ws.answer(curlew.upload.attached(r.filled(vars)?, base, true)?, o)?
-        let checks = curlew.checks.run(r, vars, a)
+        let vars = std.sync.Mutex.with(shared, { mut all => all.vars.clone() })
+        let (t, a) = curlew.flow.whole(s, r, vars, o)?
+        if !a.baked.is_empty() { std.sync.Mutex.with(shared, { mut _ => s.bake(r, a) }) }
+        if !t.sets.is_empty() { std.sync.Mutex.with(shared, { mut all => for one in t.sets {
+            all.vars.set(one.0, one.1)
+            all.sets.retain { old => old.0 != one.0 }
+            all.sets.push((one.0.clone(), one.1.clone()))
+        } }) }
+        let checks = curlew.checks.run(r, t.vars, a)
+        for c in t.checks { checks.push(curlew.checks.Check { text: c.text.clone(), ok: c.ok, got: c.got.clone() }) }
         Shot { name: name.clone(), method: r.method.clone(), status: a.status, ms: a.ms, ok: curlew.checks.good(checks), checks }
     } catch { curlew.request.Problem { text } => Shot { name: name.clone(), method: r.method.clone(), problem: text.clone() } }
 }
@@ -73,10 +82,19 @@ priv fn junit(all: Vec<Shot>, ms: u64) -> str {
 /// Sends them all. True when each of them is good.
 ///
 /// Without `each`, a dot stands for a good one and an X for the others, in the order they come back.
-pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o: curlew.send.Options, told: Told) -> bool needs { http.Client, curlew.ws.Wire, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
+pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o: curlew.send.Options, told: Told) -> bool needs { http.Client, curlew.ws.Wire, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
     let all: Vec<(str, curlew.request.Request)> = []
     for n in names { all.push((n.clone(), s.load(n)?)) }
+    // What one of them finds out, the next one can need: then they go one after the other, as the list has them
+    let chained = all.find_index({ one => curlew.script.any(one.1) }).is_some()
+    if chained {
+        let turn = curlew.flow.in_turn(names, s.order())
+        all.sort_by_key({ one => turn.find_index({ n => n == one.0 }) ?? 0 })
+    }
+    // One of them renews a token for all that share it. Why it fails is told by the request itself
+    for one in all { if curlew.oauth.is_on(one.1) && (try curlew.oauth.plan(one.1, vars)) is .Ok(p) { let _ = (try curlew.oauth.token(s, p, o)).is_ok() } }
     if all.is_empty() { fail curlew.request.problem(if told.from.is_empty() { "Nothing is saved yet" } else { "There are no requests in \"${told.from}\"" }) }
+    let shared: std.sync.Mutex<curlew.flow.Trip> = std.sync.Mutex.new(curlew.flow.Trip { request: curlew.request.Request {}, vars: vars.clone() })
     let total = all.len()
     let started = std.sys.Clock.now()
     let done: std.sync.Channel<Shot> = std.sync.Channel.new(0)
@@ -84,7 +102,7 @@ pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o:
     let shots: Vec<Shot> = []
     let ended = scope {
         let sending = fork {
-            std.tasks.for_n_bounded(total, WIDE, { i => { let _ = done.try_send(shoot(all[i].0, s.base, all[i].1, vars, o)) } })
+            std.tasks.for_n_bounded(total, if chained { 1 } else { WIDE }, { i => { let _ = done.try_send(shoot(all[i].0, s, all[i].1, shared, o)) } })
         }
         let ended = try {
             for i in 1..total + 1 {
@@ -102,7 +120,9 @@ pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o:
         std.tasks.Task.join_ok(move sending)
         ended
     }
+    let found = std.sync.Mutex.into_inner(move shared)
     ended?
+    s.keep_values(told.env, found.sets)?
     let ms = (std.sys.Clock.now() - started) / 1_000_000
     // They came back in any order; a list reads better in the order of the names
     shots.sort_by_key({ one => one.name.clone() })

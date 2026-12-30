@@ -1,0 +1,99 @@
+/// A request with its script around it: what runs before, the request, and what runs on the answer.
+namespace curlew.flow
+
+/// A request on its way. `vars` are what it's filled in with, and `sets` the ones that a script changed.
+pub struct Trip {
+    request: curlew.request.Request
+    vars: curlew.request.Vars
+    sets: Vec<(str, str)> = []
+    checks: Vec<curlew.checks.Check> = []
+    said: Vec<str> = []
+}
+
+/// A script can run a request that has a script that runs a request, up to here.
+priv const DEEPEST: u64 = 5
+
+/// Runs the lines before a request, with the requests that they ask for.
+pub fn start(s: curlew.store.Store, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options) -> Trip needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+    let t = Trip { request: r.clone(), vars: vars.clone() }
+    t.play(s, curlew.script.BEFORE, .None, o, 0)?
+    t
+}
+
+/// What is sent: every value filled in, and files read.
+pub fn Trip.ready(t: Trip, s: curlew.store.Store, o: curlew.send.Options) -> curlew.request.Request needs { http.Client, std.sys.Clock, std.sys.Fs } fails { curlew.request.Problem } { s.with_jar(t.request, curlew.upload.attached(curlew.oauth.with_token(s, t.request, t.vars, t.request.filled(t.vars)?, o)?, s.base, true)?) }
+
+/// Runs the lines that need the answer.
+pub fn Trip.finish(mut t: Trip, s: curlew.store.Store, a: curlew.send.Answer, o: curlew.send.Options) needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+    // It isn't worth keeping; what goes wrong here shows up the next time
+    if a.status == 401 && curlew.oauth.is_on(t.request) { let _ = (try curlew.oauth.refused(s, t.request, t.vars)).is_ok() }
+    t.play(s, curlew.script.AFTER, .Some(a.clone()), o, 0)?
+}
+
+/// Everything about one request. When only its script fails, the answer is still worth having, so that is told by a check.
+pub fn whole(s: curlew.store.Store, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options) -> (Trip, curlew.send.Answer) needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+    let t = start(s, r, vars, o)?
+    let a = curlew.ws.answer(t.ready(s, o)?, o)?
+    t.finish(s, a, o) catch { curlew.request.Problem { text } => t.checks.push(curlew.checks.Check { text: "the script", ok: false, got: text.clone() }) }
+    (t, a)
+}
+
+priv fn Trip.play(mut t: Trip, s: curlew.store.Store, when: str, answer: Option<curlew.send.Answer>, o: curlew.send.Options, depth: u64) needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+    let all = curlew.script.lines(t.request, when)
+    if all.is_empty() { return }
+    let scene = curlew.script.Scene { vars: t.vars.clone(), request: t.request.clone(), answer: answer.clone(), now: std.sys.Clock.wall().ns }
+    for line in all {
+        let .Some(name) = scene.step(line)? else { continue }
+        if depth >= DEEPEST { fail curlew.request.problem("Requests run each other in a circle: $name again") }
+        let first = Trip { request: s.load(name)?, vars: scene.vars.clone() }
+        first.play(s, curlew.script.BEFORE, .None, o, depth + 1)?
+        let a = curlew.ws.answer(first.ready(s, o)?, o)?
+        s.bake(first.request, a)
+        if a.status == 401 && curlew.oauth.is_on(first.request) { let _ = (try curlew.oauth.refused(s, first.request, first.vars)).is_ok() }
+        if a.status >= 400 { fail curlew.request.problem("$name had to run first, and its answer was ${a.status}") }
+        first.play(s, curlew.script.AFTER, .Some(a), o, depth + 1)?
+        for one in first.sets {
+            scene.vars.set(one.0, one.1)
+            scene.sets.retain { old => old.0 != one.0 }
+            scene.sets.push((one.0.clone(), one.1.clone()))
+        }
+    }
+    for h in scene.heads { t.request.set_header(h.0, h.1) }
+    t.vars = scene.vars.clone()
+    for one in scene.sets {
+        t.sets.retain { old => old.0 != one.0 }
+        t.sets.push((one.0.clone(), one.1.clone()))
+    }
+    t.checks.append_move(std.mem.take(mut scene.checks))
+    t.said.append_move(std.mem.take(mut scene.said))
+}
+
+/// In what order requests go out one after the other: as people have them in the list, then by name.
+pub fn in_turn(names: Vec<str>, order: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [n.clone() for n in order if names.contains(n)]
+    for n in names { if !out.contains(n) { out.push(n.clone()) } }
+    out
+}
+
+test "a login runs first, and its token goes along" {
+    provide { curlew.ws.Echo, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, http.Client.Stub(.empty()) } {
+        let s = curlew.store.Store { root: "/p", state: "/s" }
+        s.save("login", curlew.request.parse("POST https://x.dev/login\n# After: token = body.token")?)?
+        http.ClientStubCtrl.on_post("/login", 200, "{\"token\":\"t1\"}")
+        http.ClientStubCtrl.on_get("/me", 200, "{\"name\":\"Ada\"}")
+        let r = curlew.request.parse("GET https://x.dev/me\nAuthorization: Bearer {{token}}\n# Before: if expired(token): run login\n# Before: header X = \"a\" + token\n# After: expect body.name == \"Ada\"\n# After: say body.name")?
+        let (t, a) = whole(s, r, curlew.request.Vars {}, curlew.send.Options {})?
+        assert a.status == 200 && t.sets == [("token", "t1")] && curlew.checks.good(t.checks) && t.said == ["Ada"]
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[1].headers.get("authorization") == Option.Some("Bearer t1") && seen[1].headers.get("x") == Option.Some("at1")
+        // With a token that is there, nothing else is sent
+        let _ = whole(s, r, t.vars, curlew.send.Options {})?
+        assert http.ClientStubCtrl.requests().len() == 3
+        // A script that fails on the answer doesn't lose it
+        let (t, a) = whole(s, curlew.request.parse("GET https://x.dev/me\n# After: x = body.nope")?, curlew.request.Vars {}, curlew.send.Options {})?
+        assert a.status == 200 && !curlew.checks.good(t.checks)
+        s.save("loop", curlew.request.parse("GET https://x.dev/me\n# Before: run loop")?)?
+        assert (try whole(s, s.load("loop")?, curlew.request.Vars {}, curlew.send.Options {})).is_err()
+        assert in_turn(["a", "b", "c"], ["c", "f/", "a"]) == ["c", "a", "b"]
+    }
+}

@@ -1,0 +1,108 @@
+/// The same request many times: how fast the answers come, and how evenly.
+namespace curlew.repeat
+
+pub const MOST: u64 = 10_000
+pub const MOST_AT_ONCE: u64 = 64
+priv const BARS: u64 = 10
+
+/// `times` are in microseconds, the fastest first. `ok` are the answers under 400.
+pub struct Spread { times: Vec<u64> = [], statuses: Vec<(u64, u64)> = [], failed: u64 = 0, why: str = "" }
+
+pub fn Spread.add(mut s: Spread, status: u64, us: u64, problem: str) {
+    if status == 0 {
+        s.failed += 1
+        s.why = problem.clone()
+        return
+    }
+    s.times.push(us)
+    if s.statuses.find_index({ one => one.0 == status }) is .Some(i) { s.statuses[i].1 += 1 } else { s.statuses.push((status, 1)) }
+}
+
+pub fn Spread.sorted(mut s: Spread) {
+    s.times.sort()
+    s.statuses.sort_by_key({ one => one.0 })
+}
+
+/// The time that this many of a thousand answers stay under.
+pub fn Spread.under(s: Spread, share: u64) -> u64 { if s.times.is_empty() { 0 } else { s.times[std.num.max((s.times.len() * share + 999) / 1000, 1) - 1] } }
+
+/// Even steps from the fastest to where 99% are, with how many answers fall in each. The last one takes the rest.
+pub fn Spread.bars(s: Spread) -> Vec<(u64, u64)> {
+    if s.times.is_empty() { return [] }
+    let low = s.times[0]
+    let step = std.num.max((s.under(990) - low + BARS - 1) / BARS, 1)
+    let out = [(low + i * step, 0u64) for i in 0..BARS]
+    for t in s.times { out[std.num.min((t - low) / step, BARS - 1)].1 += 1 }
+    while out.len() > 1 && out[out.len() - 1].1 == 0 { let _ = out.pop() ?? (0, 0) }
+    out
+}
+
+/// 412 µs, 3.21 ms, 812 ms, 1.20 s
+pub fn fine(us: u64) -> str {
+    if us < 1000 { return "$us µs" }
+    if us < 100_000 {
+        let part = us % 1000 / 10
+        return "${us / 1000}.${if part < 10 { "0" } else { "" }}$part ms"
+    }
+    curlew.paint.time(us / 1000)
+}
+
+/// The five numbers that say most, with their names.
+pub fn Spread.numbers(s: Spread) -> Vec<(str, str)> { [("fastest", fine(s.under(0))), ("half under", fine(s.under(500))), ("90% under", fine(s.under(900))), ("99% under", fine(s.under(990))), ("slowest", fine(s.under(1000)))] }
+
+pub fn Spread.text(s: Spread, took: u64, wide: u64) -> str {
+    let total = s.times.len() + s.failed
+    let out = "$total requests in ${fine(took)}, ${if wide == 1 { "one after the other" } else { "$wide at once" }}, ${total * 1_000_000 / std.num.max(took, 1)} a second\n\n"
+    for one in s.statuses { out.push("  ${one.0}         ${one.1}\n") }
+    if s.failed > 0 { out.push("  no answer   ${s.failed}  ${s.why}\n") }
+    if s.times.is_empty() { return out }
+    out.push("\n")
+    for one in s.numbers() { out.push("  ${one.0}${" ".repeat(12 - one.0.len())}${one.1}\n") }
+    out.push("\n")
+    let bars = s.bars()
+    let most: u64 = 1
+    for b in bars { most = std.num.max(most, b.1) }
+    for b in bars {
+        let label = fine(b.0)
+        out.push("  $label${" ".repeat(12 - std.num.min(std.text.char_count(label), 11))}${"█".repeat((b.1 * 40 + most - 1) / most)} ${b.1}\n")
+    }
+    out
+}
+
+/// Sends it `times` times, `wide` at once. What a script does before it happens once.
+pub fn run(s: curlew.store.Store, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options, times: u64, wide: u64) -> (Spread, u64) needs { http.Client, curlew.ws.Wire, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+    let trip = curlew.flow.start(s, r, vars, o)?
+    let ready = trip.ready(s, o)?
+    if curlew.ws.is_socket(ready.url) { fail curlew.request.problem("A WebSocket is a conversation, and can't be repeated") }
+    let started = std.sys.Clock.now()
+    let all = std.tasks.for_n_bounded(times, wide, { _ => {
+        let from = std.sys.Clock.now()
+        match try curlew.ws.answer(ready, o) {
+            .Ok(a) => (a.status, (std.sys.Clock.now() - from) / 1000, ""),
+            .Err(e) => (0u64, 0u64, e.text.clone()),
+        }
+    } })
+    let took = (std.sys.Clock.now() - started) / 1000
+    let out = Spread {}
+    for one in all { out.add(one.0, one.1, one.2) }
+    out.sorted()
+    (out, took)
+}
+
+test "the numbers and bars of many answers" {
+    let s = Spread {}
+    assert s.under(500) == 0 && s.bars().is_empty()
+    for i in 1..101u64 { s.add(if i == 7 { 500 } else { 200 }, i * 100, "") }
+    s.add(0, 0, "Nobody there")
+    s.sorted()
+    assert s.under(500) == 5000 && s.under(900) == 9000 && s.under(0) == 100 && s.under(1000) == 10_000 && s.statuses == [(200, 99), (500, 1)]
+    let bars = s.bars()
+    let sum: u64 = 0
+    for b in bars { sum += b.1 }
+    assert bars.len() == 10 && sum == 100 && bars[0].0 == 100
+    let text = s.text(1_000_000, 4)
+    assert text.starts_with("101 requests in 1.00 s, 4 at once, 101 a second\n") && text.contains("no answer   1  Nobody there") && text.contains("half under  5.00 ms") && text.contains("█")
+    let one = Spread {}
+    one.add(200, 5, "")
+    assert one.bars() == [(5, 1)] && fine(412) == "412 µs" && fine(3214) == "3.21 ms" && fine(1_200_000) == "1.20 s"
+}

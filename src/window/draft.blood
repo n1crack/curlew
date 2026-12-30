@@ -26,7 +26,7 @@ pub fn App.drafts(a: App, root: str) -> Vec<Draft> {
     for i in 0..a.tab_count() {
         if i == a.tab {
             if a.page == .Request && a.changed() { out.push(Draft { root: root.clone(), name: a.name.clone(), method: a.method.clone(), line: a.line.text.clone(), text: a.request_text() }) }
-        } else if a.tabs[i].changed && a.tabs[i].page == .Request {
+        } else if a.tabs[i].changed {
             let t = Tab { ..a.tabs[i].clone() }
             out.push(Draft { root: root.clone(), name: t.name.clone(), method: t.method.clone(), line: t.line.text.clone(), text: below_first(t.sheet.text) })
         }

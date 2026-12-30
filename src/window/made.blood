@@ -5,7 +5,8 @@ pub const PARAMS: u64 = 0
 pub const HEADERS: u64 = 1
 pub const SIGN_IN: u64 = 2
 pub const BODY: u64 = 3
-pub const PANES: [str; 4] = ["Params", "Headers", "Auth", "Body"]
+pub const SCRIPT: u64 = 4
+pub const PANES: [str; 5] = ["Params", "Headers", "Auth", "Body", "Script"]
 /// The row over a part that has something to choose.
 pub const CHOICE: i64 = 32
 pub const MADE_ROW: i64 = 19
@@ -22,7 +23,7 @@ pub fn App.turn_pane(mut a: App, pane: u64) {
     a.touch_all()
 }
 
-/// A press on one of the four, with the caret in what it shows.
+/// A press on one of them, with the caret in what it shows.
 pub fn App.open_pane(mut a: App, pane: u64) {
     a.fresh()
     a.turn_pane(pane)
@@ -45,14 +46,14 @@ pub fn App.pane_note(a: App, pane: u64) -> str {
     let pairs = read_pairs(a.address(), a.request_text())
     if pane == SIGN_IN { return if auth_of(pairs) == 0 { "" } else { a.auth_label().0 } }
     if pane == BODY { return if heads.1.trim().is_empty() { "" } else { type_name(heads.0, heads.1) } }
-    let n = [1u64 for p in pairs if p.on && p.part == (if pane == PARAMS { QUERY } else { HEADS })].len()
+    let n = [1u64 for p in pairs if p.on && p.part == (if pane == PARAMS { QUERY } else if pane == SCRIPT { STEPS } else { HEADS })].len()
     if n == 0 { "" } else { "$n" }
 }
 
 /// The notes of the parts. Where they would reach the button for the text, the last ones are left out first.
 pub fn App.pane_notes(a: App) -> Vec<str> {
     let all = [a.pane_note(i) for i in 0..PANES.len()]
-    let room = a.view_button().x - a.seen().card.x - 269
+    let room = a.view_button().x - a.seen().card.x - 327
     for i in 0..all.len() {
         if all[i].is_empty() { continue }
         room -= 5 + std.text.char_count(all[i]).to_i64() * 7
@@ -64,8 +65,8 @@ pub fn App.pane_notes(a: App) -> Vec<str> {
 /// The tabs over the parts, each as wide as its word and its note.
 pub fn App.pane_tabs(a: App) -> Vec<Rect> {
     let r = a.seen().card
-    let words: [i64; 4] = [51, 57, 32, 35]
-    if !a.grid || r.is_empty() || a.page != .Request { return [Rect {}, Rect {}, Rect {}, Rect {}] }
+    let words: [i64; 5] = [51, 57, 32, 35, 38]
+    if !a.grid || r.is_empty() || a.page != .Request { return [Rect {}, Rect {}, Rect {}, Rect {}, Rect {}] }
     let x = r.x + 6
     let out: Vec<Rect> = []
     let notes = a.pane_notes()
@@ -199,6 +200,14 @@ pub fn App.made(a: App) -> Made {
     let all: Vec<(str, str, bool)> = []
     // The first line has the host already
     for h in [("User-Agent", "curlew/${curlew.VERSION}"), ("Accept", "*/*")] { if !names.contains(curlew.request.lower(h.0)) { all.push((h.0.clone(), h.1.clone(), false)) } }
+    // The token comes in when it's sent
+    if curlew.request.lower(heads).contains("# oauth:") { all.push(("Authorization", "Bearer ••••••", false)) }
+    if a.crumbs && !heads_off(heads) {
+        // The names say enough
+        let mine = if own.find_index({ h => std.text.eq_ignore_ascii_case(h.0, "cookie") }) is .Some(i) { own[i].1.clone() } else { "" }
+        let some = [c.name.clone() for c in curlew.cookies.fitting(a.cookies, if full.contains("://") { full } else { "https://$full" }, a.wall / 1_000_000_000) if !mine.contains("${c.name}=")]
+        if !some.is_empty() { all.push(("Cookie", std.text.join(["$n=••••••" for n in some], "; "), false)) }
+    }
     // As in `Request.filled`, and what the library says about any other body
     if !body.is_empty() && !names.contains("content-type") { all.push(("Content-Type", if curlew.request.looks_like_json(body) { "application/json" } else { "application/octet-stream" }, false)) }
     own.append_move(all)
@@ -206,6 +215,9 @@ pub fn App.made(a: App) -> Made {
     while cut < body.len() && !std.text.is_char_boundary(body, cut) { cut -= 1 }
     Made { first: "$word ${full[..end]}${if path.starts_with("/") { path } else { "/$path" }}", heads: own, body: "${a.with_values(body[..cut])}${if cut < body.len() { "\n…" } else { "" }}" }
 }
+
+/// `# Cookies: off` among the headers.
+priv fn heads_off(heads: str) -> bool { curlew.request.lower(heads).replace(" ", "").contains("#cookies:off") }
 
 /// How many characters the names of the headers get.
 pub fn App.made_names(a: App, m: Made) -> u64 {

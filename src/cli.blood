@@ -16,7 +16,10 @@ pub const HELP: str = """
       curlew import NAME 'curl ...'     save a cURL command
       curlew import FILE                bring in a Postman, OpenAPI or HAR file
       curlew export [FOLDER]            print saved requests as a Postman collection
+      curlew diff ONE TWO               what is different in two answers: users@dev users@prod
       curlew history                    recent requests
+      curlew cookies [SITE]             the cookies that are kept; --clear forgets them
+      curlew login NAME, logout NAME    sign in for a request with OAuth 2, and out again
       curlew mcp [--write]              serve AI agents over MCP
       curlew window [NAME]              open the desktop window
       curlew update                     get the newest version
@@ -36,16 +39,20 @@ pub const HELP: str = """
           --basic USER:PW  Authorization: Basic
           --save NAME      save the request instead of sending it
           --curl           print the request as a cURL command instead of sending it
+          --code LANGUAGE  print it as code: js, python, go or php
       -L, --follow         follow redirects
       -k, --insecure       take any certificate, for a server of your own
       -x, --proxy URL      go through a proxy: http://proxy:3128 or socks5://proxy:1080
           --http2          ask for HTTP/2
+          --no-cookies     neither send nor keep cookies
       -t, --timeout SEC    give up after this long (30)
       -b, --body           print only the body (the default when piped)
       -i, --include        print the status and headers too (the default in a terminal)
       -m, --markdown       print a web page as readable Markdown
           --links          print the links of a web page, one per line
-          --pick 'ul>li'   print only these parts: a.title@href, or article>(h2+.price+a@href)
+          --pick 'ul>li'   print only these parts of a page or of JSON: a.title@href, or items>(id+name)
+          --repeat N       send it N times and show how fast the answers came
+          --at-once N      with --repeat, how many at the same time (1)
           --junit FILE     with test, also write a report for a CI server
           --fail           exit with 4 or 5 for a 4xx or 5xx answer
       -h, --help           this text
@@ -63,9 +70,14 @@ pub struct Line {
     auth: str = ""
     save: str = ""
     curl: bool = false
+    code: str = ""
+    repeat: u64 = 0
+    wide: u64 = 1
     follow: bool = false
     any: bool = false
     two: bool = false
+    no_cookies: bool = false
+    clear: bool = false
     proxy: str = ""
     timeout_s: u64 = 30
     body: bool = false
@@ -101,7 +113,7 @@ pub fn read(args: Vec<str>) -> Line fails { curlew.request.Problem } {
 
 priv fn takes_value(option: str) -> bool {
     match option {
-        "-g" | "--graphql" | "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" | "-x" | "--proxy" | "--pick" => true,
+        "-g" | "--graphql" | "-d" | "--data" | "-e" | "--env" | "--var" | "--bearer" | "--basic" | "--save" | "--junit" | "-t" | "--timeout" | "-x" | "--proxy" | "--pick" | "--repeat" | "--at-once" | "--code" => true,
         _ => false,
     }
 }
@@ -113,6 +125,8 @@ priv fn set_switch(mut l: Line, option: str) fails { curlew.request.Problem } {
         "-L" | "--follow" => l.follow = true,
         "-k" | "--insecure" => l.any = true,
         "--http2" => l.two = true,
+        "--no-cookies" => l.no_cookies = true,
+        "--clear" => l.clear = true,
         "-b" | "--body" => l.body = true,
         "-i" | "--include" => l.include = true,
         "-m" | "--markdown" => l.readable = true,
@@ -137,6 +151,16 @@ priv fn set_value(mut l: Line, option: str, value: str) fails { curlew.request.P
         "--bearer" => l.auth = "Bearer $value",
         "--basic" => l.auth = curlew.curl.basic(value),
         "--save" => l.save = value.clone(),
+        "--repeat" | "--at-once" => {
+            let n: Option<u64> = try std.text.parse_u64(value)
+            let most = if option == "--repeat" { curlew.repeat.MOST } else { curlew.repeat.MOST_AT_ONCE }
+            if n is .Some(n) && n > 0 && n <= most { if option == "--repeat" { l.repeat = n } else { l.wide = n } } else { fail curlew.request.problem("$option takes a number from 1 to $most") }
+        }
+        "--code" => {
+            let low = curlew.request.lower(value)
+            l.code = match low { "javascript" | "node" => "js", "py" => "python", "golang" => "go", _ => low }
+            if curlew.curl.LANGUAGES.find_index({ one => one == l.code }).is_none() { fail curlew.request.problem("--code knows js, python, go and php, but not $value") }
+        }
         "--pick" => l.pick = value.clone(),
         "-x" | "--proxy" => l.proxy = value.clone(),
         "--junit" => l.junit = value.clone(),

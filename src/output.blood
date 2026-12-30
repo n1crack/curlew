@@ -58,6 +58,10 @@ priv fn laid_out(raw: [u8]) -> Option<std.bytes.Bytes> {
 /// In a pipe, the body is written exactly as the server sent it.
 pub fn write(a: curlew.send.Answer, v: View) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if v.head && !std.sys.Stdio.write_out_or_broken_pipe(head(a, v.tty))? { return }
+    if v.links && a.is_page() && curlew.readable.links(a.body, a.url).trim().is_empty() {
+        std.sys.Stdio.eprintln("curlew: The page has no links")
+        return
+    }
     if (v.readable || v.links) && a.is_page() {
         let text = std.bytes.of_str("${if v.links { curlew.readable.links(a.body, a.url) } else { curlew.readable.markdown(a.body, a.url) }}\n")
         let _ = if v.tty { std.sys.Stdio.write_out_or_broken_pipe(curlew.paint.safe(text))? } else { std.sys.Stdio.write_out_or_broken_pipe(text)? }

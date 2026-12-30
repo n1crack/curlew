@@ -5,7 +5,7 @@
 
 Covers what the unit tests can't: sockets, pipes, a terminal, exit codes and the MCP session.
 """
-import pathlib, gzip, http.server, json, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, unittest, xml.etree.ElementTree
+import base64, hashlib, pathlib, gzip, http.server, json, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, xml.etree.ElementTree
 
 try: import pty
 except ImportError: pty = None  # Windows; tests/win.py looks at the window there
@@ -13,6 +13,7 @@ except ImportError: pty = None  # Windows; tests/win.py looks at the window ther
 import sockets
 from screen import Screen
 
+CODES, ASKED = {}, []
 PROGRAM = os.path.abspath(sys.argv.pop(1)) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.abspath("curlew")
 BIG = bytes(range(256)) * 4096 * 20  # 20 MB
 
@@ -29,6 +30,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try: self.wfile.write(body)
         except ConnectionError: self.close_connection = True  # One test hangs up on purpose
 
+    def give(self, status, body):
+        self.send_response(status); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
     def answer(self):
         sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = self.path.split("?")[0].replace("http://a.test", "")
@@ -43,6 +47,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try: return sockets.talk(read, self.wfile.write, Handler.said)
             except ConnectionError: return
             finally: Handler.left = time.time()
+        if path == "/login":
+            Handler.logins = getattr(Handler, "logins", 0) + 1
+            return self.reply(200, json.dumps({"data": {"token": f"t{Handler.logins}", "user": json.loads(sent)["user"]}}).encode(), Content_Type="application/json")
+        if path == "/id/.well-known/openid-configuration":
+            at = f"http://{self.headers['Host']}/id"
+            return self.give(200, json.dumps({"authorization_endpoint": at + "/authorize", "token_endpoint": at + "/token", "device_authorization_endpoint": at + "/device"}).encode())
+        if path == "/id/authorize":  # a person who always says yes
+            q = dict(urllib.parse.parse_qsl(self.path.split("?")[1]))
+            CODES["c1"] = q["code_challenge"]
+            self.send_response(302); self.send_header("Location", f"{q['redirect_uri']}?code=c1&state={q['state']}"); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if path in ("/id/token", "/id/device"):
+            q = dict(urllib.parse.parse_qsl(sent.decode()))
+            ASKED.append(q.get("grant_type", "device"))
+            if path == "/id/device": return self.give(200, json.dumps({"device_code": "d", "user_code": "AB-12", "verification_uri": f"http://{self.headers['Host']}/page", "interval": 1}).encode())
+            if q["grant_type"] == "authorization_code" and (q["code"] != "c1" or base64.urlsafe_b64encode(hashlib.sha256(q["code_verifier"].encode()).digest()).rstrip(b"=").decode() != CODES["c1"]):
+                return self.give(400, b'{"error":"invalid_grant"}')
+            if q["grant_type"].endswith("device_code") and ASKED.count(q["grant_type"]) == 1: return self.give(400, b'{"error":"authorization_pending"}')
+            # The secret has to come in the header here
+            if q["grant_type"] == "client_credentials" and self.headers.get("Authorization") != "Basic " + base64.b64encode(b"me:s%2B1").decode(): return self.give(401, b'{"error":"invalid_client"}')
+            return self.give(200, json.dumps({"access_token": f"t{len(ASKED)}", "refresh_token": "r", "expires_in": 31 if len(ASKED) == 1 else 3600}).encode())
+        if path == "/cookies":  # sets what the query says and goes on to /echo
+            self.send_response(302); self.send_header("Location", "/echo")
+            for one in self.path.split("?")[1].split("&"): self.send_header("Set-Cookie", one.replace("%20", " "))
+            self.send_header("Content-Length", "0"); self.end_headers(); return
         if path == "/page": return self.reply(200, b"<title>T</title><nav>no</nav><main><h1>Hi</h1><p>One <b>two</b> <a href=/b>three</a></main>", Content_Type="text/html")
         if path == "/graphql":
             asked = json.loads(sent)
@@ -77,6 +105,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class Base(unittest.TestCase):
+    def wait_for(self, check, what):
+        for _ in range(300):
+            try:
+                got = check()
+                if got: return got
+            except (OSError, ValueError, IndexError): pass
+            time.sleep(0.01)
+        self.fail(f"Never happened: {what}")
+
     @classmethod
     def setUpClass(cls):
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -162,6 +199,125 @@ class Commands(Base):
         self.assertEqual((suite.get("tests"), suite.get("failures")), ("3", "1"))
         self.assertEqual([c.get("name") for c in suite if len(c)], ["bad"])
         self.run_it("test", "none", code=1)
+
+    def test_scripts_link_requests(self):
+        def put(name, text):
+            os.makedirs(os.path.dirname(f"{self.home}/requests/{name}"), exist_ok=True)
+            with open(f"{self.home}/requests/{name}.req", "w") as f: f.write(text)
+        put("auth/log in", f'POST {self.at}/login\n# After: token = body.data.token\n\n{{"user": "ada"}}\n')
+        put("me", f'GET {self.at}/echo\nAuthorization: Bearer {{{{token}}}}\n# Before: if expired(token): run auth/log in\n# Before: header X-Sign = hmac(token, "a")\n# After: expect body.headers["x-sign"] == hmac(token, "a")\n# After: say "hello " + body.method\n')
+        first = self.run_it("run", "me")
+        token = json.loads(first.stdout)["headers"]["authorization"]
+        self.assertRegex(token, "Bearer t[0-9]+")
+        self.assertEqual(first.stderr, b"hello GET\n")
+        # The token is there from now on, and only this user can read it
+        self.assertEqual(self.echo("run", "me")["headers"]["authorization"], token)
+        self.assertEqual(os.stat(self.home + "/values.env").st_mode & 0o77 if os.name != "nt" else 0, 0)
+        # With an environment it goes into that one's secret file
+        os.makedirs(self.home + "/env"); open(self.home + "/env/dev.env", "w").close()
+        self.assertNotEqual(self.echo("run", "me", "-e", "dev")["headers"]["authorization"], token)
+        with open(self.home + "/env/dev.secret.env") as f: self.assertIn("token = t", f.read())
+        # In a folder they go one after the other, in the order of the list
+        put("f/b", f"GET {self.at}/echo?made\n# After: made = body.path\n")
+        put("f/a", f"GET {self.at}/echo?a\n# After: expect made contains \"made\"\n")
+        with open(self.home + "/order", "w") as f: f.write("f/b\nf/a\n")
+        self.assertIn(b"2 of 2 good", self.run_it("run", "f/").stdout)
+        self.assertIn(b"in the script line: x = body.none", self.run_it(*self.with_line(put, "x = body.none"), code=1).stderr)
+        self.assertIn(b"Not as expected: status == 201", self.run_it(*self.with_line(put, "expect status == 201"), code=1).stderr)
+
+    def oauth(self, way, more=""):
+        with open(self.home + "/requests/me.req", "w") as f: f.write(f"GET http://127.0.0.1{self.at}/echo\n# OAuth: {way}\n# OAuth-Server: http://127.0.0.1{self.at}/id\n# OAuth-Client: me\n# OAuth-Scope: a b\n{more}")
+
+    def test_oauth_signs_in_and_renews(self):
+        os.makedirs(self.home + "/requests", exist_ok=True)
+        ASKED.clear()
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0)); port = free.getsockname()[1]
+        self.oauth("browser", f"# OAuth-Callback: http://127.0.0.1:{port}/cb\n")
+        self.assertIn(b"Sign in first", self.run_it("run", "me", code=1).stderr)
+        # A browser that follows the redirect, after a stranger tried
+        browser = self.home + "/browser"
+        with open(browser, "w") as f: f.write(f"#!/bin/sh\n(curl -s 'http://127.0.0.1:{port}/cb?code=x&state=y'; curl -sL \"$1\" > {self.home}/said) >/dev/null 2>&1 &\n")
+        os.chmod(browser, 0o755)
+        done = subprocess.run([PROGRAM, "login", "me"], env={**os.environ, "CURLEW_HOME": self.home, "BROWSER": browser}, capture_output=True, timeout=20)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.wait_for(lambda: "You are signed in" in pathlib.Path(self.home, "said").read_text(), "the page in the browser")
+        self.assertEqual(self.echo("run", "me")["headers"]["authorization"], "Bearer t1")
+        if os.name != "nt": self.assertEqual(os.stat(self.home + "/tokens").st_mode & 0o77, 0)
+        time.sleep(1.5)  # less than half a minute is left, so it's renewed
+        self.assertEqual(self.echo("run", "me")["headers"]["authorization"], "Bearer t2")
+        self.assertEqual(self.echo("run", "me")["headers"]["authorization"], "Bearer t2")
+        self.assertEqual(ASKED, ["authorization_code", "refresh_token"])
+        self.assertIn(b"Signed out", self.run_it("logout", "me").stderr)
+        self.run_it("run", "me", code=1)
+        # Without a person
+        self.oauth("client", "# OAuth-Secret: s+1\n")
+        self.assertEqual(self.echo("run", "me")["headers"]["authorization"], "Bearer t4")
+        # On another device
+        self.oauth("device")
+        done = subprocess.run([PROGRAM, "login", "me"], env={**os.environ, "CURLEW_HOME": self.home, "BROWSER": "true"}, capture_output=True, timeout=20)
+        self.assertIn(b"Enter the code AB-12", done.stderr)
+        self.assertEqual(self.echo("run", "me")["headers"]["authorization"], "Bearer t7")
+
+    def test_cookies_are_kept_and_sent(self):
+        self.assertEqual(self.echo(f"{self.at}/cookies?sid=s3cret;%20Path=/&b=2;%20Max-Age=100", "-L")["headers"]["cookie"], "sid=s3cret; b=2")
+        self.assertEqual(self.echo(f"{self.at}/echo")["headers"]["cookie"], "sid=s3cret; b=2")
+        self.assertEqual(self.echo(f"{self.at}/echo", "Cookie:sid=own")["headers"]["cookie"], "sid=own; b=2")
+        self.assertNotIn("cookie", self.echo(f"{self.at}/echo", "--no-cookies")["headers"])
+        self.assertNotIn("cookie", self.echo(f"127.0.0.1{self.at}/echo")["headers"])
+        if os.name != "nt": self.assertEqual(os.stat(self.home + "/cookies").st_mode & 0o77, 0)
+        out = self.run_it("cookies").stdout.decode()
+        self.assertIn("localhost/  sid  until cleared", out)
+        self.assertNotIn("s3cret", out)
+        # A request can do without, and a folder keeps what comes
+        self.run_it("import", "f/a", f"curl 'http://127.0.0.1{self.at}/cookies?c=3'")
+        self.run_it("import", "f/b", f"curl http://127.0.0.1{self.at}/echo")
+        with open(self.home + "/requests/f/b.req", "a") as f: f.write("# Cookies: off\n")
+        self.run_it("run", "f/")
+        self.assertNotIn("cookie", self.echo("run", "f/b")["headers"])
+        self.assertIn(b"  c  ", self.run_it("cookies", "127.0").stdout)
+        self.assertIn(b"3 cookies forgotten", self.run_it("cookies", "--clear").stderr)
+        self.assertEqual(self.run_it("cookies").stdout, b"No cookies\n")
+
+    def test_data_comes_out_of_json_and_code_runs(self):
+        self.assertEqual(self.run_it(f"{self.at}/echo?a=1", "X-A:7", "--pick", "headers>x-a").stdout, b"7\n")
+        self.assertEqual(self.run_it("GET", f"{self.at}/echo", "--pick", "headers>(host+accept)").stdout.decode(), f"localhost{self.at}\t*/*\n")
+        self.run_it(f"{self.at}/echo", "--pick", "nope", code=1)
+        # The code does what the request does
+        for language, program in (("js", ["node", "--input-type=module"]), ("php", ["php"])):
+            text = self.run_it("PUT", f"127.0.0.1{self.at}/echo?q=$x", "X-A:it's $1", "n=ş'\"", "--code", language).stdout
+            if not shutil.which(program[0]): continue
+            # A Windows PHP inside WSL doesn't always reach this server
+            if language == "php" and (subprocess.run(["php", "-r", "echo PHP_OS_FAMILY;"], capture_output=True).stdout == b"Windows") != (os.name == "nt"): continue
+            out = subprocess.run(program, input=text, capture_output=True, timeout=20).stdout.decode()
+            got = json.loads(out[out.index("{"):])
+            self.assertEqual((got["method"], got["path"], got["headers"]["x-a"], json.loads(got["body"])), ("PUT", "/echo?q=$x", "it's $1", {"n": "ş'\""}), language)
+        self.assertIn(b"requests.request(", self.run_it("x.dev", "--code", "python").stdout)
+        self.assertIn(b"http.NewRequest(", self.run_it("x.dev", "--code", "go").stdout)
+        self.run_it("x.dev", "--code", "cobol", code=1)
+
+    def test_two_answers_are_compared(self):
+        self.run_it("diff", f"{self.at}/echo?a=1", f"{self.at}/echo?a=1")
+        done = self.run_it("diff", f"{self.at}/echo?a=1", f"{self.at}/echo?a=2", code=1)
+        self.assertIn(b'-   "path": "/echo?a=1"', done.stdout)
+        self.assertIn(b'+   "path": "/echo?a=2"', done.stdout)
+        # The same request in two environments
+        self.run_it("GET", f"{self.at}/echo?at={{{{where}}}}", "--save", "place")
+        os.makedirs(self.home + "/env", exist_ok=True)
+        for one in ("dev", "prod"):
+            with open(f"{self.home}/env/{one}.env", "w") as f: f.write(f"where = {one}\n")
+        self.assertIn(b"at=prod", self.run_it("diff", "place@dev", "place@prod", code=1).stdout)
+
+    def test_a_request_is_repeated(self):
+        out = self.run_it(f"{self.at}/echo", "--repeat", "40", "--at-once", "4").stdout.decode()
+        self.assertRegex(out, r"^40 requests in .*, 4 at once, \d+ a second")
+        for word in ("  200         40", "half under", "slowest", "█"): self.assertIn(word, out)
+        self.run_it("127.0.0.1:1", "--repeat", "3", code=1)
+        self.run_it("x.dev", "--repeat", "0", code=1)
+
+    def with_line(self, put, line):
+        put("one", f"GET {self.at}/echo\n# After: {line}\n")
+        return ["run", "one"]
 
     def test_other_files_come_in(self):
         with open(self.home + "/api.yaml", "w") as f: f.write(f"openapi: 3.0.0\ninfo:\n  title: Yam\nservers:\n  - url: http://127.0.0.1{self.at}\npaths:\n  /echo:\n    get:\n      summary: hello\n")
@@ -277,7 +433,7 @@ class Commands(Base):
         self.assertEqual(self.run_it(self.at + "/page", "--pick", "main>(h1+a@href)").stdout.decode(), f"Hi\thttp://localhost{self.at}/b\n")
         self.run_it(self.at + "/page", "--pick", "p {{tag}}", "--save", "scrape")
         self.assertEqual(self.run_it("run", "scrape", "--var", "tag=b").stdout, b"two\n")
-        self.assertIn(b"Nothing on the page", self.run_it(self.at + "/page", "--pick", "h5", code=1).stderr)
+        self.assertIn(b"Nothing in the answer", self.run_it(self.at + "/page", "--pick", "h5", code=1).stderr)
         self.assertIn(b"Can't read this", self.run_it(self.at + "/page", "--pick", "a>>b", code=1).stderr)
 
     def test_stdin_body(self):
@@ -356,15 +512,6 @@ class Window(Base):
         self.addCleanup(s.close)
         s.settle()
         return s
-
-    def wait_for(self, check, what):
-        for _ in range(300):
-            try:
-                got = check()
-                if got: return got
-            except (OSError, ValueError, IndexError): pass
-            time.sleep(0.01)
-        self.fail(f"Never happened: {what}")
 
     def saved(self, name):
         with open(f"{self.home}/requests/{name}.req") as f: return f.read()
@@ -746,6 +893,36 @@ class Window(Base):
         s.press("Ctrl", "Shift", "s")
         s.type("made\n")
         self.wait_for(lambda: self.saved("made") == f'POST 127.0.0.1{self.at}/echo?q=1\nX-A: 7\nAuthorization: Bearer secret\n\n{{"n": 1}}\n', "all four parts in the file")
+
+    def test_window_keeps_cookies(self):
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/cookies?sid=1;Path=/\n")
+        self.wait_for(lambda: '"sid"' in open(self.home + "/cookies").read(), "the cookie in the file")
+        s.press("Alt", "o")
+        s.type("127")
+        s.settle()
+        s.press("Escape")
+        s.press("Escape")
+        s.press("Ctrl", "Enter")
+        self.wait_for(lambda: self.run_it("history").stdout.count(b"\n") >= 2, "the second request")
+        s.press("Ctrl", "Shift", "b")
+        self.assertIn('"cookie": "sid=1"', s.copied())
+
+    def test_window_runs_a_script(self):
+        os.remove(self.home + "/window")
+        self.run_it("import", "login", f"curl http://127.0.0.1{self.at}/login -d '{{\"user\": \"ada\"}}'")
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/echo")
+        s.press("Alt", "k")
+        s.type("who = body.path\n")
+        s.press("Alt", "k")
+        s.type("run lo")
+        s.press("Tab")
+        s.press("Ctrl", "Enter")
+        self.wait_for(lambda: "who = /echo" in open(self.home + "/values.env").read(), "the value in the file")
+        s.press("Ctrl", "Shift", "s")
+        s.type("made\n")
+        self.wait_for(lambda: self.saved("made") == f"GET 127.0.0.1{self.at}/echo\n# After: who = body.path\n# After: run login\n", "the script in the file")
 
     def test_window_makes_an_environment_and_uses_it(self):
         s = self.window()

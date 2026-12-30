@@ -33,7 +33,7 @@ priv fn App.pick_trouble(a: App) -> str {
 
 /// Shows the box and puts the caret in it.
 pub fn App.to_pick(mut a: App) {
-    if !(a.state is .Answered) || !a.answer.is_page() { return a.say("Only a web page has data to pick. Send the request first") }
+    if !(a.state is .Answered) || (!a.answer.is_page() && !a.answer.is_json()) { return a.say("Only JSON or a web page has data to pick. Send the request first") }
     if a.asks() { a.turn_half(false) }
     let there = a.view_now() == 5 && a.picker.text.trim() == a.picks()
     a.focus(.Pick)
@@ -106,13 +106,13 @@ pub fn App.draw_pick(a: App, mut c: Canvas, t: Theme) {
         c.outline(b, 5, 1, if !a.pick_trouble().is_empty() { t.orange } else if live { t.focus } else { t.edge })
         let old = within(mut c, b.inset(2))
         let room = std.num.max((b.w - 24) / CELL, 1).to_u64()
-        a.draw_line(mut c, t, b.x + 12, b.y + 5, a.picker, c.cut(.Mono, "Emmet or CSS, like ul>li.item", b.w - 24), room, a.pick_left(), live, pick_spans(a.picker.text, t))
+        a.draw_line(mut c, t, b.x + 12, b.y + 5, a.picker, c.cut(.Mono, if a.answer.is_json() { "Like items>name, or items>(id+name)" } else { "Emmet or CSS, like ul>li.item" }, b.w - 24), room, a.pick_left(), live, pick_spans(a.picker.text, t))
         c.clip = old
     }
     let body = a.layout().body
     if !a.shown.is_empty() || body.meet(c.clip).is_empty() { return }
     if !a.picker.text.trim().is_empty() {
-        let _ = c.text(.Text, body.x + 20, body.y + 8, if a.pick_trouble().is_empty() { "Nothing on this page matches" } else { "It isn't complete yet" }, t.muted)
+        let _ = c.text(.Text, body.x + 20, body.y + 8, if a.pick_trouble().is_empty() { "Nothing here matches" } else { "It isn't complete yet" }, t.muted)
         return
     }
     let old = within(mut c, body.inset(2))

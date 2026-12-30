@@ -1,4 +1,4 @@
-/// The history in a tab of its own: what this window, a terminal and an agent sent, with a box that looks in it.
+/// The history as a page: what this window, a terminal and an agent sent, with a box that looks in it.
 namespace curlew.window
 
 priv const PAST_H: i64 = 28
@@ -19,9 +19,31 @@ pub fn App.past_box(a: App) -> Rect {
     rect(r.x + 12, r.y + 10, std.num.min(r.w - 100, 420), 32)
 }
 
-pub fn App.past_clear(a: App) -> Rect {
+/// Where a page has the button that empties it.
+pub fn App.page_clear(a: App) -> Rect {
     let r = a.layout().card
-    if a.history.is_empty() { Rect {} } else { rect(r.x + r.w - 70, r.y + 13, 58, 26) }
+    rect(r.x + r.w - 70, r.y + 13, 58, 26)
+}
+
+pub fn App.past_clear(a: App) -> Rect { if a.history.is_empty() { Rect {} } else { a.page_clear() } }
+
+pub fn App.draw_clear(a: App, mut c: Canvas, t: Theme, z: Zone) {
+    let r = a.page_clear()
+    if a.hover == z { c.round(r, 4, t.select) }
+    let _ = c.text(.Text, r.x + (r.w - c.width(.Text, "Clear")) / 2, r.y + 3, "Clear", if a.hover == z { t.text } else { t.muted })
+}
+
+/// The box that looks in a page.
+pub fn App.draw_seek(a: App, mut c: Canvas, t: Theme, hint: str) {
+    let b = a.past_box()
+    c.round(b, 5, t.desk)
+    c.outline(b, 5, 1, t.edge)
+    let room = std.num.max((b.w - 24) / CELL, 1).to_u64()
+    let col = std.text.char_count(a.seek.text[..a.seek.caret])
+    let old = c.clip
+    c.clip = old.meet(b.inset(2))
+    a.draw_line(mut c, t, b.x + 12, b.y + 5, a.seek, hint, room, if col > room { col - room } else { 0 }, a.list.is_none(), [])
+    c.clip = old
 }
 
 pub fn App.past_zone(a: App, x: i64, y: i64) -> Zone {
@@ -45,16 +67,19 @@ pub fn App.past_wheel(mut a: App, by: i64) {
 pub fn App.open_past(mut a: App, i: u64) {
     if i >= a.history.len() { return }
     if a.page == .History {
-        a.past = a.history[i].at.clone()
-        let old = a.tabs.find_index({ t => t.page == .Request && t.name.is_empty() && !t.past.is_empty() && !t.changed && !(t.state is .Sending) })
-        if old is .Some(n) && n != a.tab { a.turn_to(n) }
+        let old = [n for n in 0..a.tabs.len() if n != a.tab && a.tabs[n].name.is_empty() && !a.tabs[n].past.is_empty() && !a.tabs[n].changed && !(a.tabs[n].state is .Sending)]
+        a.leave_page()
+        if !old.is_empty() && !a.is_spare() { a.turn_to(old[0]) }
     }
     a.again(i)
 }
 
+/// The row that is chosen: at first the one that the tab shows.
+priv fn App.past_now(a: App) -> str { if a.found_at.is_empty() { a.past.clone() } else { a.found_at.clone() } }
+
 pub fn App.past_key(mut a: App, k: Key, m: Mods) {
     let rows = a.past_rows()
-    let here = rows.find_index({ i => a.history[i].at == a.past })
+    let here = rows.find_index({ i => a.history[i].at == a.past_now() })
     let room = a.past_room()
     let to = match k {
         .Escape => {
@@ -79,7 +104,7 @@ pub fn App.past_key(mut a: App, k: Key, m: Mods) {
     a.touch(a.layout().card)
     if rows.is_empty() { return }
     let to = std.num.min(to, rows.len() - 1)
-    a.past = a.history[rows[to]].at.clone()
+    a.found_at = a.history[rows[to]].at.clone()
     // The row stays in view
     if to < a.past_top { a.past_top = to } else if to >= a.past_top + room { a.past_top = to + 1 - room }
 }
@@ -95,20 +120,8 @@ pub fn App.draw_past(a: App, mut c: Canvas, t: Theme) {
     if r.meet(c.clip).is_empty() { return }
     c.round(r, 6, t.paper)
     c.outline(r, 6, 1, t.line)
-    let b = a.past_box()
-    c.round(b, 5, t.desk)
-    c.outline(b, 5, 1, t.edge)
-    let room = std.num.max((b.w - 24) / CELL, 1).to_u64()
-    let col = std.text.char_count(a.seek.text[..a.seek.caret])
-    let old = c.clip
-    c.clip = old.meet(b.inset(2))
-    a.draw_line(mut c, t, b.x + 12, b.y + 5, a.seek, "Search: an address, POST, 404, agent", room, if col > room { col - room } else { 0 }, a.list.is_none(), [])
-    c.clip = old
-    let clear = a.past_clear()
-    if !clear.is_empty() {
-        if a.hover == .Forget { c.round(clear, 4, t.select) }
-        let _ = c.text(.Text, clear.x + (clear.w - c.width(.Text, "Clear")) / 2, clear.y + 3, "Clear", if a.hover == .Forget { t.text } else { t.muted })
-    }
+    a.draw_seek(mut c, t, "Search: an address, POST, 404, agent")
+    if !a.history.is_empty() { a.draw_clear(mut c, t, .Forget) }
     let rows = a.past_rows()
     let top = r.y + PAST_TOP
     if rows.is_empty() { let _ = c.text(.Text, r.x + 24, top + 6, if a.history.is_empty() { "Nothing sent yet" } else { "Nothing matches" }, t.muted) }
@@ -119,7 +132,7 @@ pub fn App.draw_past(a: App, mut c: Canvas, t: Theme) {
     for n in from..std.num.min(rows.len(), from + a.past_room()) {
         let e = a.history[rows[n]].clone()
         let y = top + (n - from).to_i64() * PAST_H
-        let on = e.at == a.past
+        let on = e.at == a.past_now()
         if on || a.hover == .Past(rows[n]) { c.round(rect(r.x + 8, y, r.w - 16, PAST_H), 4, t.select) }
         a.draw_sender(mut c, t, r.x + 18, y + 6, e.by)
         let _ = c.text(.Small, r.x + 44, y + 6, e.method, t.method(e.method))
@@ -139,12 +152,12 @@ pub fn App.draw_past(a: App, mut c: Canvas, t: Theme) {
     }
 }
 
-test "the history is a tab that finds, and opens rows beside it" {
+test "the history finds, and opens rows beside the tab" {
     let a = App { w: 1200, h: 760 }
     a.show("a", curlew.request.Request { url: "x.dev/a" })
     a.history = [curlew.store.Entry { at: "${9 - i}", method: if i == 2 { "POST" } else { "GET" }, url: "x.dev/$i", status: 200, ms: 1, bytes: 2, by: if i == 3 { "mcp" } else { "window" } } for i in 0u64..5]
     a.run(.History)
-    assert a.page == .History && a.tab_count() == 2 && a.past_rows().len() == 5
+    assert a.page == .History && a.tab_count() == 1 && a.past_rows().len() == 5
     a.key(.Text("post"), Mods {})
     assert a.past_rows() == [2]
     a.key(.Escape, Mods {})
@@ -157,12 +170,12 @@ test "the history is a tab that finds, and opens rows beside it" {
         a.pressed(row.x + 200, row.y + PAST_TOP + i * PAST_H + 5, 1, Mods {})
         a.released()
         // Both take the same tab
-        assert a.page == .Request && a.tab_count() == 3 && a.address() == "x.dev/$i"
+        assert a.page == .Request && a.tab_count() == 2 && a.address() == "x.dev/$i"
     }
     a.run(.History)
     a.key(.Up, Mods {})
     a.key(.Enter, Mods {})
-    assert a.address() == "x.dev/3" && a.tab_count() == 3
+    assert a.address() == "x.dev/3" && a.tab_count() == 2
     a.run(.History)
     a.run(.History)
     assert a.page == .Request && a.tab_count() == 2

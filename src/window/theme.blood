@@ -95,6 +95,39 @@ pub fn var_spans(line: str, t: Theme) -> Vec<Span> {
     out
 }
 
+/// A line of a script: texts, numbers, what starts it, and functions.
+pub fn script_spans(line: str, t: Theme) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let i: u64 = 0
+    let start = true
+    while i < line.len() {
+        let c = line.byte(i)
+        let from = i
+        i += 1
+        if c == '"' || c == '\'' {
+            while i < line.len() && line.byte(i) != c { i += if line.byte(i) == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, line.len())
+            out.push(Span { from, to: i, color: t.green })
+        } else if c == '{' && line[i..].starts_with("{") {
+            i = std.num.min((line.find_from("}}", from) ?? line.len()) + 2, line.len())
+            out.push(Span { from, to: i, color: t.accent_text })
+        } else if c >= '0' && c <= '9' {
+            while i < line.len() && ((line.byte(i) >= '0' && line.byte(i) <= '9') || line.byte(i) == '.') { i += 1 }
+            out.push(Span { from, to: i, color: t.accent_text })
+        } else if curlew.script.is_word(if c < 0x80 { line[from..i] } else { "a" }) {
+            while i < line.len() && (line.byte(i) >= 0x80 || curlew.script.is_word("a${line[i..i + 1]}")) { i += 1 }
+            let word = line[from..i].clone()
+            let after_dot = from > 0 && line.byte(from - 1) == '.'
+            let first = start && (word == "if" || word == "run" || word == "expect" || word == "say" || word == "header")
+            if first || (!after_dot && (word == "and" || word == "or" || word == "not" || word == "contains")) { out.push(Span { from, to: i, color: t.accent_text }) } else if i < line.len() && line.byte(i) == '(' { out.push(Span { from, to: i, color: t.sky }) }
+            start = false
+            // The rest is a name
+            if first && word == "run" { return out }
+        } else if c == ':' { start = true }
+    }
+    out
+}
+
 /// A header line: the name, then the colon.
 pub fn head_spans(line: str, t: Theme) -> Vec<Span> {
     let pick = "${curlew.pick.LINE}:"

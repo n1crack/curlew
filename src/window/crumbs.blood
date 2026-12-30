@@ -1,0 +1,128 @@
+/// The cookies as a page: who set them, how long they stay, and a cross to take one away.
+namespace curlew.window
+
+priv const CRUMB_H: i64 = 30
+priv const CRUMB_TOP: i64 = 52
+
+/// The cookies that have what is typed in the box, by host and name.
+priv fn App.crumb_rows(a: App) -> Vec<u64> {
+    let q = curlew.request.lower(a.seek.text.trim())
+    let out = [i for i in 0..a.cookies.len() if q.is_empty() || fits("${a.cookies[i].host} ${a.cookies[i].name}", q)]
+    out.sort_by_key({ i => "${a.cookies[i].host} ${a.cookies[i].name}" })
+    out
+}
+
+priv fn App.crumb_room(a: App) -> u64 { std.num.max((a.layout().card.h - CRUMB_TOP - 6) / CRUMB_H, 1).to_u64() }
+
+priv fn App.crumb_from(a: App, rows: u64) -> u64 { std.num.min(a.past_top, rows - std.num.min(rows, a.crumb_room())) }
+
+priv fn App.crumb_row(a: App, at: u64) -> Rect {
+    let r = a.layout().card
+    rect(r.x + 8, r.y + CRUMB_TOP + at.to_i64() * CRUMB_H, r.w - 16, CRUMB_H)
+}
+
+pub fn App.crumb_zone(a: App, x: i64, y: i64) -> Zone {
+    if a.past_box().has(x, y) { return .Seek }
+    if a.page_clear().has(x, y) { return .CrumbsOut }
+    let rows = a.crumb_rows()
+    let from = a.crumb_from(rows.len())
+    for n in from..std.num.min(rows.len(), from + a.crumb_room()) {
+        let r = a.crumb_row(n - from)
+        if r.has(x, y) { return if x > r.x + r.w - 34 { .CrumbDrop(rows[n]) } else { .Crumb(rows[n]) } }
+    }
+    .Panel
+}
+
+pub fn App.crumb_wheel(mut a: App, by: i64) {
+    let rows = a.crumb_rows().len()
+    a.past_top = std.num.max(0, a.crumb_from(rows).to_i64() + by).to_u64()
+    a.past_top = a.crumb_from(rows)
+    a.touch(a.layout().card)
+}
+
+pub fn App.crumb_key(mut a: App, k: Key, m: Mods) {
+    if k == .Escape {
+        if a.seek.text.is_empty() { return a.leave_page() }
+        a.seek = Edit {}
+        return a.touch(a.layout().card)
+    }
+    if edit_key(mut a.seek, k, m) { a.past_top = 0 }
+    a.touch(a.layout().card)
+}
+
+pub fn App.drop_crumb(mut a: App, i: u64) {
+    let _ = a.cookies.remove(i) catch { std.NotFound { .. } => return }
+    a.effects.push(.Cookies)
+    a.touch(a.layout().card)
+}
+
+/// All of them, or those that are found.
+pub fn App.drop_crumbs(mut a: App) {
+    let rows = a.crumb_rows()
+    if rows.is_empty() { return }
+    a.cookies = [a.cookies[i].clone() for i in 0..a.cookies.len() if !rows.contains(i)]
+    a.seek = Edit {}
+    a.effects.push(.Cookies)
+    a.say("${rows.len()} cookie${if rows.len() == 1 { " is" } else { "s are" }} gone")
+    a.touch_all()
+}
+
+/// How long a cookie still stays.
+priv fn stays(until: i64, wall: i64) -> str {
+    if until == 0 { return "until cleared" }
+    let s = until - wall / 1_000_000_000
+    if s < 60 { "less than a minute" } else if s < 7200 { "${s / 60} minutes" } else if s < 172_800 { "${s / 3600} hours" } else { "${s / 86_400} days" }
+}
+
+pub fn App.draw_crumbs(a: App, mut c: Canvas, t: Theme) {
+    let r = a.layout().card
+    if r.meet(c.clip).is_empty() { return }
+    c.round(r, 6, t.paper)
+    c.outline(r, 6, 1, t.line)
+    a.draw_seek(mut c, t, "Search: a site or a name")
+    let rows = a.crumb_rows()
+    if !rows.is_empty() { a.draw_clear(mut c, t, .CrumbsOut) }
+    if rows.is_empty() { let _ = c.text(.Text, r.x + 24, r.y + CRUMB_TOP + 6, if a.cookies.is_empty() { "No cookies yet. What a server asks to keep shows up here, and goes along the next time" } else { "Nothing matches" }, t.muted) }
+    let from = a.crumb_from(rows.len())
+    let wide = r.w >= 640
+    for n in from..std.num.min(rows.len(), from + a.crumb_room()) {
+        let i = rows[n]
+        let one = a.cookies[i].clone()
+        let b = a.crumb_row(n - from)
+        let over = a.hover == .Crumb(i) || a.hover == .CrumbDrop(i)
+        if over { c.round(b, 4, t.select) }
+        // A site is named once
+        let same = n > from && a.cookies[rows[n - 1]].host == one.host
+        let first = std.num.max(b.w * 30 / 100, 120)
+        if !same { let _ = c.text(.Text, b.x + 14, b.y + 5, c.cut(.Text, one.host, first - 24), t.text) }
+        let name = c.cut(.Mono, one.name, b.w * 25 / 100)
+        let x = c.text(.Mono, b.x + first, b.y + 4, name, t.sky) + 14
+        let right = b.x + b.w - 40
+        let word = if wide { stays(one.until, a.wall) } else { "" }
+        let _ = c.text(.Small, right - c.width(.Small, word), b.y + 7, word, t.muted)
+        // The value only shows where somebody points at it
+        let _ = c.text(.Mono, x, b.y + 4, c.cut(.Mono, if over { one.value } else { "••••••" }, right - c.width(.Small, word) - 16 - x), t.muted)
+        if over { cross(mut c, b.x + b.w - 22, b.y + 12, if a.hover == .CrumbDrop(i) { t.red } else { t.muted }) }
+    }
+}
+
+test "cookies are found, copied and taken away" {
+    let a = App { w: 1200, h: 760, cookies: [curlew.cookies.Cookie { name: n.0.clone(), value: "v", host: n.1.clone() } for n in [("b", "x.dev"), ("a", "x.dev"), ("c", "api.y.dev")]] }
+    a.run(.Cookies)
+    assert a.page == .Cookies && a.crumb_rows() == [2, 1, 0]
+    let r = a.crumb_row(1)
+    a.pressed(r.x + 30, r.y + 5, 1, Mods {})
+    a.released()
+    assert a.effects.find_index({ e => e is .Clip(_) }).is_some()
+    a.pressed(r.x + r.w - 10, r.y + 5, 1, Mods {})
+    a.released()
+    assert a.cookies.len() == 2 && a.cookies.find_index({ c => c.name == "a" }).is_none()
+    a.key(.Text("y.d"), Mods {})
+    assert a.crumb_rows().len() == 1
+    let b = a.page_clear()
+    a.pressed(b.x + 5, b.y + 5, 1, Mods {})
+    a.released()
+    assert a.cookies.len() == 1 && a.cookies[0].host == "x.dev" && a.seek.text.is_empty()
+    a.key(.Escape, Mods {})
+    assert a.page == .Request
+}

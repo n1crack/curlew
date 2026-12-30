@@ -33,9 +33,19 @@ pub fn trouble_in(text: str, known: Vec<str>, env: str) -> Option<(u64, str)> {
     let at = std.num.min(end + 1, text.len())
     let rest = text[at..].clone()
     let (heads, body) = parts_of(rest)
+    let sets = false
     for line in heads.lines() {
         let l = line.trim()
-        if !l.is_empty() && !l.starts_with("#") {
+        if l.starts_with("#") {
+            let colon = l.find(":") ?? l.len()
+            let name = curlew.request.lower(line.trim().replace(" ", ""))
+            if (name.starts_with("#before:") || name.starts_with("#after:")) && colon + 1 < l.len() {
+                let bad = curlew.script.trouble(l[colon + 1..].clone())
+                if !bad.is_empty() { return .Some((at, "$bad: ${l[colon + 1..].trim()}")) }
+                // What it sets, or what the request that it runs sets, has a value by then
+                if name.starts_with("#before:") { sets = true }
+            }
+        } else if !l.is_empty() {
             let colon = l.find(":") catch { std.NotFound {} => return .Some((at, "A header is Name: value")) }
             let name = l[..colon].trim()
             if name.is_empty() || name.contains(" ") { return .Some((at, "A header's name is one word")) }
@@ -52,6 +62,7 @@ pub fn trouble_in(text: str, known: Vec<str>, env: str) -> Option<(u64, str)> {
         }
     }
     if first.1.is_empty() && !rest.trim().is_empty() { return .Some((0, "The address is missing")) }
+    if sets { return .None }
     for v in vars_in(text) {
         // What is switched off needs no value
         if v.0 < text.len() - body.len() && text[(text[..v.0].rfind("\n") ?? 0)..].trim().starts_with("#") { continue }
@@ -201,6 +212,7 @@ test "what is wrong is found, and where" {
     assert trouble_in("hello", known, "") is .Some((0, _))
     assert trouble_in("GET x\nA: 1\nAccept", known, "") is .Some((11, _))
     assert trouble_in("GET x\nAccept:\n\nhi", known, "") is .Some((6, _))
+    assert trouble_in("GET x/{{m}}\n# Before: run a", known, "").is_none() && trouble_in("GET x\n# After: a =", known, "") is .Some((6, _))
     let .Some(bad) = trouble_in("POST x\n\n{\"a\": }", known, "") else { assert false; return }
     assert bad.0 == 14
     assert trouble_in("POST x\n\n{\"a\": 1", known, "").is_some()

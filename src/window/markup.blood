@@ -3,7 +3,7 @@
 namespace curlew.window
 
 @derive(Copy, Eq)
-pub enum Ink { Quiet, Tag, Attribute, Text, Number, Word }
+pub enum Ink { Quiet, Tag, Attribute, Text, Number, Word, Gone }
 
 /// A coloured part of the answer, in bytes.
 @derive(Copy)
@@ -15,7 +15,7 @@ pub const MOST_MARKED: u64 = 4_194_304
 priv const WORDS: [str; 22] = ["var", "let", "const", "function", "return", "if", "else", "for", "while", "new", "true", "false", "null", "this", "typeof", "void", "try", "catch", "throw", "async", "await", "undefined"]
 
 pub fn Theme.ink(t: Theme, ink: Ink) -> u32 {
-    match ink { .Quiet => t.muted, .Tag => t.sky, .Attribute | .Number => t.accent_text, .Text => t.green, .Word => t.violet }
+    match ink { .Quiet => t.muted, .Tag => t.sky, .Attribute | .Number => t.accent_text, .Text => t.green, .Word => t.violet, .Gone => t.red }
 }
 
 priv fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
@@ -158,6 +158,17 @@ pub fn marks_in_columns(text: str) -> Vec<Mark> {
         if odd { mark(mut out, from, i, .Tag) }
         odd = c == '\t' && !odd
         from = i + 1
+    }
+    out
+}
+
+/// What is gone and what is new in a comparison.
+pub fn marks_in_changes(text: str) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let at: u64 = 0
+    for line in text.lines() {
+        if line.starts_with("-") { mark(mut out, at, at + line.len(), .Gone) } else if line.starts_with("+") { mark(mut out, at, at + line.len(), .Text) } else if line.starts_with("  … ") { mark(mut out, at, at + line.len(), .Quiet) }
+        at += line.len() + 1
     }
     out
 }

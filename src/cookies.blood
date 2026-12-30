@@ -1,0 +1,174 @@
+/// Cookies: what servers ask to be sent back, and to whom (RFC 6265).
+namespace curlew.cookies
+
+@derive(std.Json)
+pub struct Cookie {
+    name: str
+    value: str
+    /// The host, or the domain when `wide`: then it's for all hosts in it.
+    host: str
+    wide: bool = false
+    path: str = "/"
+    secure: bool = false
+    /// In seconds since 1970; 0 when the server didn't say. Such a cookie stays until it's cleared.
+    until: i64 = 0
+}
+
+/// The most that are kept, and the longest one.
+priv const MOST: u64 = 1000
+priv const LONGEST: u64 = 8192
+
+/// Scheme, host and path of an address.
+priv fn place(url: str) -> Option<(bool, str, str)> {
+    let u = http.parse_url(url) catch { http.BadUrl { .. } => return .None }
+    let rest = url[(url.find("://") ?? 0) + 3..].clone()
+    let end = std.num.min(rest.find("?") ?? rest.len(), rest.find("#") ?? rest.len())
+    let slash = std.num.min(rest.find("/") ?? rest.len(), end)
+    .Some((u.scheme is .Https || curlew.request.lower(url[..4]).starts_with("wss"), curlew.request.lower(u.host), if slash == end { "/" } else { rest[slash..end].clone() }))
+}
+
+/// Endings under which anybody can have a name, like `com` and `co.uk`. A cookie for all of those would reach strangers.
+/// ponytail: the usual shapes, not the whole public list, which is larger than this program's budget
+priv fn is_public(domain: str) -> bool {
+    let parts = domain.split(".")
+    if parts.len() < 2 { return true }
+    if parts.len() == 2 && parts[1].len() == 2 && " com co net org gov edu ac mil gen web bel pol or ne go k12 av dr info biz tv ltd plc me sch nhs police ".contains(" ${parts[0]} ") { return true }
+    " github.io gitlab.io pages.dev workers.dev vercel.app netlify.app herokuapp.com web.app firebaseapp.com azurewebsites.net cloudfront.net appspot.com run.app onrender.com fly.dev ".contains(" $domain ")
+}
+
+priv fn is_in(host: str, domain: str) -> bool { host == domain || (host.ends_with(".$domain") && http.parse_ip(host).is_none()) }
+
+priv fn path_fits(path: str, of: str) -> bool { path == of || (path.starts_with(of) && (of.ends_with("/") || path.byte(of.len()) == '/')) }
+
+/// Reads one `Set-Cookie`. Nothing when it's broken, or for somebody else.
+pub fn read(url: str, header: str, now: i64) -> Option<Cookie> {
+    let .Some((safe, host, path)) = place(url) else { return .None }
+    let parts = header.split(";")
+    let eq = parts[0].find("=") catch { std.NotFound {} => return .None }
+    let name = parts[0][..eq].trim().clone()
+    let value = parts[0][eq + 1..].trim().clone()
+    if name.is_empty() || header.len() > LONGEST { return .None }
+    for c in std.bytes.of_str("$name$value") { if c < ' ' || c == 127 { return .None } }
+    let slash = path.rfind("/") ?? 0
+    let c = Cookie { name, value, host: host.clone(), path: if slash == 0 { "/" } else { path[..slash].clone() } }
+    let age: Option<i64> = Option.None
+    let rooted = false
+    for i in 1..parts.len() {
+        let one = parts[i].trim()
+        let cut = one.find("=") ?? one.len()
+        let what = one[std.num.min(cut + 1, one.len())..].trim().clone()
+        match curlew.request.lower(one[..cut].trim()) {
+            "secure" => c.secure = true,
+            "path" => if what.starts_with("/") {
+                c.path = what
+                rooted = c.path == "/"
+            },
+            "domain" => {
+                let to = curlew.request.lower(if what.starts_with(".") { what[1..].clone() } else { what })
+                if to.is_empty() { continue }
+                if !is_in(host, to) { return .None }
+                if is_public(to) { if to != host { return .None } } else {
+                    c.host = to
+                    c.wide = true
+                }
+            }
+            "max-age" => if whole(what) is .Some(n) { age = .Some(n) },
+            "expires" => if c.until == 0 { c.until = date(what) },
+            _ => {}
+        }
+    }
+    // The age counts more than the date
+    if age is .Some(n) { c.until = if n <= 0 { 1 } else { now + std.num.min(n, 34_560_000) } }
+    if c.secure && !safe && !is_here(host) { return .None }
+    let low = curlew.request.lower(c.name)
+    if low.starts_with("__secure-") && !c.secure { return .None }
+    if low.starts_with("__host-") && (!c.secure || c.wide || !rooted) { return .None }
+    .Some(c)
+}
+
+/// This machine itself counts as safe.
+priv fn is_here(host: str) -> bool { host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "[::1]" || host == "::1" }
+
+/// `Wed, 21 Oct 2026 07:28:00 GMT` and older ways to write it, as seconds since 1970; 0 when it's something else.
+priv fn date(text: str) -> i64 {
+    let (day, month, year) = (0i64, 0i64, -1i64)
+    let clock: Vec<i64> = []
+    for word in text.replace("-", " ").replace(",", " ").split(" ") {
+        let w = curlew.request.lower(word.trim())
+        if w.contains(":") {
+            for n in w.split(":") { clock.push(std.text.parse_i64(n) ?? 0) }
+        } else if whole(w) is .Some(n) { if day == 0 && w.len() <= 2 { day = n } else if year < 0 { year = if n < 70 { n + 2000 } else if n < 100 { n + 1900 } else { n } } } else if w.len() >= 3 && std.text.is_char_boundary(w, 3) {
+            if (try "janfebmaraprmayjunjulaugsepoctnovdec".find(w[..3])) is .Ok(at) { if at % 3 == 0 && month == 0 { month = at.to_i64() / 3 + 1 } }
+        }
+    }
+    if clock.len() != 3 || month == 0 || year < 0 || day == 0 { return 0 }
+    let t = std.time.parse_rfc3339("$year-${two(month)}-${two(day)}T${two(clock[0])}:${two(clock[1])}:${two(clock[2])}Z") catch { std.Malformed { .. } => return 0 }
+    std.num.max(t.ns / 1_000_000_000, 1)
+}
+
+priv fn whole(s: str) -> Option<i64> {
+    let n: Option<i64> = try std.text.parse_i64(s)
+    n
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Puts one among the others, in the place of an older one like it. One whose time is over only takes that away.
+pub fn put(mut all: Vec<Cookie>, c: Cookie, now: i64) {
+    all.retain { o => !(o.name == c.name && o.host == c.host && o.wide == c.wide && o.path == c.path) && !is_over(o, now) }
+    if is_over(c, now) { return }
+    if all.len() >= MOST { let _ = all.remove(0) catch { std.NotFound { .. } => return } }
+    all.push(c.clone())
+}
+
+pub fn is_over(c: Cookie, now: i64) -> bool { c.until > 0 && c.until <= now }
+
+/// Those that go to an address, the ones with the longest path first.
+pub fn fitting(all: Vec<Cookie>, url: str, now: i64) -> Vec<Cookie> {
+    if all.is_empty() { return [] }
+    let .Some((safe, host, path)) = place(url) else { return [] }
+    let out = [c.clone() for c in all if !is_over(c, now) && (if c.wide { is_in(host, c.host) } else { host == c.host }) && path_fits(path, c.path) && (!c.secure || safe || is_here(host))]
+    out.sort_by_key({ c => 4096 - std.num.min(c.path.len(), 4096) })
+    out
+}
+
+/// The `Cookie` header for an address, with the ones that the request itself has, which win.
+pub fn header(all: Vec<Cookie>, own: str, url: str, now: i64) -> str {
+    let mine = [p.trim()[..p.trim().find("=") ?? p.trim().len()].clone() for p in own.split(";")]
+    let out: Vec<str> = if own.trim().is_empty() { [] } else { [own.trim().clone()] }
+    for c in fitting(all, url, now) { if !mine.contains(c.name) { out.push("${c.name}=${c.value}") } }
+    std.text.join(out, "; ")
+}
+
+/// `# Cookies: off` in a request.
+pub fn is_off(r: curlew.request.Request) -> bool {
+    let .Some(said) = r.header("# cookies") else { return false }
+    let low = curlew.request.lower(said.trim())
+    low == "off" || low == "no" || low == "none"
+}
+
+test "a cookie goes back to where it came from" {
+    let now: i64 = 1_790_000_000
+    let jar: Vec<Cookie> = []
+    for (url, header) in [
+        ("https://a.x.dev/api/login", "sid=1; HttpOnly"), ("https://a.x.dev/", "all=2; Domain=.x.dev; Path=/"), ("https://a.x.dev/", "deep=3; Path=/api/v1"),
+        ("https://a.x.dev/", "safe=4; Secure; Path=/"), ("https://a.x.dev/", "old=5; Expires=Wed, 21 Oct 2015 07:28:00 GMT"), ("http://localhost:80/", "here=6; Secure"),
+    ] { if read(url, header, now) is .Some(c) { put(mut jar, c, now) } }
+    assert header(jar, "", "https://a.x.dev/api/v1/x?q", now) == "deep=3; sid=1; all=2; safe=4"
+    assert header(jar, "", "http://a.x.dev/", now) == "all=2" && header(jar, "", "https://b.x.dev/api", now) == "all=2"
+    assert header(jar, "", "https://a.x.dev/apis", now) == "all=2; safe=4" && header(jar, "", "https://ax.dev/", now).is_empty()
+    assert header(jar, "", "http://localhost:3000/", now) == "here=6"
+    assert header(jar, "all=mine; z=1", "https://b.x.dev/", now) == "all=mine; z=1"
+    // Again, and gone
+    for h in ["sid=9; Path=/api; Max-Age=10", "all=; Domain=x.dev; Max-Age=0; Path=/"] { put(mut jar, read("https://a.x.dev/api/q", h, now) ?? jar[0].clone(), now) }
+    assert header(jar, "", "https://a.x.dev/api/q", now) == "sid=9; safe=4" && header(jar, "", "https://a.x.dev/api/q", now + 11) == "safe=4"
+}
+
+test "cookies for strangers aren't taken" {
+    for (url, h) in [
+        ("https://x.dev/", "a=1; Domain=y.dev"), ("https://x.co.uk/", "a=1; Domain=co.uk"), ("https://x.com/", "a=1; Domain=com"), ("https://me.github.io/", "a=1; Domain=github.io"), ("http://x.dev/", "a=1; Secure"),
+        ("https://x.dev/", "__Host-a=1; Secure"), ("https://x.dev/", "__Secure-a=1"), ("https://x.dev/", "=1"), ("https://x.dev/", "nothing"), ("https://1.2.3.4/", "a=1; Domain=3.4"), ("https://x.dev/", "a=1\r\nB: 2"),
+    ] { assert "$h ${read(url, h, 5).is_none()}" == "$h true" }
+    assert (read("https://x.dev/", "__Host-a=1; Secure; Path=/", 5)).is_some()
+    assert date("Wed, 21 Oct 2026 07:28:00 GMT") == 1_792_567_680 && date("Wednesday, 21-Oct-26 07:28:00 GMT") == 1_792_567_680 && date("Wed Oct 21 07:28:00 2026") == 1_792_567_680 && date("soon") == 0
+}

@@ -278,24 +278,38 @@ pub fn write(asked: curlew.request.Request) -> str {
     out
 }
 
-/// A string that JavaScript and Python read the same.
+/// A string that JavaScript, Python and Go read the same.
 priv fn literal(s: str) -> str { std.json.encode(s) }
 
-/// The request as code: JavaScript's `fetch`, or Python with `requests`.
-pub fn write_code(asked: curlew.request.Request, python: bool) -> str {
+/// PHP reads `$` in its double quotes, so it gets single ones.
+priv fn php(s: str) -> str { "'${s.replace("\\", "\\\\").replace("'", "\\'")}'" }
+
+pub const LANGUAGES: [str; 4] = ["js", "python", "go", "php"]
+
+/// The request as code, in one of `LANGUAGES`: `fetch`, `requests`, `net/http` and curl's functions.
+pub fn write_code(asked: curlew.request.Request, language: u64) -> str {
     let r = curlew.graphql.ready(asked)
-    let url = literal(curlew.request.full_url(r.url))
-    let heads = std.text.join(["    ${literal(h.0)}: ${literal(h.1)}" for h in r.headers], ",\n")
-    if python {
-        let out = "import requests\n\nresponse = requests.request(\n  \"${r.method}\",\n  $url"
-        if !heads.is_empty() { out.push(",\n  headers={\n$heads\n  }") }
-        if !r.body.is_empty() { out.push(",\n  data=${literal(r.body)}.encode()") }
-        return "$out,\n)\nprint(response.status_code, response.text)\n"
+    let url = curlew.request.full_url(r.url)
+    let body = !r.body.is_empty()
+    match language {
+        1 => {
+            let heads = std.text.join(["        ${literal(h.0)}: ${literal(h.1)},\n" for h in r.headers], "")
+            "import requests\n\nresponse = requests.request(\n    \"${r.method}\",\n    ${literal(url)},\n${if heads.is_empty() { "" } else { "    headers={\n$heads    },\n" }}${if body { "    data=${literal(r.body)}.encode(),\n" } else { "" }})\nprint(response.status_code, response.text)\n"
+        }
+        2 => {
+            let heads = std.text.join(["\treq.Header.Set(${literal(h.0)}, ${literal(h.1)})\n" for h in r.headers], "")
+            let imports = std.text.join(["\t\"$i\"\n" for i in ["fmt", "io", "net/http", "strings"] if body || i != "strings"], "")
+            "package main\n\nimport (\n$imports)\n\nfunc main() {\n\treq, err := http.NewRequest(\"${r.method}\", ${literal(url)}, ${if body { "strings.NewReader(${literal(r.body)})" } else { "nil" }})\n\tif err != nil {\n\t\tpanic(err)\n\t}\n$heads\tres, err := http.DefaultClient.Do(req)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdefer res.Body.Close()\n\tbody, err := io.ReadAll(res.Body)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tfmt.Println(res.StatusCode, string(body))\n}\n"
+        }
+        3 => {
+            let heads = std.text.join(["        ${php("${h.0}: ${h.1}")},\n" for h in r.headers], "")
+            "<?php\n\n$$curl = curl_init(${php(url)});\ncurl_setopt_array($$curl, [\n    CURLOPT_CUSTOMREQUEST => '${r.method}',\n    CURLOPT_RETURNTRANSFER => true,\n${if r.method == "HEAD" { "    CURLOPT_NOBODY => true,\n" } else { "" }}${if heads.is_empty() { "" } else { "    CURLOPT_HTTPHEADER => [\n$heads    ],\n" }}${if body { "    CURLOPT_POSTFIELDS => ${php(r.body)},\n" } else { "" }}]);\n$$body = curl_exec($$curl);\necho curl_getinfo($$curl, CURLINFO_RESPONSE_CODE), ' ', $$body, PHP_EOL;\n"
+        }
+        _ => {
+            let heads = std.text.join(["    ${literal(h.0)}: ${literal(h.1)},\n" for h in r.headers], "")
+            "const response = await fetch(${literal(url)}, {\n  method: \"${r.method}\",\n${if heads.is_empty() { "" } else { "  headers: {\n$heads  },\n" }}${if body { "  body: ${literal(r.body)},\n" } else { "" }}});\nconsole.log(response.status, await response.text());\n"
+        }
     }
-    let out = "const response = await fetch($url, {\n  method: \"${r.method}\""
-    if !heads.is_empty() { out.push(",\n  headers: {\n$heads\n  }") }
-    if !r.body.is_empty() { out.push(",\n  body: ${literal(r.body)}") }
-    "$out\n});\nconsole.log(response.status, await response.text());\n"
 }
 
 test "any certificate, both ways" {
@@ -307,9 +321,11 @@ test "any certificate, both ways" {
 }
 
 test "a request as code" {
-    let r = curlew.request.Request { method: "POST", url: "x.dev/a", headers: [("A", "1")], body: "{\"n\": \"ş\"}" }
-    assert write_code(r, false).contains("fetch(\"https://x.dev/a\", {\n  method: \"POST\",\n  headers: {\n    \"A\": \"1\"\n  },\n  body: \"{\\\"n\\\": \\\"ş\\\"}\"\n}")
-    assert write_code(r, true).contains("data=\"{\\\"n\\\": \\\"ş\\\"}\".encode(),\n)")
+    let r = curlew.request.Request { method: "POST", url: "x.dev/a", headers: [("A", "it's $$1")], body: "{\"n\": \"ş\"}" }
+    assert write_code(r, 0).contains("fetch(\"https://x.dev/a\", {\n  method: \"POST\",\n  headers: {\n    \"A\": \"it's $$1\",\n  },\n  body: \"{\\\"n\\\": \\\"ş\\\"}\",\n}")
+    assert write_code(r, 1).contains("data=\"{\\\"n\\\": \\\"ş\\\"}\".encode(),\n)")
+    assert write_code(r, 2).contains("http.NewRequest(\"POST\", \"https://x.dev/a\", strings.NewReader(") && !write_code(curlew.request.Request { url: "x.dev" }, 2).contains("strings")
+    assert write_code(r, 3).contains("$$curl = curl_init('https://x.dev/a');") && write_code(r, 3).contains("'A: it\\'s $$1',")
 }
 
 test "a command copied from a browser" {

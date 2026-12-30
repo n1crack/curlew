@@ -80,6 +80,16 @@ pub fn time(ms: u64) -> str {
     "${ms / 1000}.${if part < 10 { "0" } else { "" }}$part s"
 }
 
+/// A comparison for a terminal: what is gone in red, what is new in green.
+pub fn signed(text: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        let safe_line = std.text.from_utf8_lossy(safe(std.bytes.of_str(line)))
+        out.push(if line.starts_with("-") { "\u{1b}[31m$safe_line\u{1b}[0m\n" } else if line.starts_with("+") { "\u{1b}[32m$safe_line\u{1b}[0m\n" } else { "$safe_line\n" })
+    }
+    out
+}
+
 /// 812 B, 14.2 KB, 3.1 MB
 pub fn size(n: u64) -> str {
     if n < 1024 { return "$n B" }

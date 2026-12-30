@@ -24,9 +24,6 @@ pub struct Tab {
     passing: bool = false
     pane: u64 = 0
     half: Option<bool> = Option.None
-    page: Page = Page.Request
-    /// The page was opened from an empty new request.
-    from_new: bool = false
 }
 
 priv const STRIP: i64 = 36
@@ -55,9 +52,7 @@ priv fn App.stash(mut a: App) {
         name: a.name.clone(), saved: a.saved.clone(), method: a.method.clone(), line: a.line.clone(), sheet: a.sheet.clone(), first: a.first.clone(),
         place: a.place.clone(), wish: a.wish.clone(), part: a.part, state: a.state.clone(), answer: a.answer.pack(), started: a.started, bare: a.bare, past: a.past.clone(),
         top: a.top, sent: a.sent.clone(), job: a.job, edited: a.edited(), changed: a.changed(), passing: a.passing, pane: a.pane, half: a.half,
-        page: a.page, from_new: a.from_new,
     }
-    if a.vars_open() { t.place = a.vars.name.clone() }
     if a.tabs.is_empty() { a.tabs.push(t) } else { a.tabs[a.tab] = t }
 }
 
@@ -68,10 +63,6 @@ priv fn App.unstash(mut a: App, i: u64) {
     a.tabs[i].answer = curlew.send.Answer { status: 0, url: "" }
     a.tab = i
     a.tabs_off = .None
-    if a.page == .Variables { a.vars = Panel {} }
-    a.page = t.page
-    a.from_new = t.from_new
-    if t.page == .Variables && a.vars.name.is_empty() && !t.place.is_empty() { a.effects.push(.OpenEnv(t.place.clone())) }
     a.name = t.name.clone()
     a.saved = t.saved.clone()
     a.method = t.method.clone()
@@ -113,8 +104,8 @@ priv fn App.unstash(mut a: App, i: u64) {
 pub fn App.tab_count(a: App) -> u64 { std.num.max(a.tabs.len(), 1) }
 
 pub fn App.turn_to(mut a: App, i: u64) {
+    a.leave_page()
     if i >= a.tabs.len() || i == a.tab { return }
-    a.close_env()
     if a.is_blank() {
         // An empty new request goes back into the plus
         let from = a.tab_spots()
@@ -132,7 +123,7 @@ fn App.changed(a: App) -> bool { a.edited() && !(a.name.is_empty() && !a.past.is
 
 /// Nothing would be missed if another request took this place.
 fn App.is_spare(a: App) -> bool {
-    a.page == .Request && a.name.is_empty() && a.wish.is_empty() && !(a.state is .Sending) && !a.changed()
+    a.name.is_empty() && a.wish.is_empty() && !(a.state is .Sending) && !a.changed()
 }
 
 /// A new request with nothing in it yet: the last tab, in the place of the plus.
@@ -140,7 +131,7 @@ fn App.is_blank(a: App) -> bool { a.is_spare() && !a.edited() }
 
 /// Makes room for a request: this tab when it is spare, otherwise a new one beside the others.
 pub fn App.make_room(mut a: App) {
-    a.close_env()
+    a.leave_page()
     if a.is_spare() { return }
     let from = a.tab_spots()
     a.stash()
@@ -150,8 +141,6 @@ pub fn App.make_room(mut a: App) {
     a.glide_tabs(from, .None)
     a.state = .Nothing
     a.job = 0
-    a.vars = Panel {}
-    a.page = .Request
 }
 
 /// The tab stays, and what is looked at next gets another one.
@@ -166,12 +155,13 @@ pub fn App.note_change(mut a: App) { if a.passing && a.changed() { a.stay() } }
 
 /// Whether the next request that is looked at takes this tab: one that was only clicked in the list, or in the history.
 pub fn App.is_passing(a: App, i: u64) -> bool {
-    if i == a.tab || i >= a.tabs.len() { return a.page == .Request && !a.changed() && (a.passing || (a.name.is_empty() && !a.past.is_empty() && a.is_spare())) }
+    if i == a.tab || i >= a.tabs.len() { return !a.changed() && (a.passing || (a.name.is_empty() && !a.past.is_empty() && a.is_spare())) }
     a.tabs[i].passing && !a.tabs[i].changed
 }
 
 /// Empties the tab of a request that was only looked at, for the next one.
 pub fn App.make_way(mut a: App) {
+    a.leave_page()
     if !(a.passing && a.is_passing(a.tab)) {
         let there = [i for i in 0..a.tabs.len() if i != a.tab && a.is_passing(i)]
         if there.is_empty() || a.is_blank() { return }
@@ -185,22 +175,10 @@ pub fn App.make_way(mut a: App) {
     a.set("", "", "")
 }
 
-/// A page's own tab, right after the one on show or in the place of an empty new request.
-pub fn App.add_page(mut a: App, page: Page) {
-    let from = a.tab_spots()
-    let blank = a.is_blank()
-    a.stash()
-    let at = if blank { a.tab } else { a.tab + 1 }
-    let place = if page == .Variables { a.env.clone() } else { "" }
-    if blank { a.tabs[at] = Tab { page, place, from_new: true } } else { a.tabs.insert(at, Tab { page, place }) catch { std.NotFound { .. } => return } }
-    a.unstash(at)
-    if !blank && at + 1 == a.tabs.len() { a.glide_tabs(from, .None) }
-}
-
 /// The same request once more, in its own tab.
 pub fn App.split_off(mut a: App) {
+    a.leave_page()
     if a.is_blank() { return }
-    a.close_env()
     a.stash()
     let twin = Tab { state: .Nothing, job: 0, answer: curlew.send.Answer { status: 0, url: "" }, ..a.tabs[a.tab].clone() }
     let from = a.tab_spots()
@@ -239,9 +217,6 @@ pub fn App.close_tab(mut a: App, i: u64) {
     if a.tabs.is_empty() {
         a.tabs.push(Tab {})
         a.unstash(0)
-    } else if i == a.tab && t.page != .Request {
-        if t.from_new { a.tabs.push(Tab {}) }
-        a.unstash(if t.from_new { a.tabs.len() - 1 } else { i - std.num.min(i, 1) })
     } else if i == a.tab { a.unstash(std.num.min(i, a.tabs.len() - 1)) } else if i < a.tab { a.tab -= 1 }
     a.glide_tabs(from, .Some(i))
     if t.edited { a.say("Closed with unsaved changes. ${key_names("Ctrl Shift T")} brings it back") }
@@ -482,8 +457,6 @@ priv fn short_address(address: str) -> str {
 /// Method, name, and whether it has changes that aren't saved.
 pub fn App.tab_label(a: App, i: u64) -> (str, str, bool) {
     let here = i == a.tab || i >= a.tabs.len()
-    let page = if here { a.page } else { a.tabs[i].page }
-    if page != .Request { return ("", page_name(page), false) }
     let name = if here { a.name.clone() } else { a.tabs[i].name.clone() }
     let method = if here { a.word() } else { a.tabs[i].first[..a.tabs[i].first.find(" ") ?? a.tabs[i].first.len()].clone() }
     let address = a.tab_address(i)

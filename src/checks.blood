@@ -35,7 +35,7 @@ priv fn status_fits(want: str, status: u64) -> bool {
     false
 }
 
-priv fn cut(s: str) -> str {
+pub fn cut(s: str) -> str {
     let line = s.replace("\r", "").replace("\n", " ")
     if line.len() <= MOST_SHOWN { line } else { "${line[..line.floor_char_boundary(MOST_SHOWN)]}..." }
 }

@@ -3,13 +3,15 @@
 /// The loop sleeps until the display or a finished request wakes it, so an idle window uses no CPU.
 namespace curlew.window
 
-priv struct Job { id: u64, request: curlew.request.Request, options: curlew.send.Options }
+/// With a script, `vars` are the values it starts with, and the request isn't filled in yet.
+priv struct Job { id: u64, request: curlew.request.Request, options: curlew.send.Options, vars: Option<curlew.request.Vars> = Option.None, env: str = "", crumbs: bool = true, plan: Option<curlew.oauth.Plan> = Option.None }
 /// With `more`, the answer has only what came since the last time, and isn't over.
-priv struct Done { id: u64, answer: Option<curlew.send.Answer>, problem: str = "", version: str = "", more: bool = false }
+priv struct Done { id: u64, answer: Option<curlew.send.Answer>, problem: str = "", version: str = "", more: bool = false, trip: Option<curlew.flow.Trip> = Option.None, env: str = "" }
 
 /// Jobs that aren't requests: looking for a new version, and getting it.
 priv const LOOK_UP: u64 = 1_000_000_000
 priv const INSTALL: u64 = 1_000_000_001
+priv const SIGN: u64 = 1_000_000_002
 
 priv const DISPLAY: std.sys.Token = std.sys.Token { raw: 1 }
 priv const ANSWER: std.sys.Token = std.sys.Token { raw: 2 }
@@ -55,6 +57,7 @@ priv fn first(s: curlew.store.Store, env: str, name: str, options: curlew.send.O
     a.pages = match kept.get("pages") ?? "" { "markdown" => 3, "links" => 4, "pick" => 5, _ => 0 }
     a.wrap = kept.get("wrap") != Option.Some("no")
     a.follow = options.follow || kept.get("follow") != Option.Some("no")
+    a.crumbs = kept.get("cookies") != Option.Some("no")
     a.looks = kept.get("updates") != Option.Some("no")
     a.looked = std.text.parse_i64(kept.get("looked") ?? "") ?? 0
     a.only = kept.get("only") ?? ""
@@ -102,9 +105,10 @@ priv fn App.keep_drafts(a: App, s: curlew.store.Store, last: str) -> str needs {
     text
 }
 
-pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { curlew.ws.Wire, std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { std.sys.Random, curlew.ws.Wire, std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let home = curlew.store.home()
     let scale = std.sys.Env.var("CURLEW_SCALE") ?? ""
+    let browser = std.sys.Env.var("BROWSER") ?? ""
     let source = curlew.update.source()
     let automatic = curlew.update.is_automatic()
     // The tests ask for X11 on a Mac too
@@ -125,7 +129,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
                     // A Mac knows how sharp its screen is
                     if scale.is_empty() { a.size = 0 }
                     let d = Display.native(title_of(a), a.w, a.h, a.size)
-                    converse(move a, move d, s, fd, nobody, options, source, automatic)?
+                    converse(move a, move d, s, fd, nobody, options, source, automatic, browser)?
                 }
             }
             Mac.run()
@@ -148,7 +152,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
                     defer std.sys.Net.close_quiet(move fd)
                     let nobody = std.os.from_raw(-1)
                     defer std.sys.Net.close_quiet(move nobody)
-                    converse(move a, move d, s, fd, nobody, options, source, automatic)?
+                    converse(move a, move d, s, fd, nobody, options, source, automatic, browser)?
                 }
                 Win.stop()
                 ended
@@ -174,11 +178,11 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
     defer std.sys.Net.close_quiet(move fd)
     let desk = ask_desk()
     defer std.sys.Net.close_quiet(move desk)
-    converse(move a, move d, s, fd, desk, options, source, automatic)?
+    converse(move a, move d, s, fd, desk, options, source, automatic, browser)?
 }
 
 /// Everything between the display's first word and its last.
-priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, desk: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool) needs { curlew.ws.Wire, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, desk: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool, browser: str) needs { std.sys.Random, curlew.ws.Wire, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<Done> = std.sync.Channel.new(0)
@@ -206,14 +210,14 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
     let ended = scope {
         // Requests of different tabs don't wait for each other
         let ear = fork { listen(waker) }
-        let w1 = fork { work(s.base, gone, says, jobs, done, waker, source) }
-        let w2 = fork { work(s.base, gone, says, jobs, done, waker, source) }
-        let w3 = fork { work(s.base, gone, says, jobs, done, waker, source) }
-        let w4 = fork { work(s.base, gone, says, jobs, done, waker, source) }
-        let w5 = fork { work(s.base, gone, says, jobs, done, waker, source) }
-        let w6 = fork { work(s.base, gone, says, jobs, done, waker, source) }
-        let w7 = fork { work(s.base, gone, says, jobs, done, waker, source) }
-        let w8 = fork { work(s.base, gone, says, jobs, done, waker, source) }
+        let w1 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
+        let w2 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
+        let w3 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
+        let w4 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
+        let w5 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
+        let w6 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
+        let w7 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
+        let w8 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
         let ended = try { run(mut a, mut d, s, fd, files, desk, mut poller, gone, says, jobs, done, options, automatic)? }
         std.sync.Channel.close(jobs)
         http.ClientReactorCtrl.cancel_all()
@@ -235,16 +239,33 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
 }
 
 /// Sends requests away from the window, so the window never waits.
-priv fn work(base: str, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker, source: curlew.update.Source) needs { curlew.ws.Wire, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn work(s: curlew.store.Store, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker, source: curlew.update.Source, browser: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, curlew.ws.Wire, http.Client, std.sys.Fs, std.sys.Clock } {
     while true {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let id = job.id
+        // What the script before it found out is worth keeping even when the request then fails
+        let trip: Option<curlew.flow.Trip> = Option.None
         let result = try {
+            let own = minding(s, job.crumbs)
+            let ready = if job.vars is .Some(vars) {
+                let t = curlew.flow.start(own, job.request, vars, job.options)?
+                trip = .Some(t.clone())
+                t.ready(own, job.options)?
+            } else { curlew.upload.attached(job.request, s.base, true)? }
             if id == LOOK_UP { Done { id, answer: .None, version: curlew.update.look(source)? } } else if id == INSTALL {
                 curlew.update.install(source)?
                 Done { id, answer: .None }
-            } else if curlew.ws.is_socket(job.request.url) {
-                let answer = curlew.ws.talk(curlew.upload.attached(job.request, base, true)?, job.options, { =>
+            } else if job.plan is .Some(plan) {
+                let _ = curlew.oauth.sign_in(s, plan, job.options, browser, { text => {
+                    if !text.is_empty() {
+                        let _ = done.try_send(Done { id, answer: .None, problem: text.clone(), more: true })
+                        waker.wake()
+                    }
+                    !jobs.is_closed() && std.sync.Mutex.with(gone, { mut g => !g.contains(id) })
+                } })?
+                Done { id, answer: .None }
+            } else if curlew.ws.is_socket(ready.url) {
+                let answer = curlew.ws.talk(ready, job.options, { =>
                     if jobs.is_closed() || std.sync.Mutex.with(gone, { mut g => g.contains(id) }) { curlew.ws.Next.Leave } else {
                         match std.sync.Mutex.with(says, { mut all => if all.find_index({ s => s.0 == id }) is .Some(i) && (try all.remove(i)) is .Ok(one) { Option.Some(one.1) } else { Option.None } }) {
                             .Some(text) => .Say(text),
@@ -263,19 +284,36 @@ priv fn work(base: str, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec
                 } })?
                 Done { id, answer: .Some(answer) }
             } else {
-                let answer = curlew.send.watch(curlew.upload.attached(job.request, base, true)?, job.options, { a, data => {
+                let answer = curlew.send.watch(ready, job.options, { a, data => {
                     let _ = done.try_send(Done { id, answer: .Some(curlew.send.Answer { body: curlew.send.just(data), ..a.clone() }), more: true })
                     waker.wake()
                     std.sync.Mutex.with(gone, { mut g => !g.contains(id) })
                 } })?
+                if trip is .Some(t) {
+                    let mine = t.clone()
+                    mine.finish(own, answer, job.options) catch { curlew.request.Problem { text } => mine.checks.push(curlew.checks.Check { text: "the script", ok: false, got: text.clone() }) }
+                    trip = .Some(mine)
+                }
                 Done { id, answer: .Some(answer) }
             }
         } catch {
             curlew.request.Problem { text } => Done { id, answer: .None, problem: text.clone() }
         }
-        let _ = done.try_send(move result)
+        let _ = done.try_send(Done { trip: move trip, env: job.env.clone(), ..result })
         waker.wake()
     }
+}
+
+/// The store, with cookies or without.
+priv fn minding(s: curlew.store.Store, crumbs: bool) -> curlew.store.Store { curlew.store.Store { crumbs, ..s.clone() } }
+
+/// With a script, the values are filled in when that has run.
+priv fn prepared(s: curlew.store.Store, r: curlew.request.Request, vars: curlew.request.Vars) -> (curlew.request.Request, Option<curlew.request.Vars>) needs { std.sys.Fs } fails { curlew.request.Problem } { if curlew.script.any(r) || curlew.oauth.is_on(r) { (r.clone(), Option.Some(vars.clone())) } else { (s.with_jar(r, r.filled(vars)?), Option.None) } }
+
+priv fn also(some: Vec<curlew.checks.Check>, more: Vec<curlew.checks.Check>) -> Vec<curlew.checks.Check> {
+    let out = some.clone()
+    out.append_move(more.clone())
+    out
 }
 
 /// Ten seconds.
@@ -391,12 +429,35 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 a.installed(r.problem)
                 continue
             }
+            if r.id == SIGN {
+                if r.more { a.sign_told(r.problem) } else {
+                    a.tokens = curlew.oauth.kept(s)
+                    a.signed(r.problem)
+                }
+                continue
+            }
+            if r.trip.is_some() && !r.more { a.tokens = curlew.oauth.kept(s) }
+            if r.answer.is_none() && !r.more { a.to_sign_in(r.problem) }
+            // Values come first: the next request can need them
+            let trip: Option<curlew.flow.Trip> = r.trip.clone()
+            let judged: Vec<curlew.checks.Check> = []
+            let told = ""
+            if trip is .Some(t) {
+                judged = t.checks.clone()
+                told = std.text.join(t.said, " · ")
+                if !t.sets.is_empty() {
+                    s.keep_values(r.env, t.sets) catch { curlew.request.Problem { text } => told = text.clone() }
+                    a.read_values(s)
+                    if told.is_empty() { told = "${std.text.join([one.0.clone() for one in t.sets], ", ")} ${if t.sets.len() == 1 { "has" } else { "have" }} a new value" }
+                }
+            }
             if is_sweep(r.id) {
                 let .Some(n) = a.sweep_place(r.id) else { continue }
                 let last = match move r.answer {
                     .Some(answer) => {
-                        s.note(a.sweep.asked[n], answer, "window")
-                        a.shot_done(n, answer.status, answer.ms, "", curlew.checks.run(a.sweep.asked[n], s.vars(a.env) ?? curlew.request.Vars {}, answer))
+                        // Hundreds of the same would push everything else out of the history
+                        if a.sweep.same.is_none() { minding(s, a.crumbs).note(a.sweep.asked[n], answer, "window") }
+                        a.shot_done(n, answer.status, answer.ms, "", also(curlew.checks.run(a.sweep.asked[n], s.vars(r.env) ?? curlew.request.Vars {}, answer), judged), answer.us)
                     }
                     .None => a.shot_done(n, 0, 0, r.problem, []),
                 }
@@ -416,16 +477,17 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             let sent = if here { a.sent.clone() } else { a.tabs[i].sent.clone() }
             match move r.answer {
                 .Some(answer) => {
-                    s.note(sent, answer, "window")
+                    minding(s, a.crumbs).note(sent, answer, "window")
                     a.refresh(s)
                     let was = a.past.clone()
                     a.keep(sent, answer)
                     if here {
-                        let checks = if curlew.checks.any(sent) { curlew.checks.run(sent, s.vars(a.env) ?? curlew.request.Vars {}, answer) } else { [] }
+                        if !told.is_empty() { a.say(told) }
+                        let checks = also(if curlew.checks.any(sent) { curlew.checks.run(sent, s.vars(a.env) ?? curlew.request.Vars {}, answer) } else { [] }, judged)
                         a.answered(move answer)
                         if !checks.is_empty() {
                             let wrong = curlew.checks.wrong(checks)
-                            a.say(if wrong.is_empty() { "The answer is what the request expects" } else { "Not as expected: ${std.text.join(wrong, "; ")}" })
+                            if !wrong.is_empty() || told.is_empty() { a.say(if wrong.is_empty() { "The answer is what the request expects" } else { "Not as expected: ${std.text.join(wrong, "; ")}" }) }
                         }
                     } else {
                         let at = std.mem.replace(mut a.past, was)
@@ -453,6 +515,19 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         return
                     }
                     .LookUp => { let _ = jobs.try_send(Job { id: LOOK_UP, request: curlew.request.Request {}, options }) }
+                    .SignIn(plan) => {
+                        std.sync.Mutex.with(gone, { mut g => g.retain { one => one != SIGN } })
+                        let _ = jobs.try_send(Job { id: SIGN, request: curlew.request.Request {}, options, plan: .Some(plan) })
+                    }
+                    .StopSignIn => std.sync.Mutex.with(gone, { mut g => g.push(SIGN) }),
+                    .SignOut(plan) => {
+                        let _ = curlew.oauth.forget(s, plan) catch { curlew.request.Problem { text } => {
+                            a.say(text)
+                            false
+                        } }
+                        a.tokens = curlew.oauth.kept(s)
+                        a.touch_all()
+                    }
                     .Install => { let _ = jobs.try_send(Job { id: INSTALL, request: curlew.request.Request {}, options }) }
                     .Settings => {
                         let size = if a.size > 0 { a.size } else { d.backing }
@@ -472,7 +547,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                             a.touch_all()
                         }
                         let (open, at) = a.open_names()
-                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size * 25}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.names_w > 0 { "names = ${a.names_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${match a.pages { 3 => "pages = markdown\n", 4 => "pages = links\n", 5 => "pages = pick\n", _ => "" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
+                        let text = "theme = ${if a.system { "system" } else if a.dark { "dark" } else { "light" }}\n${if a.dark_outside { "" } else { "outside = light\n" }}${if a.size > 0 { "size = ${a.size * 25}\n" } else { "" }}${if a.rail_w > 0 { "rail = ${a.rail_w}\n" } else { "" }}${if a.card_w > 0 { "card = ${a.card_w}\n" } else { "" }}${if a.names_w > 0 { "names = ${a.names_w}\n" } else { "" }}${if a.grid { "" } else { "view = text\n" }}${match a.pages { 3 => "pages = markdown\n", 4 => "pages = links\n", 5 => "pages = pick\n", _ => "" }}${if a.wrap { "" } else { "wrap = no\n" }}${if a.follow { "" } else { "follow = no\n" }}${if a.crumbs { "" } else { "cookies = no\n" }}${if a.looks { "" } else { "updates = no\n" }}${if a.looked > 0 { "looked = ${a.looked}\n" } else { "" }}${if a.shut.is_empty() { "" } else { "shut = ${std.text.join(a.shut, "|")}\n" }}${if a.only.is_empty() { "" } else { "only = ${a.only}\n" }}${if a.colors.is_empty() { "" } else { "colors = ${a.colors_text()}\n" }}${if a.env.is_empty() { "" } else { "env = ${a.env}\n" }}${if open.is_empty() { "" } else { "open = ${std.text.join(open, "|")}\ntab = $at\n" }}"
                         s.keep_settings(text) catch { std.sys.IoError { path, kind } => a.say("Not remembered. $path: ${kind.message()}") }
                     }
                     .Cancel(job) => {
@@ -506,12 +581,12 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         let news = try { curlew.exchange.bring(s, text)? } catch { curlew.request.Problem { text } => text.clone() }
                         a.brought(s, old, news)
                     }
-                    .SetVar { name, value } => {
-                        let env = if !a.env.is_empty() { a.env.clone() } else if !a.envs.is_empty() { a.envs[0].clone() } else { "dev" }
+                    .SetVar { env, name, value } => {
                         let news = try {
                             let (plain, hidden, secret) = with_value((s.env_text(env)?, s.env_text("$env.secret")?), name, value)
                             s.save_vars(env, plain, hidden)?
-                            a.env = env.clone()
+                            // One that isn't in use stays that way
+                            if a.env.is_empty() { a.env = env.clone() }
                             "{{$name}} is set in $env${if secret { ", as a secret" } else { "" }}"
                         } catch { curlew.request.Problem { text } => text.clone() }
                         a.refresh(s)
@@ -645,27 +720,33 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         } }
                         a.say(if d.offer(text) { "Copied as cURL. It contains the values of your variables" } else { "That's too much for the clipboard" })
                     }
-                    .Code { request, python } => {
+                    .Code { request, language } => {
                         let text = try {
                             if !curlew.upload.files_of(request).is_empty() { fail curlew.request.problem("This request sends files. Copy it as cURL") }
-                            curlew.curl.write_code(request.filled(s.vars(a.env)?)?, python)
+                            curlew.curl.write_code(request.filled(s.vars(a.env)?)?, language)
                         } catch { curlew.request.Problem { text } => {
                             a.say(text)
                             continue
                         } }
                         a.say(if d.offer(text) { "Copied as code. It contains the values of your variables" } else { "That's too much for the clipboard" })
                     }
+                    .Cookies => s.save_cookies(a.cookies) catch { curlew.request.Problem { text } => a.say(text) },
+                    .Chart => {
+                        // What one of them finds out, the next one can need
+                        let chained = if a.sweep.same is .Some(one) { curlew.script.any(one) } else { a.sweep.shots.find_index({ one => curlew.script.any(s.load(one.name) ?? curlew.request.Request {}) || curlew.oauth.is_on(s.load(one.name) ?? curlew.request.Request {}) }).is_some() }
+                        a.charted(chained)
+                    }
                     .Shoot(n) => {
                         if n >= a.sweep.done.len() { continue }
-                        let ready = try {
-                            let r = s.load(a.sweep.shots[n].name)?
+                        let (ready, vars) = try {
+                            let r = if a.sweep.same is .Some(one) { one.clone() } else { s.load(a.sweep.shots[n].name)? }
                             a.sweep.asked[n] = r.clone()
-                            r.filled(s.vars(a.env)?)?
+                            prepared(minding(s, a.crumbs), r, s.vars(a.env)?)?
                         } catch { curlew.request.Problem { text } => {
                             let _ = a.shot_done(n, 0, 0, text, [])
                             continue
                         } }
-                        let job = Job { id: a.sweep_job(n), request: ready, options: curlew.send.Options { follow: a.follow, ..options } }
+                        let job = Job { id: a.sweep_job(n), request: ready, vars, env: a.env.clone(), crumbs: a.crumbs, options: curlew.send.Options { follow: a.follow, ..options } }
                         let _ = jobs.try_send(move job)
                     }
                     .Say(r) => {
@@ -676,14 +757,14 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         if ready.body.trim().is_empty() { a.say("Write the message as the body first") } else { std.sync.Mutex.with(says, { mut all => all.push((a.job, ready.body.trim().clone())) }) }
                     }
                     .Send(r) => {
-                        let ready = try { r.filled(s.vars(a.env)?)? } catch { curlew.request.Problem { text } => {
+                        let (ready, vars) = try { prepared(minding(s, a.crumbs), r, s.vars(a.env)?)? } catch { curlew.request.Problem { text } => {
                             a.not_sent(text)
                             continue
                         } }
                         id += 1
                         a.sent = r
                         a.job = id
-                        let job = Job { id, request: ready, options: curlew.send.Options { follow: a.follow, live: true, ..options } }
+                        let job = Job { id, request: ready, vars, env: a.env.clone(), crumbs: a.crumbs, options: curlew.send.Options { follow: a.follow, live: true, ..options } }
                         let _ = jobs.try_send(move job)
                     }
                 }
@@ -769,6 +850,7 @@ priv fn App.refresh(mut a: App, s: curlew.store.Store) needs { std.sys.Fs } {
     if a.order != file && !(file.is_empty() && (new || a.order == was)) { s.keep_order(a.order) catch { curlew.request.Problem { text } => a.say("The order of the list wasn't saved. $text") } }
     a.envs = s.envs()
     a.history = s.history(100)
+    a.cookies = s.cookies()
     a.read_values(s)
 }
 
@@ -785,7 +867,12 @@ priv fn App.brought(mut a: App, s: curlew.store.Store, old: Vec<str>, news: str)
 
 priv fn App.read_values(mut a: App, s: curlew.store.Store) needs { std.sys.Fs } {
     a.values.clear()
-    if a.env.is_empty() { return }
+    a.tokens = curlew.oauth.kept(s)
+    if a.env.is_empty() {
+        // What scripts set without an environment
+        for item in (s.vars("") ?? curlew.request.Vars {}).items { a.values.push((item.0.clone(), item.1.clone(), true)) }
+        return
+    }
     // Secret values come first, because they win
     for end in [".secret", ""] {
         let v = curlew.request.Vars {}

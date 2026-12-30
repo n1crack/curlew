@@ -6,7 +6,8 @@ namespace curlew.store
 
 /// `root` holds requests and environments; `state` holds this machine's history.
 /// Paths of files in a request start at `base`: the folder that has `.curlew`, or the user's own.
-pub struct Store { root: str, state: str, base: str = "" }
+/// `crumbs`: whether cookies are kept and sent.
+pub struct Store { root: str, state: str, base: str = "", crumbs: bool = true }
 
 /// The nearest `.curlew` folder above the current one, or the user's own.
 pub fn open() -> Store needs { std.sys.Fs, std.sys.Env } {
@@ -225,7 +226,11 @@ priv fn walk(move dir: str, move prefix: str, ending: str, depth: u64, mut out: 
 /// The environment's values; `NAME.secret.env`, kept out of Git, wins over `NAME.env`.
 pub fn Store.vars(s: Store, env: str) -> curlew.request.Vars needs { std.sys.Fs } fails { curlew.request.Problem } {
     let v = curlew.request.Vars {}
-    if env.is_empty() { return v }
+    if env.is_empty() {
+        // What scripts found out while no environment was chosen
+        v.read(s.own_values())
+        return v
+    }
     check_name(env)?
     let found = false
     for ending in [".env", ".secret.env"] {
@@ -239,6 +244,84 @@ pub fn Store.vars(s: Store, env: str) -> curlew.request.Vars needs { std.sys.Fs 
     }
     if !found { fail curlew.request.Problem { text: "No environment named \"$env\" in ${s.root}/env" } }
     v
+}
+
+/// Values without an environment, which only this machine has.
+pub fn Store.own_values(s: Store) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(s.state, "values.env")) ?? "" }
+
+/// Keeps what a script set. A value that is in the shared file of the environment is changed there. All others are nobody
+/// else's business: they go into the secret file, or stay on this machine when there's no environment.
+pub fn Store.keep_values(s: Store, env: str, sets: Vec<(str, str)>) needs { std.sys.Fs } fails { curlew.request.Problem } {
+    if sets.is_empty() { return }
+    if env.is_empty() {
+        let text = s.own_values()
+        for one in sets { text = with_line(text, one.0, one.1) }
+        return s.write_own("values.env", text) catch { e => fail broken(e) }
+    }
+    let (plain, hidden) = (s.env_text(env)?, s.env_text("$env.secret")?)
+    let (open, secret) = (curlew.request.Vars {}, curlew.request.Vars {})
+    open.read(plain)
+    secret.read(hidden)
+    for one in sets { if open.get(one.0).is_some() && secret.get(one.0).is_none() { plain = with_line(plain, one.0, one.1) } else { hidden = with_line(hidden, one.0, one.1) } }
+    s.save_vars(env, plain, hidden)?
+}
+
+/// The text of an environment's file with a variable changed where it is, or added at the end.
+priv fn with_line(text: str, name: str, value: str) -> str {
+    let line = curlew.request.pair_text(name, value.replace("\r", "").replace("\n", " "))
+    let out: Vec<str> = []
+    let done = false
+    for l in text.lines() {
+        if l.trim().starts_with("#") || !l.contains("=") || l[..l.find("=") ?? 0].trim() != name { out.push(l.clone()) } else if !done {
+            out.push(line.clone())
+            done = true
+        }
+    }
+    if !done { out.push(line) }
+    "${std.text.join(out, "\n")}\n"
+}
+
+/// A file of this machine's that only this user can read.
+pub fn Store.write_own(s: Store, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(s.state, name)
+    std.sys.Fs.make_dir_all(s.state)?
+    let new = "$path.new"
+    if std.sys.Fs.exists(new) ?? false { std.sys.Fs.remove(new)? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0x180)?
+    let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move fd)
+    written?
+    std.sys.Fs.rename(new, path)?
+}
+
+// ---------------------------------------------------------------- cookies
+
+/// The cookies of this machine; only this user can read them.
+pub fn Store.cookies(s: Store) -> Vec<curlew.cookies.Cookie> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(s.state, "cookies")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return [] }
+    let out: Vec<curlew.cookies.Cookie> = []
+    for l in text.lines() { if (try std.json.decode<curlew.cookies.Cookie>(l)) is .Ok(c) { out.push(c.clone()) } }
+    out
+}
+
+pub fn Store.save_cookies(s: Store, all: Vec<curlew.cookies.Cookie>) needs { std.sys.Fs } fails { curlew.request.Problem } {
+    if all.is_empty() && !(std.sys.Fs.exists(std.path.join(s.state, "cookies")) ?? false) { return }
+    s.write_own("cookies", std.text.join(["${std.json.encode(c)}\n" for c in all], "")) catch { e => fail broken(e) }
+}
+
+/// Gives a request that is ready to go the cookies, unless `r`, as it was written, doesn't want any.
+pub fn Store.with_jar(s: Store, r: curlew.request.Request, ready: curlew.request.Request) -> curlew.request.Request needs { std.sys.Fs } {
+    let out = ready.clone()
+    if s.crumbs && !curlew.cookies.is_off(r) { out.jar = s.cookies() }
+    out
+}
+
+/// Keeps the cookies of an answer. Like the history it's a convenience: when it can't be written, the answer still counts.
+pub fn Store.bake(s: Store, r: curlew.request.Request, a: curlew.send.Answer) needs { std.sys.Fs, std.sys.Clock } {
+    if a.baked.is_empty() || !s.crumbs || curlew.cookies.is_off(r) { return }
+    let all = s.cookies()
+    for c in a.baked { curlew.cookies.put(mut all, c, std.sys.Clock.wall().ns / 1_000_000_000) }
+    let _ = (try s.save_cookies(all)).is_ok()
 }
 
 // ---------------------------------------------------------------- history
@@ -295,19 +378,13 @@ pub fn Store.keep_drafts(s: Store, text: str) needs { std.sys.Fs } fails { std.s
         if std.sys.Fs.exists(path) ?? false { std.sys.Fs.remove(path)? }
         return
     }
-    std.sys.Fs.make_dir_all(s.state)?
-    let new = "$path.new"
-    if std.sys.Fs.exists(new) ?? false { std.sys.Fs.remove(new)? }
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0x180)?
-    let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
-    std.sys.Fs.close_quiet(move fd)
-    written?
-    std.sys.Fs.rename(new, path)?
+    s.write_own("drafts", text)?
 }
 
 pub fn Store.drafts(s: Store) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(s.state, "drafts")) ?? "" }
 
 pub fn Store.note(s: Store, r: curlew.request.Request, a: curlew.send.Answer, by: str) needs { std.sys.Fs, std.sys.Clock } {
+    s.bake(r, a)
     let at = std.time.format_rfc3339(std.sys.Clock.wall())
     s.record(Entry { at, method: r.method.clone(), url: bare(r.url), status: a.status, ms: a.ms, bytes: a.size, by: by.clone() })
 }
@@ -358,6 +435,19 @@ test "a secret file wins over the shared one" {
         assert v.get("token") == Option.Some("t1")
         assert (try s.vars("prod")).is_err()
         assert s.envs() == ["dev"]
+    }
+}
+
+test "what a script sets goes where the value belongs" {
+    provide { std.sys.MemFs } {
+        let s = Store { root: "/p", state: "/s" }
+        s.save_vars("dev", "# mine\nid = 1\n", "")?
+        s.keep_values("dev", [("id", "2"), ("token", "a b "), ("note", "x\ny")])?
+        assert s.env_text("dev")? == "# mine\nid = 2\n" && s.env_text("dev.secret")? == "token = \"a b \"\nnote = x y\n"
+        s.keep_values("dev", [("token", "c")])?
+        assert s.vars("dev")?.get("token") == Option.Some("c") && s.vars("")?.get("token").is_none()
+        s.keep_values("", [("token", "own")])?
+        assert s.vars("")?.get("token") == Option.Some("own")
     }
 }
 

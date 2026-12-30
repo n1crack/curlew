@@ -1,0 +1,486 @@
+/// Small scripts in a saved request, a statement to a line. They run before it is sent, or on its answer:
+///
+///     # Before: if expired(token): run login
+///     # Before: header "X-Signature" = hmac(secret, request.body)
+///     # After: token = body.data.token
+///     # After: expect status == 201
+///
+/// There are no loops and nothing reaches the disk or the network by itself, so a script always ends.
+namespace curlew.script
+
+pub const BEFORE: str = "# before"
+pub const AFTER: str = "# after"
+
+/// What a script can see and what it did.
+pub struct Scene {
+    vars: curlew.request.Vars
+    request: curlew.request.Request
+    answer: Option<curlew.send.Answer> = Option.None
+    /// The answer's body as JSON, once somebody asked for it.
+    root: Option<std.json.Value> = Option.None
+    /// The time of day in nanoseconds.
+    now: i64 = 0
+    sets: Vec<(str, str)> = []
+    heads: Vec<(str, str)> = []
+    checks: Vec<curlew.checks.Check> = []
+    said: Vec<str> = []
+}
+
+/// The lines of a request for one of the two times.
+pub fn lines(r: curlew.request.Request, when: str) -> Vec<str> { [h.1.clone() for h in r.headers if curlew.request.lower(h.0) == when && !h.1.trim().is_empty()] }
+
+pub fn any(r: curlew.request.Request) -> bool { !lines(r, BEFORE).is_empty() || !lines(r, AFTER).is_empty() }
+
+priv enum Tok { Word(str), Text(str), Number(f64), Var(str), Sign(str) }
+
+priv struct Reader { toks: Vec<Tok>, at: u64 = 0 }
+
+priv fn wrong(text: str) -> curlew.request.Problem { curlew.request.problem(text) }
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80 }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn split(s: str) -> Reader fails { curlew.request.Problem } {
+    let out: Vec<Tok> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let from = i
+        if c == ' ' || c == '\t' {
+            i += 1
+        } else if is_letter(c) {
+            while i < s.len() && (is_letter(s.byte(i)) || is_digit(s.byte(i))) { i += 1 }
+            out.push(.Word(s[from..i].clone()))
+        } else if is_digit(c) {
+            // In a path like items.0.1 every number is a step
+            let whole = out.len() > 0 && out[out.len() - 1] is .Sign(dot) && dot == "."
+            while i < s.len() && (is_digit(s.byte(i)) || (!whole && s.byte(i) == '.' && i + 1 < s.len() && is_digit(s.byte(i + 1)) && !s[from..i].contains("."))) { i += 1 }
+            out.push(.Number(std.num.parse_f64(s[from..i]) ?? 0.0))
+        } else if c == '"' || c == '\'' {
+            let text = std.bytes.Bytes.new()
+            i += 1
+            while i < s.len() && s.byte(i) != c {
+                if s.byte(i) == '\\' && i + 1 < s.len() {
+                    i += 1
+                    text.push_byte(match s.byte(i) { 'n' => '\n', 't' => '\t', 'r' => '\r', other => other })
+                } else { text.push_byte(s.byte(i)) }
+                i += 1
+            }
+            if i >= s.len() { fail wrong("A quote isn't closed") }
+            i += 1
+            out.push(.Text(std.text.from_utf8_lossy(text.view_of())))
+        } else if s[i..].starts_with("{{") {
+            let end = s.find_from("}}", i) catch { std.NotFound {} => fail wrong("{{ isn't closed") }
+            out.push(.Var(s[i + 2..end].trim().clone()))
+            i = end + 2
+        } else {
+            let two = if i + 1 < s.len() && s.byte(i + 1) < 0x80 { s[i..i + 2].clone() } else { "" }
+            let sign = if (two == "==" || two == "!=" || two == "<=" || two == ">=") { two } else { s[i..i + 1].clone() }
+            if !"==!=<=>=+-*/().,:[]".contains(sign) { fail wrong("$sign means nothing here") }
+            i += sign.len()
+            out.push(.Sign(sign))
+        }
+    }
+    Reader { toks: out }
+}
+
+priv fn Reader.next(r: Reader) -> Option<Tok> { if r.at < r.toks.len() { .Some(r.toks[r.at].clone()) } else { .None } }
+
+/// Takes the sign or the word when it's next.
+priv fn Reader.take(mut r: Reader, what: str) -> bool {
+    let there = match r.next() { .Some(.Sign(s)) | .Some(.Word(s)) => s == what, _ => false }
+    if there { r.at += 1 }
+    there
+}
+
+priv fn Reader.want(mut r: Reader, what: str) fails { curlew.request.Problem } { if !r.take(what) { fail wrong("$what is missing${r.where()}") } }
+
+priv fn Reader.where(r: Reader) -> str {
+    match r.next() {
+        .None => " at the end",
+        .Some(.Word(s)) | .Some(.Sign(s)) => " before $s",
+        .Some(.Text(s)) => " before \"$s\"",
+        .Some(.Var(s)) => " before {{$s}}",
+        .Some(.Number(n)) => " before ${text_of(number(n))}",
+    }
+}
+
+// ---------------------------------------------------------------- values
+
+priv fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+/// Whole numbers stay whole.
+priv fn number(n: f64) -> std.json.Value { if n.is_finite() && n.trunc() == n && n < 9e15 && n > -9e15 { std.json.Value.from_i64(n.to_i64()) } else { std.json.Value.from_f64(n) } }
+
+/// Text as it is, nothing as an empty text, and the rest as JSON.
+pub fn text_of(v: std.json.Value) -> str {
+    match v { .Str { value } => value.clone(), .Null => "", _ => v.encode() }
+}
+
+priv fn yes(v: std.json.Value) -> bool {
+    match v { .Null => false, .Bool { value } => value, .Str { value } => !value.is_empty(), .Number { .. } => v.as_f64() != Option.Some(0.0), _ => true }
+}
+
+/// Variables are always text, so a text that looks like a number counts as one.
+priv fn as_number(v: std.json.Value) -> Option<f64> {
+    if v is .Str { value } { if (try std.num.parse_f64(value.trim())) is .Ok(n) { return .Some(n) } else { return .None } }
+    v.as_f64()
+}
+
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    if (a is .Number { .. } || b is .Number { .. }) && as_number(a) is .Some(x) && as_number(b) is .Some(y) { return x == y }
+    if a.is_null() || b.is_null() { return a.is_null() && b.is_null() }
+    text_of(a) == text_of(b)
+}
+
+/// What a token of three parts with dots says about itself.
+priv fn claims(token: str) -> std.json.Value {
+    let parts = token.split(".")
+    if parts.len() != 3 { return .Null }
+    let raw = std.enc.base64_decode_vec_with(std.bytes.of_str(parts[1].replace("=", "")), .UrlNoPad, .Lenient) ?? []
+    std.json.Value.parse_bytes(raw) ?? .Null
+}
+
+/// Nothing at all, or a token whose time is over in ten seconds. One that doesn't say when it ends counts as good.
+priv fn is_over(token: str, now: i64) -> bool {
+    if token.trim().is_empty() { return true }
+    let c = claims(token)
+    if (try c.get("exp")) is .Ok(end) && as_number(end) is .Some(n) { n.to_i64() <= now / 1_000_000_000 + 10 } else { false }
+}
+
+// ---------------------------------------------------------------- expressions
+
+/// The functions with the number of values each takes, and what they are for.
+pub const FUNCTIONS: [(str, u64, str); 22] = [
+    ("expired", 1, "a token is missing or out of date"), ("jwt", 1, "what a token says about itself"), ("header", 1, "a header of the answer"), ("now", 0, "seconds since 1970"), ("now_ms", 0, "milliseconds since 1970"), ("iso", 0, "the time as 2026-12-30T10:00:00Z"),
+    ("uuid", 0, "a new random id"), ("random", 2, "a whole number between two"), ("base64", 1, "text as base64"), ("unbase64", 1, "text from base64"), ("url", 1, "text for an address"), ("sha256", 1, "a checksum"), ("md5", 1, "a checksum"),
+    ("hmac", 2, "HMAC-SHA256 of a key and a text"), ("hmac_base64", 2, "the same as base64"), ("lower", 1, "small letters"), ("upper", 1, "capital letters"), ("trim", 1, "without space around it"), ("replace", 3, "a text with another in place of a part"), ("length", 1, "of a text or a list"),
+    ("json", 1, "a text read as JSON"), ("text", 1, "a value as text"),
+]
+
+priv fn called(s: Scene, name: str, v: Vec<std.json.Value>) -> std.json.Value needs { std.sys.Random } fails { curlew.request.Problem } {
+    let a = if v.is_empty() { "" } else { text_of(v[0]) }
+    let b = if v.len() > 1 { text_of(v[1]) } else { "" }
+    match name {
+        "expired" => .Bool { value: is_over(a, s.now) },
+        "jwt" => claims(a),
+        "header" => {
+            let .Some(got) = s.answer else { fail wrong("There is no answer yet") }
+            if got.headers.find_index({ h => std.text.eq_ignore_ascii_case(h.0, a) }) is .Some(i) { text(got.headers[i].1) } else { .Null }
+        }
+        "now" => std.json.Value.from_i64(s.now / 1_000_000_000),
+        "now_ms" => std.json.Value.from_i64(s.now / 1_000_000),
+        "iso" => text(std.time.format_rfc3339(std.time.Timestamp { ns: s.now / 1_000_000_000 * 1_000_000_000 })),
+        "uuid" => text("${std.Uuid.v4() catch { _ => fail wrong("This machine gives no random numbers") }}"),
+        "random" => {
+            let (from, to) = ((as_number(v[0]) ?? 0.0).to_i64(), (as_number(v[1]) ?? 0.0).to_i64())
+            if to <= from { return std.json.Value.from_i64(from) }
+            let raw = std.sys.Random.bytes(8) catch { _ => fail wrong("This machine gives no random numbers") }
+            let n: u64 = 0
+            for one in raw { n = (n << 8) | one.to_u64() }
+            std.json.Value.from_i64(from + (n % ((to - from).to_u64() + 1)).to_i64())
+        }
+        "base64" => text(std.enc.base64_str(std.bytes.of_str(a), .Standard)),
+        "unbase64" => text(std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(a), .Standard) catch { _ => fail wrong("unbase64 was given something else") })),
+        "url" => {
+            let out = ""
+            std.enc.push_percent(mut out, a, .Component)
+            text(out)
+        }
+        "sha256" => text(std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(a)))),
+        "md5" => text(std.enc.hex_str(std.crypto.md5(std.bytes.of_str(a)))),
+        "hmac" => text(std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(a), std.bytes.of_str(b)))),
+        "hmac_base64" => text(std.enc.base64_str(std.crypto.hmac_sha256(std.bytes.of_str(a), std.bytes.of_str(b)), .Standard)),
+        "lower" => text(curlew.request.lower(a)),
+        "upper" => text(curlew.request.upper(a)),
+        "trim" => text(a.trim()),
+        "replace" => if b.is_empty() { text(a) } else { text(a.replace(b, text_of(v[2]))) },
+        "length" => std.json.Value.from_u64(if v[0] is .Str { value } { value.char_count() } else { v[0].len() }),
+        "json" => std.json.Value.parse(a) catch { _ => fail wrong("json() was given something else") },
+        _ => text(a),
+    }
+}
+
+/// A word that isn't a function: a part of the answer or the request, or a variable.
+priv fn Scene.named(mut s: Scene, word: str) -> std.json.Value fails { curlew.request.Problem } {
+    match word {
+        "true" => .Bool { value: true },
+        "false" => .Bool { value: false },
+        "nothing" | "null" => .Null,
+        "status" | "time" | "body" => {
+            let .Some(a) = s.answer else { fail wrong("There is no answer yet, so $word can only be used after it") }
+            if word == "status" { return std.json.Value.from_u64(a.status) }
+            if word == "time" { return std.json.Value.from_u64(a.ms) }
+            if s.root.is_none() {
+                let raw = std.text.from_utf8_lossy(a.body)
+                s.root = .Some(std.json.Value.parse(raw) ?? text(raw))
+            }
+            if s.root is .Some(v) { v.clone() } else { .Null }
+        }
+        _ => if s.vars.get(word) is .Some(v) { text(v) } else { .Null },
+    }
+}
+
+/// A part of the request as it will be sent.
+priv fn Scene.asked(s: Scene, part: str) -> std.json.Value fails { curlew.request.Problem } {
+    text(match part {
+        "method" => s.request.method.clone(),
+        "url" => curlew.request.full_url(curlew.request.expand(s.request.url, s.vars)?),
+        "body" => curlew.request.expand(s.request.body, s.vars)?,
+        _ => fail wrong("request has a method, a url and a body, but no $part"),
+    })
+}
+
+priv fn step_in(v: std.json.Value, name: str) -> std.json.Value {
+    if v is .List { items } {
+        let n = std.text.parse_i64(name) ?? items.len().to_i64()
+        let at = if n < 0 { items.len().to_i64() + n } else { n }
+        return if name == "length" { std.json.Value.from_u64(items.len()) } else if at >= 0 && at < items.len().to_i64() { items[at.to_u64()].clone() } else { .Null }
+    }
+    v.get(name) ?? .Null
+}
+
+/// One value with the steps into it, like `body.items[0].id`.
+priv fn Scene.value(mut s: Scene, mut r: Reader) -> std.json.Value needs { std.sys.Random } fails { curlew.request.Problem } {
+    let .Some(tok) = r.next() else { fail wrong("Something is missing at the end") }
+    r.at += 1
+    let v: std.json.Value = match tok {
+        .Text(t) => text(t),
+        .Number(n) => number(n),
+        .Var(name) => if s.vars.get(name) is .Some(v) { text(v) } else { .Null },
+        .Sign(sign) => if sign == "(" {
+            let inner = s.eval(mut r, 0)?
+            r.want(")")?
+            inner
+        } else if sign == "-" { number(0.0 - (as_number(s.value(mut r)?) ?? 0.0)) } else { fail wrong("A value is missing before $sign") },
+        .Word(word) => if word == "not" { std.json.Value.Bool { value: !yes(s.eval(mut r, 3)?) } } else if word == "request" {
+            r.want(".")?
+            let .Some(.Word(part)) = r.next() else { fail wrong("request needs a part, like request.body") }
+            r.at += 1
+            s.asked(part)?
+        } else if FUNCTIONS.find_index({ f => f.0 == word }) is .Some(f) && r.take("(") {
+            let all: Vec<std.json.Value> = []
+            while !r.take(")") {
+                if !all.is_empty() { r.want(",")? }
+                all.push(s.eval(mut r, 0)?)
+            }
+            let need = FUNCTIONS[f].1
+            if all.len() != need { fail wrong("$word takes $need value${if need == 1 { "" } else { "s" }}, not ${all.len()}") }
+            called(s, word, all)?
+        } else if r.next() is .Some(.Sign(open)) && open == "(" { fail wrong("There is no function $word") } else { s.named(word)? },
+    }
+    while true {
+        if r.take(".") {
+            let name = match r.next() { .Some(.Word(w)) => w.clone(), .Some(.Number(n)) => text_of(number(n)), _ => fail wrong("A name is missing after the dot") }
+            r.at += 1
+            v = step_in(v, name)
+        } else if r.take("[") {
+            v = step_in(v, text_of(s.eval(mut r, 0)?))
+            r.want("]")?
+        } else { break }
+    }
+    v
+}
+
+priv fn has(items: buf<std.json.Value>, one: std.json.Value) -> bool {
+    for i in 0..items.len() { if same(items[i], one) { return true } }
+    false
+}
+
+priv fn strength(sign: str) -> u64 { match sign { "or" => 1, "and" => 2, "==" | "!=" | "<" | ">" | "<=" | ">=" | "contains" => 4, "+" | "-" => 5, "*" | "/" => 6, _ => 0 } }
+
+priv fn Scene.eval(mut s: Scene, mut r: Reader, least: u64) -> std.json.Value needs { std.sys.Random } fails { curlew.request.Problem } {
+    let left = s.value(mut r)?
+    while true {
+        let sign: str = match r.next() { .Some(.Sign(x)) | .Some(.Word(x)) => x.clone(), _ => { break } }
+        let power = strength(sign)
+        if power == 0 || power <= least { break }
+        r.at += 1
+        let right = s.eval(mut r, power)?
+        left = match sign {
+            "or" => if yes(left) { left } else { right },
+            "and" => if yes(left) { right } else { left },
+            "==" => .Bool { value: same(left, right) },
+            "!=" => .Bool { value: !same(left, right) },
+            "contains" => .Bool { value: if left is .List { items } { has(items, right) } else { text_of(left).contains(text_of(right)) } },
+            "+" if !(left is .Number { .. } && right is .Number { .. }) => text("${text_of(left)}${text_of(right)}"),
+            _ => {
+                let .Some(a) = as_number(left) else { fail wrong("\"${text_of(left)}\" isn't a number, so $sign can't use it") }
+                let .Some(b) = as_number(right) else { fail wrong("\"${text_of(right)}\" isn't a number, so $sign can't use it") }
+                match sign { "+" => number(a + b), "-" => number(a - b), "*" => number(a * b), "/" => if b == 0.0 { fail wrong("Nothing can be divided by 0") } else { number(a / b) }, "<" => .Bool { value: a < b }, ">" => .Bool { value: a > b }, "<=" => .Bool { value: a <= b }, _ => .Bool { value: a >= b } }
+            }
+        }
+    }
+    left
+}
+
+// ---------------------------------------------------------------- statements
+
+/// Runs one line. A name that comes back is a saved request to send now, before the next line.
+pub fn Scene.step(mut s: Scene, line: str) -> Option<str> needs { std.sys.Random } fails { curlew.request.Problem } {
+    s.told(line) catch { curlew.request.Problem { text: why } => fail wrong("$why, in the script line: ${line.trim()}") }
+}
+
+priv fn Scene.told(mut s: Scene, line: str) -> Option<str> needs { std.sys.Random } fails { curlew.request.Problem } {
+    let rest = line.trim().clone()
+    if rest.starts_with("if ") {
+        let colon = colon_in(rest) catch { std.NotFound {} => fail wrong("`if` needs a colon before what to do") }
+        let r = split(rest[3..colon])?
+        let on = yes(s.eval(mut r, 0)?)
+        if r.at < r.toks.len() { fail wrong("Something is wrong${r.where()}") }
+        if !on { return .None }
+        rest = rest[colon + 1..].trim().clone()
+    }
+    if rest.starts_with("run ") {
+        // A name with a space or a dash in it needs no quotes
+        let name = rest[4..].trim().trim_matches("\"").clone()
+        return .Some(name)
+    }
+    if rest.starts_with("header ") && !std.text.trim_start(rest[7..]).starts_with("=") {
+        let eq = rest.find("=") catch { std.NotFound {} => fail wrong("header needs a name and a value, like header X-Id = uuid()") }
+        let name = rest[7..eq].trim().trim_matches("\"").trim_matches("'").trim().clone()
+        if name.is_empty() || name.contains(" ") || name.contains(":") || name.contains("\"") { fail wrong("$name can't be the name of a header") }
+        let r = split(rest[eq + 1..])?
+        let v = s.eval(mut r, 0)?
+        if r.at < r.toks.len() { fail wrong("Something is wrong${r.where()}") }
+        if v.is_null() { fail wrong("There is no ${rest[eq + 1..].trim()}") }
+        s.heads.push((name, text_of(v)))
+        return .None
+    }
+    let r = split(rest)?
+    if rest.starts_with("expect ") || rest.starts_with("say ") {
+        r.at = 1
+        let v = s.eval(mut r, 0)?
+        if r.at < r.toks.len() { fail wrong("Something is wrong${r.where()}") }
+        if rest.starts_with("say ") { s.said.push(text_of(v)) } else {
+            let ok = yes(v)
+            // What stands before the comparison is what came
+            let left = split(rest[7..])?
+            let got = if ok { "" } else { text_of(s.value(mut left) ?? .Null) }
+            s.checks.push(curlew.checks.Check { text: rest[7..].trim().clone(), ok, got: if ok { "" } else if got.is_empty() { "nothing" } else { curlew.checks.cut(got) } })
+        }
+        return .None
+    }
+    let name: str = match r.next() { .Some(.Word(w)) => w.clone(), .Some(.Var(w)) => w.clone(), _ => fail wrong("A line sets a variable like token = body.token, or starts with if, run, expect, say or header") }
+    r.at += 1
+    if !r.take("=") { fail wrong(if r.at >= r.toks.len() { "$name alone does nothing" } else { "= is missing${r.where()}" }) }
+    if is_taken(name) { fail wrong("$name can't be a variable") }
+    let from = rest[(rest.find("=") ?? 0) + 1..].trim().clone()
+    let v = s.eval(mut r, 0)?
+    if r.at < r.toks.len() { fail wrong("Something is wrong${r.where()}") }
+    // An empty token would only be noticed much later
+    if v.is_null() { fail wrong("There is no $from") }
+    s.vars.set(name, text_of(v))
+    s.sets.retain { one => one.0 != name }
+    s.sets.push((name, text_of(v)))
+    .None
+}
+
+/// Words that can't be the name of a variable here.
+pub fn is_taken(name: str) -> bool { " status time body request true false null nothing not and or contains if ".contains(" $name ") }
+
+/// The first colon that isn't in quotes.
+priv fn colon_in(s: str) -> u64 fails { std.NotFound } {
+    let quote: u8 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if quote != 0 { if c == quote && s.byte(i - 1) != '\\' { quote = 0 } } else if c == '"' || c == '\'' { quote = c } else if c == ':' { return i }
+    }
+    fail std.NotFound {}
+}
+
+/// Why a line can't be read; empty when it can. It's tried on nothing, so what it does isn't known.
+pub fn trouble(line: str) -> str { provide { std.sys.Random.Fixed } { read_through(line) } }
+
+/// The names below a path in an answer, each with a taste of its value.
+pub fn below(a: curlew.send.Answer, path: str) -> Vec<(str, str)> {
+    let s = Scene { vars: curlew.request.Vars {}, request: curlew.request.Request {}, answer: .Some(a.clone()) }
+    let v = provide { std.sys.Random.Fixed } { try {
+        let r = split(path)?
+        s.eval(mut r, 0)?
+    } catch { curlew.request.Problem { .. } => std.json.Value.Null } }
+    match v {
+        .Object { keys, values } => [(keys[i].clone(), curlew.checks.cut(text_of(values[i]))) for i in 0..keys.len() if is_word(keys[i])],
+        .List { items } => if items.len() == 0 { [] } else { [("0", "the first of ${items.len()}"), ("length", "${items.len()}")] },
+        _ => [],
+    }
+}
+
+/// Whether a name can stand after a dot.
+pub fn is_word(s: str) -> bool {
+    for i in 0..s.len() { if !is_letter(s.byte(i)) && (i == 0 || !is_digit(s.byte(i))) { return false } }
+    !s.is_empty()
+}
+
+priv fn read_through(line: str) -> str needs { std.sys.Random } {
+    let s = Scene { vars: curlew.request.Vars {}, request: curlew.request.Request {}, answer: .Some(curlew.send.Answer { status: 200, url: "" }) }
+    let rest = line.trim()
+    if rest.starts_with("if ") {
+        let colon = colon_in(rest) catch { std.NotFound {} => return "`if` needs a colon before what to do" }
+        if rest[colon + 1..].trim().is_empty() { return "What to do is missing after the colon" }
+        // Both sides are read, whether or not it's so
+        let own = read_through("say ${rest[3..colon]}")
+        return if own.is_empty() { read_through(rest[colon + 1..].clone()) } else { own }
+    }
+    if rest == "run" { return "run needs the name of a saved request" }
+    let _ = s.told(rest) catch { curlew.request.Problem { text: why } => return if why.starts_with("There is no ") && !why.starts_with("There is no function") || why.contains("isn't a number") || why.contains("was given something else") || why.contains("divided by 0") { "" } else { why.clone() } }
+    ""
+}
+
+// ---------------------------------------------------------------- tests
+
+priv fn scene() -> Scene {
+    let s = Scene { vars: curlew.request.Vars {}, request: curlew.request.Request { method: "POST", url: "x.dev/{{id}}", body: "{\"a\":{{id}}}" }, now: 1_767_088_800_000_000_000 }
+    s.vars.set("id", "7")
+    s.vars.set("my-key", "k")
+    s.answer = .Some(curlew.send.Answer { status: 201, url: "", ms: 12, headers: [("X-Id", "h1")], body: b"{\"data\":{\"token\":\"t1\",\"n\":3,\"ok\":true,\"no\":null},\"items\":[{\"id\":5},{\"id\":6}]}".to_vec() })
+    s
+}
+
+priv fn said(what: str) -> str needs { std.sys.Random } fails { curlew.request.Problem } {
+    let s = scene()
+    let _ = s.step("say $what")?
+    s.said[0].clone()
+}
+
+test "expressions" {
+    provide { std.sys.Random.Live } {
+        for (what, want) in [
+            ("body.data.token", "t1"), ("body.items[0].id", "5"), ("body.items.1.id", "6"), ("body.items[-1].id", "6"), ("body.items.length", "2"), ("body.data.n + 1", "4"), ("id + 1", "71"), ("id * 2 - 1", "13"), ("1 + 2 * 3", "7"), ("(1 + 2) * 3", "9"), ("7 / 2", "3.5"), ("-2 + 5", "3"),
+            ("status == 201 and time < 100", "true"), ("id == 7", "true"), ("id == 7.0", "true"), ("not body.data.ok", "false"), ("not status == 200", "true"), ("body.data.no or \"d\"", "d"), ("body.nope.deep", ""), ("header(\"x-id\")", "h1"), ("{{my-key}} + 'x\\'y'", "kx'y"),
+            ("request.body", "{\"a\":7}"), ("request.url", "https://x.dev/7"), ("now()", "1767088800"), ("iso()", "2025-12-30T10:00:00Z"), ("base64(\"a:b\")", "YTpi"), ("unbase64(\"YTpi\")", "a:b"), ("url(\"a b&ş\")", "a%20b%26%C5%9F"), ("upper(\"a\") + length(\"şu\")", "A2"),
+            ("replace(\"a-b\", \"-\", \"+\")", "a+b"), ("hmac(\"key\", \"The quick brown fox jumps over the lazy dog\")", "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"), ("body.items contains 5", "false"), ("body.data.token contains \"t\"", "true"),
+            ("json(\"[1,2]\")[1]", "2"), ("length(uuid())", "36"), ("random(3, 3)", "3"), ("jwt(\"x.eyJzdWIiOiJhZGEiLCJleHAiOjF9.y\").sub", "ada"), ("expired(\"x.eyJzdWIiOiJhZGEiLCJleHAiOjF9.y\")", "true"), ("expired(nope)", "true"), ("expired(\"opaque\")", "false"),
+        ] { assert "$what gives ${said(what)?}" == "$what gives $want" }
+    }
+}
+
+test "statements set, check, and ask for other requests" {
+    provide { std.sys.Random.Live } {
+        let s = scene()
+        assert s.step("token = body.data.token")?.is_none() && s.vars.get("token") == Option.Some("t1") && s.sets == [("token", "t1")]
+        assert s.step("if status == 201: token = \"a: b\"")?.is_none() && s.sets == [("token", "a: b")]
+        assert s.step("if status == 500: run login")?.is_none() && s.step("if expired(none): run auth/log-in")? == Option.Some("auth/log-in")
+        let _ = s.step("header \"X-Sig\" = sha256(\"\")")?
+        let _ = s.step("header X-Req-Id = 1")?
+        assert s.heads[1] == ("X-Req-Id", "1") && (try s.step("header a b = 1")).is_err() && (try s.step("header X-A")).is_err()
+        assert s.heads[0].0 == "X-Sig" && s.heads[0].1.starts_with("e3b0c442")
+        let _ = s.step("expect body.data.n == 3")?
+        let _ = s.step("expect body.data.n > 5")?
+        assert s.checks[0].ok && !s.checks[1].ok && s.checks[1].got == "3" && s.checks[1].text == "body.data.n > 5"
+        for bad in ["token = body.nope", "token", "x = ", "= 1", "status = 1", "x = 1 +", "x = (1", "x = \"a", "x = foo(1)", "x = now(1)", "if status: ", "if status x = 1", "x = 1 2", "x = 1 / 0", "x = $$", "expect", "x = body.", "x = body[0"] {
+            assert "$bad ${(try s.step(bad)).is_err()}" == "$bad true"
+        }
+        let early = Scene { vars: curlew.request.Vars {}, request: curlew.request.Request {} }
+        assert (try early.step("x = status")).is_err()
+    }
+}
+
+test "a line can be read without an answer" {
+    {
+        for good in ["token = body.data.token", "if expired(token): run login", "x = body.n * 2", "expect json(body).a == 1", "run a b"] { assert trouble(good).is_empty() }
+        for bad in ["token =", "if x", "if x:", "run", "x = foo()", "if (x: y = 1", "if x: y ="] { assert !trouble(bad).is_empty() }
+        let .Some(a) = scene().answer else { assert false; return }
+        assert [n.0.clone() for n in below(a, "body.data")] == ["token", "n", "ok", "no"] && below(a, "body.items")[0].0 == "0" && below(a, "body.nope").is_empty() && below(a, "body.").is_empty()
+    }
+}

@@ -15,6 +15,8 @@ pub struct Request {
     /// The proxy it takes, when it says so itself, and whether it asks for HTTP/2.
     proxy: str = ""
     two: bool = false
+    /// The cookies that may go along; those for other addresses stay here.
+    jar: Vec<curlew.cookies.Cookie> = []
 }
 
 /// What is wrong with the input, in words meant for the user.
@@ -68,7 +70,7 @@ pub fn Request.header(r: Request, name: str) -> Option<str> {
 /// A comment that means something to Curlew. A header that is switched off never has such a name.
 pub fn is_setting(name: str) -> bool {
     let low = lower(name)
-    low == "body-file" || low == "certificate" || low == "proxy" || low == "pick" || low == "http" || low.starts_with("expect-")
+    low == "body-file" || low == "certificate" || low == "proxy" || low == "pick" || low == "http" || low == "before" || low == "after" || low == "cookies" || low == "oauth" || low.starts_with("oauth-") || low.starts_with("expect-")
 }
 
 /// Replaces the header of that name, or adds it.

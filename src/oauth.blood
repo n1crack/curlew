@@ -1,0 +1,485 @@
+/// OAuth 2: gets a token for a request, keeps it, and renews it before it's over.
+///
+///     # OAuth: browser                      or device, client, password
+///     # OAuth-Server: https://login.x.dev   finds the addresses by itself; or name them:
+///     # OAuth-Authorize: https://…          the page to sign in, for browser
+///     # OAuth-Token: https://…              where tokens come from
+///     # OAuth-Client: {{client_id}}
+///     # OAuth-Secret: {{client_secret}}
+///     # OAuth-Scope: read write
+namespace curlew.oauth
+
+pub const LINE: str = "# OAuth"
+/// Where a browser brings the answer back. Services want to know this address before.
+pub const CALLBACK: str = "http://127.0.0.1:8912/callback"
+/// A token with less time than this is renewed, in seconds.
+priv const SPARE: i64 = 30
+/// How long a person can take to sign in.
+priv const PATIENCE: u64 = 600_000_000_000
+
+@derive(Copy)
+pub enum Way { Browser, Device, Client, Password }
+
+/// What a request says about it, with every value filled in.
+pub struct Plan {
+    way: Way
+    server: str = ""
+    authorize: str = ""
+    device: str = ""
+    token: str = ""
+    client: str = ""
+    secret: str = ""
+    scope: str = ""
+    audience: str = ""
+    user: str = ""
+    password: str = ""
+    callback: str = ""
+    /// How the request itself reaches its server; the token takes the same way.
+    proxy: str = ""
+    any: bool = false
+    /// What its token is kept under; the addresses that a server tells don't change it.
+    own: str = ""
+}
+
+/// A token that is kept. `until` is in seconds since 1970; 0 means nobody said.
+@derive(std.Json)
+pub struct Token { key: str, access: str, refresh: str = "", until: i64 = 0 }
+
+pub fn is_on(r: curlew.request.Request) -> bool { r.header(LINE).is_some() }
+
+/// The settings that each way needs, in the order people meet them: name in the file, name on screen, and what it can look like.
+pub fn fields(way: Way) -> Vec<(str, str, str)> {
+    let out = [("Server", "Server", "https://login.example.com finds the rest")]
+    if way is .Browser { out.push(("Authorize", "Sign-in page", "https://…/authorize, or leave it to the server")) }
+    if way is .Device { out.push(("Device", "Device address", "https://…/device/code, or leave it to the server")) }
+    out.push(("Token", "Token address", "https://…/token, or leave it to the server"))
+    out.push(("Client", "Client ID", "{{client_id}}"))
+    out.push(("Secret", "Client secret", if way is .Client { "{{client_secret}}" } else { "only when the service gave one" }))
+    if way is .Password {
+        out.push(("User", "Username", "{{user}}"))
+        out.push(("Password", "Password", "{{password}}"))
+    }
+    out.push(("Scope", "Scope", "read write"))
+    if !(way is .Password) { out.push(("Audience", "Audience", "only when the service asks for it")) }
+    if way is .Browser { out.push(("Callback", "Callback", CALLBACK)) }
+    out
+}
+
+pub fn way_of(word: str) -> Option<Way> {
+    match curlew.request.lower(word.trim()) {
+        "browser" | "code" | "authorization_code" => .Some(.Browser),
+        "device" => .Some(.Device),
+        "client" | "client_credentials" => .Some(.Client),
+        "password" => .Some(.Password),
+        _ => .None,
+    }
+}
+
+pub fn word_of(way: Way) -> str { match way { .Browser => "browser", .Device => "device", .Client => "client", .Password => "password" } }
+
+priv fn wrong(text: str) -> curlew.request.Problem { curlew.request.problem("OAuth: $text") }
+
+pub fn plan(r: curlew.request.Request, vars: curlew.request.Vars) -> Plan fails { curlew.request.Problem } {
+    let word = curlew.request.expand(r.header(LINE) ?? "", vars)?
+    let .Some(way) = way_of(word) else { fail wrong("$word isn't a way to sign in. It's browser, device, client or password") }
+    let p = Plan { way, any: curlew.secure.takes_any(r), proxy: r.header(curlew.proxy.LINE) ?? "" }
+    p.server = part(r, "Server", vars)?
+    p.authorize = part(r, "Authorize", vars)?
+    p.device = part(r, "Device", vars)?
+    p.token = part(r, "Token", vars)?
+    p.client = part(r, "Client", vars)?
+    p.secret = part(r, "Secret", vars)?
+    p.scope = part(r, "Scope", vars)?
+    p.audience = part(r, "Audience", vars)?
+    p.user = part(r, "User", vars)?
+    p.password = part(r, "Password", vars)?
+    p.callback = part(r, "Callback", vars)?
+    if p.callback.is_empty() { p.callback = CALLBACK.clone() }
+    if p.token.is_empty() && p.server.is_empty() { fail wrong("Give the address of the server, or of its tokens") }
+    if p.client.is_empty() { fail wrong("The client ID is missing") }
+    if p.way is .Password && p.user.is_empty() { fail wrong("The username is missing") }
+    for one in [p.server.clone(), p.authorize.clone(), p.device.clone(), p.token.clone()] {
+        if !one.is_empty() && !is_web(one) { fail wrong("$one isn't a web address") }
+    }
+    p.own = p.key()
+    p
+}
+
+priv fn part(r: curlew.request.Request, name: str, vars: curlew.request.Vars) -> str fails { curlew.request.Problem } { curlew.request.expand(r.header("$LINE-$name") ?? "", vars)?.trim().clone() }
+
+/// Only such an address is ever opened: a browser's opener would run others.
+priv fn is_web(url: str) -> bool {
+    if !url.starts_with("https://") && !url.starts_with("http://") { return false }
+    for c in std.bytes.of_str(url) { if c <= ' ' || c == '"' || c == '\\' || c == 127 { return false } }
+    true
+}
+
+/// Requests that say the same share a token. The secret isn't a part of it.
+pub fn Plan.key(p: Plan) -> str {
+    if !p.own.is_empty() { return p.own.clone() }
+    let all = std.text.join([word_of(p.way), p.server.clone(), p.token.clone(), p.client.clone(), p.scope.clone(), p.audience.clone(), p.user.clone()], "\n")
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(all)))
+}
+
+// ---------------------------------------------------------------- what is kept
+
+pub fn kept(s: curlew.store.Store) -> Vec<Token> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(s.state, "tokens")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return [] }
+    let out: Vec<Token> = []
+    for l in text.lines() { if (try std.json.decode<Token>(l)) is .Ok(t) { out.push(t.clone()) } }
+    out
+}
+
+priv fn put(s: curlew.store.Store, key: str, new: Option<Token>) needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let all = [t.clone() for t in kept(s) if t.key != key]
+    if new is .Some(t) { all.push(t.clone()) }
+    s.write_own("tokens", std.text.join(["${std.json.encode(t)}\n" for t in all], "")) catch { e => fail wrong("Can't keep the token (${e.kind.message()})") }
+}
+
+/// Forgets the token of a plan; true when there was one.
+pub fn forget(s: curlew.store.Store, p: Plan) -> bool needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let key = p.key()
+    if kept(s).find_index({ t => t.key == key }).is_none() { return false }
+    put(s, key, .None)?
+    true
+}
+
+pub fn Token.is_good(t: Token, now: i64) -> bool { t.until == 0 || t.until > now + SPARE }
+
+/// A server that says 401 doesn't take the token any more, so the next request gets another one. One that only a person can get stays.
+pub fn refused(s: curlew.store.Store, r: curlew.request.Request, vars: curlew.request.Vars) needs { std.sys.Fs } fails { curlew.request.Problem } {
+    let p = plan(r, vars)?
+    let key = p.key()
+    for t in kept(s) { if t.key == key && (!t.refresh.is_empty() || p.way is .Client || p.way is .Password) { put(s, key, .Some(Token { until: 1, ..t.clone() }))? } }
+}
+
+// ---------------------------------------------------------------- asking for one
+
+/// An answer with a token in it, or the reason why there is none.
+priv struct Said { error: str = "", why: str = "", root: std.json.Value }
+
+priv fn text_in(v: std.json.Value, name: str) -> str { if (try v.get(name)) is .Ok(one) && one is .Str { value } { value.clone() } else { "" } }
+
+priv fn number_in(v: std.json.Value, name: str) -> i64 {
+    let .Ok(one) = (try v.get(name)) else { return 0 }
+    let text = if one is .Str { value } { value.clone() } else { one.encode() }
+    let n: Option<i64> = try std.text.parse_i64(text)
+    n ?? 0
+}
+
+priv fn form(fields: Vec<(str, str)>) -> str {
+    let out = ""
+    for f in fields {
+        if f.1.is_empty() { continue }
+        if !out.is_empty() { out.push("&") }
+        std.url.encode_component(mut out, f.0)
+        out.push("=")
+        std.url.encode_component(mut out, f.1)
+    }
+    out
+}
+
+priv fn Plan.post(p: Plan, url: str, fields: Vec<(str, str)>, basic: bool, o: curlew.send.Options) -> Said needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
+    let r = curlew.request.Request { method: "POST", url: url.clone(), any: p.any, proxy: p.proxy.clone(), headers: [("Accept", "application/json"), ("Content-Type", "application/x-www-form-urlencoded")] }
+    let all = fields.clone()
+    if basic {
+        let login = ""
+        std.url.encode_component(mut login, p.client)
+        login.push(":")
+        std.url.encode_component(mut login, p.secret)
+        r.headers.push(("Authorization", curlew.curl.basic(login)))
+    } else {
+        all.push(("client_id", p.client.clone()))
+        all.push(("client_secret", p.secret.clone()))
+    }
+    r.body = form(all)
+    let a = curlew.send.send(r, curlew.send.Options { timeout_ms: o.timeout_ms })?
+    let root = std.json.Value.parse_bytes(a.body) catch { std.json.Bad { .. } => fail wrong("${curlew.store.bare(url)} answered ${a.status}, and not with JSON") }
+    let error = text_in(root, "error")
+    if error.is_empty() && a.status >= 400 { error = "${a.status}" }
+    Said { error, why: text_in(root, "error_description"), root }
+}
+
+priv fn Said.problem(s: Said) -> curlew.request.Problem { wrong(if s.why.is_empty() { "The server said ${s.error}" } else { "${s.why} (${s.error})" }) }
+
+/// Services disagree on where the client's secret goes. The body is tried first, then the header.
+priv fn Plan.ask(p: Plan, fields: Vec<(str, str)>, o: curlew.send.Options) -> Said needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
+    let said = p.post(p.token, fields, false, o)?
+    if (said.error == "invalid_client" || said.error == "401") && !p.secret.is_empty() { p.post(p.token, fields, true, o)? } else { said }
+}
+
+/// Keeps the token of an answer. A server that gives no new refresh token means the old one to stay.
+priv fn Plan.take(p: Plan, s: curlew.store.Store, said: Said, old: str) -> Token needs { std.sys.Fs, std.sys.Clock } fails { curlew.request.Problem } {
+    if !said.error.is_empty() { fail said.problem() }
+    let access = text_in(said.root, "access_token")
+    if access.is_empty() { fail wrong("There is no token in the server's answer") }
+    for c in std.bytes.of_str(access) { if c <= ' ' || c >= 127 { fail wrong("The server's token can't be sent in a header") } }
+    let lasts = number_in(said.root, "expires_in")
+    let new = text_in(said.root, "refresh_token")
+    let t = Token { key: p.key(), access, refresh: if new.is_empty() { old.clone() } else { new }, until: if lasts > 0 { now() + lasts } else { 0 } }
+    put(s, t.key, .Some(t.clone()))?
+    t
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// Finds the addresses that aren't there, where servers say them.
+priv fn Plan.found(p: Plan, o: curlew.send.Options) -> Plan needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
+    let out = p.clone()
+    let whole = !p.token.is_empty() && match p.way { .Browser => !p.authorize.is_empty(), .Device => !p.device.is_empty(), _ => true }
+    if whole { return out }
+    if p.server.is_empty() { fail wrong(if p.way is .Browser { "Give the address of the sign-in page, or of the server" } else { "Give the address for devices, or of the server" }) }
+    let base = p.server.clone()
+    while base.ends_with("/") { base = base[..base.len() - 1].clone() }
+    let tries: Vec<str> = if base.contains("/.well-known/") { [base.clone()] } else { ["$base/.well-known/openid-configuration", "$base/.well-known/oauth-authorization-server"] }
+    for url in tries {
+        let a = curlew.send.send(curlew.request.Request { url: url.clone(), any: p.any, proxy: p.proxy.clone() }, curlew.send.Options { follow: true, timeout_ms: o.timeout_ms })?
+        if a.status != 200 { continue }
+        let root = std.json.Value.parse_bytes(a.body) catch { std.json.Bad { .. } => continue }
+        if out.token.is_empty() { out.token = text_in(root, "token_endpoint") }
+        if out.authorize.is_empty() { out.authorize = text_in(root, "authorization_endpoint") }
+        if out.device.is_empty() { out.device = text_in(root, "device_authorization_endpoint") }
+        break
+    }
+    let need = match p.way { .Browser => out.authorize, .Device => out.device, _ => out.token }
+    if out.token.is_empty() || need.is_empty() { fail wrong("$base doesn't say where to get a token. Give the addresses yourself") }
+    if !is_web(out.token) || !is_web(need) { fail wrong("$base names an address that isn't one") }
+    out
+}
+
+/// A token for a request: the one that is kept, a renewed one, or a new one when that needs nobody.
+pub fn token(s: curlew.store.Store, plan: Plan, o: curlew.send.Options) -> Token needs { http.Client, std.sys.Fs, std.sys.Clock } fails { curlew.request.Problem } {
+    let key = plan.key()
+    let old = kept(s).find({ t => t.key == key })
+    if old is .Some(t) && t.is_good(now()) { return t.clone() }
+    if old is .Some(t) && !t.refresh.is_empty() {
+        let p = plan.found(o)?
+        let said = p.ask([("grant_type", "refresh_token"), ("refresh_token", t.refresh.clone())], o)?
+        if said.error.is_empty() { return p.take(s, said, t.refresh)? }
+        // Only a clear no ends it; a server in trouble can say yes later
+        if said.error != "invalid_grant" && !(plan.way is .Client || plan.way is .Password) { fail said.problem() }
+        put(s, key, .None)?
+    }
+    if plan.way is .Client || plan.way is .Password { return fetch(s, plan, o)? }
+    fail wrong(if old.is_some() { "The sign-in is over. Sign in again: curlew login, or the button in the window" } else { "Sign in first: curlew login NAME, or the button in the window" })
+}
+
+/// A new token for the ways that need nobody.
+priv fn fetch(s: curlew.store.Store, plan: Plan, o: curlew.send.Options) -> Token needs { http.Client, std.sys.Fs, std.sys.Clock } fails { curlew.request.Problem } {
+    let p = plan.found(o)?
+    let fields: Vec<(str, str)> = if p.way is .Client { [("grant_type", "client_credentials")] } else { [("grant_type", "password"), ("username", p.user.clone()), ("password", p.password.clone())] }
+    fields.push(("scope", p.scope.clone()))
+    fields.push(("audience", p.audience.clone()))
+    let said = p.ask(fields, o)?
+    p.take(s, said, "")?
+}
+
+/// Gives a request that is filled in its token, when it wants one.
+pub fn with_token(s: curlew.store.Store, r: curlew.request.Request, vars: curlew.request.Vars, ready: curlew.request.Request, o: curlew.send.Options) -> curlew.request.Request needs { http.Client, std.sys.Fs, std.sys.Clock } fails { curlew.request.Problem } {
+    let out = ready.clone()
+    if is_on(r) { out.set_header("Authorization", "Bearer ${token(s, plan(r, vars)?, o)?.access}") }
+    out
+}
+
+// ---------------------------------------------------------------- a person signs in
+
+/// Bytes nobody can guess, as text for an address.
+priv fn secret(n: u64) -> str needs { std.sys.Random } fails { curlew.request.Problem } {
+    let raw = std.sys.Random.bytes(n) catch { _ => fail wrong("This machine gives no random numbers") }
+    std.enc.base64_str(raw, .UrlNoPad)
+}
+
+/// Opens a page in the browser; false when there is none.
+priv fn browse(url: str, own: str) -> bool needs { std.sys.Process } {
+    let (program, args): (str, Vec<str>) = if !own.is_empty() { (own.clone(), [url.clone()]) } else {
+        match std.os.target() {
+            .Windows => ("rundll32.exe", ["url.dll,FileProtocolHandler", url.clone()]),
+            .MacOs => ("/usr/bin/open", [url.clone()]),
+            // It can stay as long as the browser is open, so nobody waits for it
+            _ => ("/bin/sh", ["-c", "command -v xdg-open >/dev/null || exit 1; xdg-open \"$$1\" >/dev/null 2>&1 &", "curlew", url.clone()]),
+        }
+    }
+    let run = std.sys.Command { args, timeout_ns: 10_000_000_000, ..std.sys.command(program) }
+    (try std.sys.Process.run_status(run)) is .Ok(out) && out.status is .Code { code: 0 }
+}
+
+/// A person signs in, and the token is kept. `browser` is the program that opens pages, when it isn't the usual one. `tell` hears what they have to know, and an empty text while they take their time; it says false to give up.
+pub fn sign_in(s: curlew.store.Store, plan: Plan, o: curlew.send.Options, browser: str, tell: (str) -> bool) -> Token needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process } fails { curlew.request.Problem } {
+    match plan.way {
+        .Client | .Password => fetch(s, plan, o)?,
+        .Device => by_device(s, plan.found(o)?, o, browser, tell)?,
+        .Browser => by_browser(s, plan.found(o)?, o, browser, tell)?,
+    }
+}
+
+priv fn by_device(s: curlew.store.Store, p: Plan, o: curlew.send.Options, browser: str, tell: (str) -> bool) -> Token needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { curlew.request.Problem } {
+    let first = p.post(p.device, [("scope", p.scope.clone()), ("audience", p.audience.clone())], false, o)?
+    if !first.error.is_empty() { fail first.problem() }
+    let code = text_in(first.root, "device_code")
+    let word = text_in(first.root, "user_code")
+    let page = text_in(first.root, "verification_uri")
+    // Google's older name for it
+    if page.is_empty() { page = text_in(first.root, "verification_url") }
+    if code.is_empty() || word.is_empty() || !is_web(page) { fail wrong("The server gave no code for this device") }
+    let pause = std.num.max(number_in(first.root, "interval"), 1)
+    if number_in(first.root, "interval") == 0 { pause = 5 }
+    let lasts = number_in(first.root, "expires_in")
+    let end = now() + if lasts > 0 { std.num.min(lasts, 1800) } else { 600 }
+    let full = text_in(first.root, "verification_uri_complete")
+    if !tell("Enter the code ${curlew.send.plain(word)} at ${curlew.send.plain(page)}") { fail wrong("Nobody signed in") }
+    let _ = browse(if is_web(full) { full } else { page }, browser)
+    while now() < end {
+        for _ in 0..pause * 5 {
+            std.sys.Clock.sleep(std.time.Duration { ns: 200_000_000 })
+            if !tell("") { fail wrong("Nobody signed in") }
+        }
+        let said = p.ask([("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("device_code", code.clone())], o)?
+        match said.error {
+            "authorization_pending" => {}
+            "slow_down" => pause += 5,
+            _ => return p.take(s, said, "")?,
+        }
+    }
+    fail wrong("The code is over. Try again")
+}
+
+/// The port and the path of the address where the browser comes back. Only this machine can be meant.
+priv fn door(callback: str) -> (u16, str) fails { curlew.request.Problem } {
+    let u = http.parse_url(callback) catch { http.BadUrl { .. } => fail wrong("$callback isn't an address") }
+    if !callback.starts_with("http://") || (u.host != "127.0.0.1" && u.host != "localhost") { fail wrong("The callback has to be on this machine, like $CALLBACK") }
+    let path = u.target.clone()
+    (u.port, path[..path.find("?") ?? path.len()].clone())
+}
+
+priv fn by_browser(s: curlew.store.Store, p: Plan, o: curlew.send.Options, browser: str, tell: (str) -> bool) -> Token needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process } fails { curlew.request.Problem } {
+    let (port, path) = door(p.callback)?
+    let state = secret(18)?
+    let proof = secret(48)?
+    let ear = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), std.sys.ListenOptions {}) catch { std.sys.IoError { kind, .. } => fail wrong("Can't wait for the browser on port $port (${kind.message()}). Another address goes into OAuth-Callback") }
+    defer std.sys.Net.close_quiet(move ear)
+    let ask = form([("response_type", "code"), ("client_id", p.client.clone()), ("redirect_uri", p.callback.clone()), ("scope", p.scope.clone()), ("audience", p.audience.clone()), ("state", state.clone()), ("code_challenge", challenge(proof)), ("code_challenge_method", "S256")])
+    let page = "${p.authorize}${if p.authorize.contains("?") { "&" } else { "?" }}$ask"
+    let opened = browse(page, browser)
+    if !tell(if opened { "Sign in on the page that opened in your browser" } else { "Open this page to sign in: $page" }) { fail wrong("Nobody signed in") }
+    let code = come_back(ear, path, state, tell)?
+    let said = p.ask([("grant_type", "authorization_code"), ("code", code), ("redirect_uri", p.callback.clone()), ("code_verifier", proof)], o)?
+    p.take(s, said, "")?
+}
+
+priv fn challenge(proof: str) -> str { std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(proof)), .UrlNoPad) }
+
+/// Waits until something can be read there, for a fifth of a second at most.
+priv fn heard(fd: std.os.Fd) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = (try std.sys.Poll.close(mut poller)).is_ok() }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut events, .Some(200_000_000))? > 0
+}
+
+/// What the browser brings: the code, after `state` has shown that it's the answer to our question.
+priv fn come_back(ear: std.os.Fd, path: str, state: str, tell: (str) -> bool) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { curlew.request.Problem } {
+    let end = std.sys.Clock.now() + PATIENCE
+    while std.sys.Clock.now() < end {
+        if !tell("") { fail wrong("Nobody signed in") }
+        if !(heard(ear) catch { std.sys.IoError { .. } => fail wrong("Can't wait for the browser") }) { continue }
+        let ended = try {
+            let guest = std.sys.Net.accept(ear)?
+            defer std.sys.Net.close_quiet(move guest)
+            let rx = std.bytes.Bytes.new()
+            while rx.len() < 16_384 && std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n") >= rx.len() {
+                // A browser also opens connections that it doesn't use yet
+                if !heard(guest)? || std.sys.Net.recv(guest, mut rx)? == 0 { break }
+            }
+            let text = std.text.from_utf8_lossy(rx.view_of())
+            let first = text[..text.find("\r\n") ?? 0].clone()
+            if first.is_empty() { Option<Result<str, curlew.request.Problem>>.None } else {
+                let got = brought(first, path, state)
+                std.sys.Net.send(guest, std.bytes.of_str(match got {
+                    .None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    .Some(.Ok(_)) => page_of("You are signed in", "Close this page and go back to Curlew."),
+                    .Some(.Err(e)) => page_of("That didn't work", e.text),
+                }))?
+                let _ = (try std.sys.Net.shutdown_write(guest)).is_ok()
+                got
+            }
+        } catch { std.sys.IoError { .. } => Option<Result<str, curlew.request.Problem>>.None }
+        match ended {
+            .Some(.Ok(code)) => return code.clone(),
+            .Some(.Err(e)) => fail e.clone(),
+            .None => {}
+        }
+    }
+    fail wrong("Nobody signed in")
+}
+
+/// What the first line of a request to the callback says; nothing when it isn't about us.
+priv fn brought(first: str, path: str, state: str) -> Option<Result<str, curlew.request.Problem>> {
+    let words = first.split(" ")
+    if words.len() < 2 || words[0] != "GET" { return .None }
+    let mark = words[1].find("?") ?? words[1].len()
+    if words[1][..mark] != path || mark == words[1].len() { return .None }
+    let (code, was, error, why) = ("", "", "", "")
+    for one in words[1][mark + 1..].clone().split("&") {
+        let eq = one.find("=") ?? one.len()
+        let value = ""
+        std.url.decode_component(one[std.num.min(eq + 1, one.len())..].clone().replace("+", " "), mut value) catch { std.Malformed { .. } => { continue } }
+        match one[..eq].clone() {
+            "code" => code = value,
+            "state" => was = value,
+            "error" => error = value,
+            "error_description" => why = value,
+            _ => {}
+        }
+    }
+    // Any page can send a browser here, but only ours knows the state
+    if was != state { return .None }
+    if !error.is_empty() { return .Some(.Err(wrong(if why.is_empty() { "The server said $error" } else { "$why ($error)" }))) }
+    if code.is_empty() { .None } else { .Some(.Ok(code)) }
+}
+
+priv fn page_of(title: str, text: str) -> str {
+    let safe = text.replace("&", "&amp;").replace("<", "&lt;")
+    let body = "<!doctype html><meta charset=utf-8><title>Curlew</title><style>body{font:18px system-ui;margin:20vh auto;max-width:26em;padding:0 1em;color-scheme:light dark}</style><h1>$title</h1><p>$safe</p>"
+    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n$body"
+}
+
+// ---------------------------------------------------------------- tests
+
+test "the proof of the standard's own example" {
+    assert challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "only the answer to our own question counts" {
+    assert brought("GET /cb?code=a%2Fb&state=s HTTP/1.1", "/cb", "s") is .Some(.Ok(code)) && code == "a/b"
+    for other in ["GET /cb?code=a&state=x HTTP/1.1", "GET /cb?code=a HTTP/1.1", "GET /favicon.ico HTTP/1.1", "POST /cb?code=a&state=s HTTP/1.1", "GET /cb?state=s HTTP/1.1", "GET", ""] { assert brought(other, "/cb", "s").is_none() }
+    assert brought("GET /cb?error=access_denied&error_description=Not+you&state=s HTTP/1.1", "/cb", "s") is .Some(.Err(e)) && e.text == "OAuth: Not you (access_denied)"
+    assert door(CALLBACK)? == (8912, "/callback") && (try door("http://x.dev/cb")).is_err() && (try door("https://localhost:1/cb")).is_err()
+}
+
+test "a plan is complete, and only web addresses are in it" {
+    let v = curlew.request.Vars {}
+    let good = curlew.request.parse("GET https://x.dev\n# OAuth: client\n# OAuth-Token: https://x.dev/t\n# OAuth-Client: me")?
+    assert plan(good, v)?.key() == plan(good, v)?.key() && is_on(good)
+    for bad in ["# OAuth: magic", "# OAuth: client", "# OAuth: client\n# OAuth-Token: file:///c:/x.exe\n# OAuth-Client: a", "# OAuth: browser\n# OAuth-Token: https://x.dev/\"a\n# OAuth-Client: a", "# OAuth: password\n# OAuth-Token: https://x.dev\n# OAuth-Client: a"] { assert (try plan(curlew.request.parse("GET https://x.dev\n$bad")?, v)).is_err() }
+}
+
+test "a token is kept, renewed when it's over, and asked for again when it was refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        let s = curlew.store.Store { root: "/p", state: "/s" }
+        let (v, o) = (curlew.request.Vars {}, curlew.send.Options {})
+        let r = curlew.request.parse("GET https://x.dev\n# OAuth: client\n# OAuth-Server: https://x.dev/\n# OAuth-Client: me\n# OAuth-Secret: a+b\n# OAuth-Scope: r w")?
+        http.ClientStubCtrl.on_get("/.well-known/openid-configuration", 200, "{\"token_endpoint\":\"https://x.dev/t\"}")
+        http.ClientStubCtrl.on_post("/t", 200, "{\"access_token\":\"t1\",\"expires_in\":\"3600\",\"refresh_token\":\"r1\"}")
+        assert with_token(s, r, v, r, o)?.header("authorization") == Option.Some("Bearer t1")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && kept(s)[0].refresh == "r1"
+        assert token(s, plan(r, v)?, o)?.access == "t1" && http.ClientStubCtrl.requests().len() == 2
+        refused(s, r, v)?
+        assert !kept(s)[0].is_good(now()) && token(s, plan(r, v)?, o)?.is_good(now()) && http.ClientStubCtrl.requests().len() == 4
+        assert forget(s, plan(r, v)?)? && kept(s).is_empty() && !forget(s, plan(r, v)?)?
+        // Nobody can sign in for a person
+        let person = curlew.request.parse("GET https://x.dev\n# OAuth: browser\n# OAuth-Server: https://x.dev\n# OAuth-Client: me")?
+        assert (try with_token(s, person, v, person, o)).is_err()
+    }
+}

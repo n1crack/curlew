@@ -21,7 +21,7 @@ pub fn App.draw(a: App, mut c: Canvas) {
     }
     let old = within(mut c, rect(0, 0, if l.stacked || a.glide.is_none() { a.w } else { l.edge - 8 }, a.h))
     if a.bird { a.draw_tabs(mut c, t) }
-    match a.page { .Request => a.draw_card(mut c, t, l), .Variables => a.draw_vars(mut c, t), .Settings => a.draw_settings(mut c, t), .History => a.draw_past(mut c, t) }
+    match a.page { .Request => a.draw_card(mut c, t, l), .Variables => a.draw_vars(mut c, t), .Settings => a.draw_settings(mut c, t), .Cookies => a.draw_crumbs(mut c, t), .History => a.draw_past(mut c, t) }
     c.clip = old
     let old = within(mut c, rect(l.edge, 0, a.w - l.edge, l.footer.y))
     if !l.status.is_empty() {
@@ -180,8 +180,7 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let _ = c.text(.Bold, left, 18, name, t.text)
     }
     if l.field.is_empty() {
-        // Where the address is, without a title bar for the tabs
-        if a.bird { let _ = c.text(.Bold, std.num.max(l.card.x + 4, l.rail_button.x + l.rail_button.w + 12), 18, page_name(a.page), t.text) }
+        if a.page != .Request { a.draw_page_bar(mut c, t, l) }
         return
     }
     c.round(l.field, 6, t.paper)
@@ -199,17 +198,13 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
         a.draw_line(mut c, t, x, y, list.query, hint_of(list.ask), cols, 0, true, [])
         return
     }
-    let word = c.cut(.Mono, a.word(), METHOD_W - 24)
-    if a.hover == .Method { c.round(l.method.inset(2), 4, t.select) }
-    // The arrows beside it say that there is a choice
-    let mx = c.text(.Mono, l.method.x + (METHOD_W - c.width(.Mono, word) - 13) / 2, y, word, t.method(word)) + 9
-    for d in 0i64..3 {
-        for side in [-d, d] {
-            c.stroke(mx, y + 6, mx + side, y + 8, t.method(word))
-            c.stroke(mx, y + 15, mx + side, y + 13, t.method(word))
-        }
-    }
-    c.fill(rect(l.method.x + METHOD_W, l.field.y + 2, 1, l.field.h - 4), t.line)
+    // A button in the box, like the other lists: the method in its colour, and the arrow at the end
+    let open = if a.list is .Some(list) { list.ask == .Method } else { false }
+    let pill = rect(l.method.x + 5, l.method.y + 5, METHOD_W - 8, l.method.h - 10)
+    c.round(pill, 5, if a.hover == .Method || open { t.select } else { t.side })
+    let word = c.cut(.Mono, a.word(), pill.w - 32)
+    let _ = c.text(.Mono, pill.x + 10, y, word, t.method(word))
+    chevron(mut c, pill.x + pill.w - 17, pill.y + 13, if a.hover == .Method || open { t.text } else { t.muted })
     let old = within(mut c, l.field.inset(3))
     a.draw_line(mut c, t, x, y, a.line, c.cut(.Mono, a.line_hint(), l.field.w - LINE_X - 14), cols, a.line_left(), a.part == .Line && a.list.is_none(), address_spans(a.line.text, t))
     c.clip = old
@@ -365,7 +360,7 @@ priv fn App.draw_dock(a: App, mut c: Canvas, t: Theme) {
     for n in a.dock_all() {
         let r = a.dock_icon(n)
         if r.is_empty() { continue }
-        let on = if n == DOCK_VARS { a.page == .Variables } else if n == DOCK_SET { a.page == .Settings } else if n == DOCK_LOG { a.page == .History } else { shows && n != DOCK_ADD && a.only == (if n >= DOCK_FIRST { all[n - DOCK_FIRST].clone() } else { "" }) }
+        let on = if n == DOCK_VARS { a.page == .Variables } else if n == DOCK_SET { a.page == .Settings } else if n == DOCK_LOG { a.page == .History } else { shows && a.page == .Request && n != DOCK_ADD && a.only == (if n >= DOCK_FIRST { all[n - DOCK_FIRST].clone() } else { "" }) }
         if on || a.hover == .Dock(n) { c.round(r, 8, t.select) }
         if on { c.fill(rect(d.x, r.y + 4, 3, 24), t.bill) }
         let ink = if on || a.hover == .Dock(n) { t.text } else { t.muted }
@@ -420,7 +415,8 @@ priv fn App.draw_tabs(a: App, mut c: Canvas, t: Theme) {
     // The one on show comes last, because it can lie over the others while it is dragged
     for n in 0..a.tab_count() {
         let i = if n + 1 == a.tab_count() { a.tab } else if n >= a.tab { n + 1 } else { n }
-        let here = i == a.tab
+        // Under a page no tab is on show
+        let here = i == a.tab && a.page == .Request
         let r = a.tab_seen(i)
         if here && a.tab_x is .Some(x) { r = rect(x, r.y, r.w, r.h) }
         c.clip = inside.meet(r)
@@ -527,6 +523,7 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
     }
 
     if !l.grid.is_empty() { a.draw_grid(mut c, t, l) }
+    if a.grid && a.pane == SCRIPT { let _ = c.text(.Small, r.x + 15, r.y + 46, c.cut(.Small, "Before it's sent, or after the answer. Click the word to change it.", r.w - 30), t.muted) }
     let (heads, body) = parts_of(a.request_text())
     let who = a.auth_label()
     for i in 0..TOOLS { flat(mut c, t, a.tool_rect(i), match i { 0 => who.0, 1 => type_name(heads, body), _ => "" }, false, a.hover == .Tool(i), i < 2) }
@@ -631,7 +628,20 @@ priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
         if over && a.pane != SIGN_IN { c.fill(rect(g.x + 2, r.y + 1, g.w - 4, GRID_ROW - 1), t.side) }
         // Lines make a table of it
         c.fill(rect(g.x + 15, r.y + GRID_ROW, g.w - 30, 1), t.line)
-        if p.at != NEW { c.fill(rect(v.x, r.y + 1, 1, GRID_ROW - 1), if a.hover == .GridSplit || a.drag == .GridSplit { t.focus } else { t.line }) }
+        if p.at != NEW && a.pane != SCRIPT { c.fill(rect(v.x, r.y + 1, 1, GRID_ROW - 1), if a.hover == .GridSplit || a.drag == .GridSplit { t.focus } else { t.line }) }
+        if a.pane == SCRIPT {
+            let new = p.at == NEW
+            let here = a.part == .Grid && p.at == a.cell_at
+            // A press on it turns it around
+            let when = if new { a.next_when() } else { a.pairs[p.at].name.clone() }
+            let pill = rect(r.x + 4, r.y + 7, r.w - 10, 22)
+            if !new { c.round(pill, 5, if a.hover == .GridCheck(i) { t.select } else { t.side }) }
+            let _ = c.text(.Small, pill.x + (pill.w - c.width(.Small, when)) / 2, r.y + 10, when, if new { t.muted } else if when == "Before" { t.sky } else { t.green })
+            if over && !new { cross(mut c, v.x + v.w + 9, r.y + 14, if a.hover == .GridDrop(i) { t.red } else { t.muted }) }
+            let text = if new { "" } else { c.cut(.Mono, a.pairs[p.at].value, v.w - 14) }
+            if here { a.draw_cell(mut c, t, v, a.cell, "token = body.token", a.grid_left(v), script_spans(a.cell.text, t)) } else if text.is_empty() { let _ = c.text(.Mono, v.x + 10, v.y + 8, "token = body.token", t.muted) } else { spans(mut c, v.x + 10, v.y + 8, text, 0, text.len(), t.text, script_spans(text, t)) }
+            continue
+        }
         if p.at != NEW && a.pane != SIGN_IN {
             let on = a.pairs[p.at].on
             let box = rect(g.x + 14, r.y + 10, 16, 16)
@@ -642,22 +652,26 @@ priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
         for in_value in [false, true] {
             let at = if in_value { v } else { r }
             let here = a.part == .Grid && p.part == a.cell_part && p.at == a.cell_at
-            let hint = if p.part == AUTH { match a.pairs[p.at].name { "Token" => "{{token}}", "Password" => "{{password}}", _ => "name" } } else if in_value { "value" } else if p.at != NEW || here { "name" } else { match p.part { QUERY => "Add a parameter", HEADS => "Add a header", _ => "Add a field" } }
+            let hint = if p.part == OAUTH { oauth_label(a.pairs, a.pairs[p.at].name).1 } else if p.part == AUTH { match a.pairs[p.at].name { "Token" => "{{token}}", "Password" => "{{password}}", _ => "name" } } else if in_value { "value" } else if p.at != NEW || here { "name" } else { match p.part { QUERY => "Add a parameter", HEADS => "Add a header", _ => "Add a field" } }
             if here && in_value == a.cell_value {
                 a.draw_cell(mut c, t, at, a.cell, hint, a.grid_left(at), var_spans(a.cell.text, t))
                 continue
             }
-            let text = if p.at == NEW { "" } else { c.cut(.Mono, if in_value { a.pairs[p.at].value } else { a.pairs[p.at].name }, at.w - 14) }
+            let text = if p.at == NEW { "" } else { c.cut(.Mono, if in_value { if p.part == OAUTH && (a.pairs[p.at].name == "Secret" || a.pairs[p.at].name == "Password") && !a.pairs[p.at].value.contains("{{") { dots(a.pairs[p.at].value) } else { a.pairs[p.at].value } } else if p.part == OAUTH { oauth_label(a.pairs, a.pairs[p.at].name).0 } else { a.pairs[p.at].name }, at.w - 14) }
             if text.is_empty() {
-                if !in_value || p.at != NEW || here { let _ = c.text(.Mono, at.x + 10, at.y + 8, hint, t.muted) }
+                if !in_value || p.at != NEW || here { let _ = c.text(.Mono, at.x + 10, at.y + 8, c.cut(.Mono, hint, at.w - 14), t.muted) }
                 continue
             }
             let on = a.pairs[p.at].on
             spans(mut c, at.x + 10, at.y + 8, text, 0, text.len(), if !on || (a.pane == SIGN_IN && !in_value) { t.muted } else if in_value { t.text } else { t.sky }, if on { var_spans(text, t) } else { [] })
         }
     }
+    if a.pane == SIGN_IN { a.draw_sign_note(mut c, t, g.y + GRID_TOP + (all.len() - a.grid_top).to_i64() * GRID_ROW) }
     c.clip = old
+    a.draw_sign(mut c, t)
 }
+
+priv fn dots(s: str) -> str { "•".repeat(std.num.min(s.len(), 12)) }
 
 /// What will be sent, as it's made beside it: the first line, the headers in two columns, and the body.
 priv fn App.draw_made(a: App, mut c: Canvas, t: Theme, l: Layout) {
@@ -860,7 +874,7 @@ priv fn explain(text: str) -> (str, str) {
 }
 
 /// Splits text into lines that fit, at spaces.
-priv fn wrap(c: Canvas, f: Font, text: str, room: i64) -> Vec<str> {
+fn wrap(c: Canvas, f: Font, text: str, room: i64) -> Vec<str> {
     let out: Vec<str> = []
     let line = ""
     for word in text.split(" ") {
@@ -982,6 +996,24 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         c.fill(rect(r.x + 1, r.y + 47, r.w - 2, 1), t.line)
     }
     if is_typed(l.ask) {
+        if l.ask == .NewVar {
+            // Where it goes
+            let b = a.var_rect(.None)
+            c.round(b, 4, if a.hover == .VarEnv || a.var_open { t.select } else { t.side })
+            let x = c.text(.Small, b.x + 10, b.y + 7, "in", t.muted) + 7
+            let _ = c.text(.Mono, x, b.y + 5, c.cut(.Mono, a.var_env, b.w - 60), t.green)
+            chevron(mut c, b.x + b.w - 19, b.y + 13, t.muted)
+            if a.var_open {
+                let all = a.var_envs()
+                for n in 0..all.len() {
+                    let row = a.var_rect(.Some(n))
+                    if a.hover == .VarIn(n) { c.round(row, 4, t.select) }
+                    let _ = c.text(.Mono, row.x + 30, row.y + 4, c.cut(.Mono, all[n], row.w - 90), t.text)
+                    if all[n] == a.var_env { tick(mut c, rect(row.x + 8, row.y + 6, 16, 16), t.accent_text) }
+                    if all[n] == a.env { let _ = c.text(.Small, row.x + row.w - 10 - c.width(.Small, "in use"), row.y + 6, "in use", t.muted) }
+                }
+            }
+        }
         let title = match l.ask { .NewEnv => "New environment", .NewMethod => "Method", .NewVar => "Save ${c.cut(.Small, a.taken, 90)} as", _ => "" }
         let _ = c.text(.Small, r.x + 14, r.y + 9, c.cut(.Small, title, r.w - 28), t.muted)
         let f = rect(r.x + 12, r.y + 31, r.w - 24, 32)
@@ -1139,6 +1171,37 @@ priv fn App.draw_leave(a: App, mut c: Canvas, t: Theme) {
     let _ = c.text(.Text, go.x + (go.w - c.width(.Text, word)) / 2, go.y + 5, word, t.ink)
 }
 
+/// The five numbers, and a bar for every step between the fastest and the slowest.
+priv fn App.draw_spread(a: App, mut c: Canvas, t: Theme, r: Rect) {
+    let s = a.spread()
+    if s.times.is_empty() {
+        let _ = c.text(.Text, r.x, r.y + 6, if s.failed > 0 { c.cut(.Text, s.why, r.w) } else { "Waiting for the first answer" }, if s.failed > 0 { t.red } else { t.muted })
+        return
+    }
+    let all = s.numbers()
+    for i in 0..all.len() {
+        let x = r.x + r.w * i.to_i64() / all.len().to_i64()
+        let _ = c.text(.Small, x, r.y, all[i].0, t.muted)
+        let _ = c.text(.Bold, x, r.y + 16, all[i].1, t.text)
+    }
+    let bars = s.bars()
+    let most: u64 = 1
+    for b in bars { most = std.num.max(most, b.1) }
+    let (low, high) = (r.y + r.h - 22, r.h - 78)
+    let step = r.w / bars.len().to_i64()
+    for i in 0..bars.len() {
+        let x = r.x + i.to_i64() * step
+        let h = (bars[i].1.to_i64() * high + most.to_i64() - 1) / most.to_i64()
+        if h > 0 { c.fill(rect(x, low - h, step - 4, h), t.sky) } else { c.fill(rect(x, low - 1, step - 4, 1), t.line) }
+        if bars[i].1 == most {
+            let n = "${bars[i].1}"
+            let _ = c.text(.Small, x + (step - 4 - c.width(.Small, n)) / 2, low - h - 15, n, t.muted)
+        }
+        // Every second one has room for its time
+        if i % 2 == 0 { let _ = c.text(.Small, x, low + 4, curlew.repeat.fine(bars[i].0), t.muted) }
+    }
+}
+
 priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
     let b = a.sweep_box()
     if b.is_empty() || b.meet(c.clip).is_empty() { return }
@@ -1148,14 +1211,14 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
     let total = s.shots.len()
     let bad = a.bad_shots()
     let over = s.ended > 0
-    let title = if s.started == 0 { "Send ${if s.folder.is_empty() { "everything" } else { "all in ${s.folder}" }}" } else if !over { "Sending" } else { "${total - bad.len()} of $total good in ${quick((s.ended - s.started) / 1_000_000)}" }
-    let note = if s.started == 0 { "$total requests, ${if a.env.is_empty() { "no environment" } else { "with ${a.env}" }}" } else { "${s.count * 100 / total}%" }
+    let title = if s.same.is_some() { if s.started == 0 { "Repeat ${s.folder}" } else if over && bad.is_empty() { "$total answers in ${quick((s.ended - s.started) / 1_000_000)}" } else if over { "${bad.len()} of $total went wrong" } else { "Repeating" } } else if s.started == 0 { "Send ${if s.folder.is_empty() { "everything" } else { "all in ${s.folder}" }}" } else if !over { "Sending" } else { "${total - bad.len()} of $total good in ${quick((s.ended - s.started) / 1_000_000)}" }
+    let note = if s.started == 0 && s.same.is_some() { if a.env.is_empty() { "no environment" } else { "with ${a.env}" } } else if s.started == 0 { "$total requests, ${if a.env.is_empty() { "no environment" } else { "with ${a.env}" }}" } else { "${s.count * 100 / total}%" }
     let nw = c.width(.Mono, note)
     let _ = c.text(.Bold, b.x + 16, b.y + 13, c.cut(.Bold, title, b.w - nw - 48), if over && !bad.is_empty() { t.red } else { t.text })
     let _ = c.text(.Mono, b.x + b.w - 16 - nw, b.y + 12, note, t.muted)
     // The line under the title fills up
     c.fill(rect(b.x + 1, b.y + 44, b.w - 2, 2), t.line)
-    if s.started > 0 { c.fill(rect(b.x + 1, b.y + 44, (b.w - 2) * s.count.to_i64() / total.to_i64(), 2), if bad.is_empty() { t.green } else { t.red }) }
+    if s.started > 0 { c.fill(rect(b.x + 1, b.y + 44, (b.w - 2) * s.count.to_i64() / std.num.max(total.to_i64(), 1), 2), if bad.is_empty() { t.green } else { t.red }) }
     for i in 0..total {
         let r = a.sweep_square(i)
         if r.is_empty() { break }
@@ -1178,6 +1241,20 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
         let ew = c.width(.Small, end)
         let _ = c.text(.Mono, x, r.y + 2, c.cut(.Mono, one.name, r.x + r.w - 28 - ew - x), t.text)
         let _ = c.text(.Small, r.x + r.w - 15 - ew, r.y + 5, end, t.red)
+    }
+    if s.same is .Some(one) {
+        if s.started == 0 {
+            let _ = c.text(.Text, b.x + 16, b.y + 56, "How many times? Up to $AT_ONCE go out at the same time.", t.muted)
+        } else { a.draw_spread(mut c, t, rect(b.x + 16, b.y + 58 + a.sweep_rows().0 * SQUARE + 6, b.w - 32, SPREAD_H - 10)) }
+        for i in 0..TIMES.len() {
+            let r = a.sweep_button(SWEEP_TIMES + i)
+            if r.is_empty() { continue }
+            let on = a.hover == .Sweep(SWEEP_TIMES + i)
+            // Only what changes nothing invites
+            let safe = is_safe(one.method)
+            button(mut c, t, r, if s.started == 0 { "${TIMES[i]} times" } else { "${TIMES[i]} more" }, false, on, false)
+            if safe && i == 1 && s.started == 0 { c.outline(r, 4, 1, t.accent) }
+        }
     }
     button(mut c, t, a.sweep_button(SWEEP_STOP), if s.started == 0 { "Cancel" } else if over { "Close" } else { "Stop" }, false, a.hover == .Sweep(SWEEP_STOP), false)
     let safe = a.sweep_button(SWEEP_SAFE)

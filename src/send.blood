@@ -23,8 +23,12 @@ pub struct Answer {
     body: Vec<u8> = []
     size: u64 = 0
     ms: u64 = 0
+    /// The same, finer; only on an answer that just came.
+    us: u64 = 0
     /// It came over HTTP/2.
     two: bool = false
+    /// The cookies that came on the way, over the old ones.
+    baked: Vec<curlew.cookies.Cookie> = []
     /// The way to this answer, the first redirect first.
     hops: Vec<Hop> = []
     /// The body is compressed, because nobody looks at it now.
@@ -202,6 +206,29 @@ priv fn next_of(r: curlew.request.Request, status: u64, to: str) -> Option<curle
     .Some(n)
 }
 
+/// The request with the cookies that its address gets.
+pub fn with_cookies(r: curlew.request.Request) -> curlew.request.Request needs { std.sys.Clock } {
+    if r.jar.is_empty() { return r.clone() }
+    let own = r.header("cookie") ?? ""
+    let all = curlew.cookies.header(r.jar, own, r.url, std.sys.Clock.wall().ns / 1_000_000_000)
+    let out = r.clone()
+    if all == own { return out }
+    out.headers.retain { h => !std.text.eq_ignore_ascii_case(h.0, "cookie") }
+    out.headers.push(("Cookie", all))
+    out
+}
+
+/// Takes the cookies of an answer: for the next hop, and for later.
+priv fn bake(mut at: curlew.request.Request, mut baked: Vec<curlew.cookies.Cookie>, a: Answer) needs { std.sys.Clock } {
+    for h in a.headers {
+        if !std.text.eq_ignore_ascii_case(h.0, "set-cookie") { continue }
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        let .Some(c) = curlew.cookies.read(at.url, h.1, now) else { continue }
+        curlew.cookies.put(mut at.jar, c, now)
+        baked.push(c)
+    }
+}
+
 /// `r` must already have its variables filled in.
 pub fn send(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock } fails { curlew.request.Problem } {
     watch(r, o, { _, _ => true })?
@@ -212,17 +239,22 @@ pub fn watch(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> bool
     let started = std.sys.Clock.now()
     let at = r.clone()
     let hops: Vec<Hop> = []
-    let a = once(at, o, each)?
+    let baked: Vec<curlew.cookies.Cookie> = []
+    let a = once(with_cookies(at), o, each)?
+    bake(mut at, mut baked, a)
     if o.follow {
         while next_of(at, a.status, a.header("location")) is .Some(next) {
             if hops.len() == MOST_HOPS { fail curlew.request.Problem { text: "Too many redirects. The last one goes to ${next.url}" } }
             hops.push(Hop { status: a.status, url: at.url.clone() })
             at = next.clone()
-            a = once(at, o, each)?
+            a = once(with_cookies(at), o, each)?
+            bake(mut at, mut baked, a)
         }
     }
-    a.ms = (std.sys.Clock.now() - started) / 1_000_000
+    a.us = (std.sys.Clock.now() - started) / 1000
+    a.ms = a.us / 1000
     a.hops = hops
+    a.baked = baked
     a
 }
 
@@ -252,7 +284,8 @@ priv fn receive(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> b
             fail curlew.request.Problem { text: told(r, e) }
         } }
         a.size += part.data.len()
-        a.ms = (std.sys.Clock.now() - started) / 1_000_000
+        a.us = (std.sys.Clock.now() - started) / 1000
+        a.ms = a.us / 1000
         if !part.data.is_empty() && !each(a, part.data) { break }
         if part.done { break }
         if a.ms > o.timeout_ms && !(events && o.live) {
@@ -260,7 +293,8 @@ priv fn receive(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> b
             fail too_late(r.url, o)
         }
     }
-    a.ms = (std.sys.Clock.now() - started) / 1_000_000
+    a.us = (std.sys.Clock.now() - started) / 1000
+    a.ms = a.us / 1000
     a
 }
 
@@ -281,11 +315,14 @@ priv fn once(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> bool
 /// The answer that comes back has no body, only its size.
 pub fn stream(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
     let trouble: Option<std.sys.IoError> = Option.None
-    let a = receive(r, o, { _, data => std.sys.Stdio.write_out_or_broken_pipe(data) catch { e => {
+    let a = receive(with_cookies(r), o, { _, data => std.sys.Stdio.write_out_or_broken_pipe(data) catch { e => {
         trouble = .Some(e.clone())
         false
     } } })?
     if trouble is .Some(e) { fail e.clone() }
+    let (at, baked) = (r.clone(), [c.clone() for c in a.baked])
+    bake(mut at, mut baked, a)
+    a.baked = baked
     a
 }
 
@@ -308,6 +345,20 @@ test "redirects are followed, remembered and don't carry secrets away" {
     let other = next_of(r, 302, "https://y.dev/") ?? curlew.request.Request {}
     assert other.method == "GET" && other.body.is_empty() && other.headers.len() == 1 && other.headers[0].0 == "Accept"
     assert next_of(r, 301, "http://x.dev/").is_none() && next_of(r, 200, "/c").is_none() && next_of(r, 301, "").is_none()
+}
+
+test "a cookie of a redirect goes to the next address, and not to another site" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        let heads = http.ClientHeaders.new()
+        for h in [("Location", "/home"), ("Set-Cookie", "sid=1; Path=/"), ("Set-Cookie", "b=2")] { heads.append(h.0, h.1)? }
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/in" }, 302, heads, []))
+        http.ClientStubCtrl.on_get("/home", 200, "hi")
+        let r = curlew.request.Request { url: "https://x.dev/in", jar: [curlew.cookies.Cookie { name: "old", value: "0", host: "x.dev" }, curlew.cookies.Cookie { name: "no", value: "0", host: "y.dev" }] }
+        let a = send(r, Options { follow: true })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("cookie") == Option.Some("old=0") && seen[1].headers.get("cookie") == Option.Some("old=0; sid=1; b=2")
+        assert [c.name.clone() for c in a.baked] == ["sid", "b"] && a.status == 200
+    }
 }
 
 test "a bad header is a problem, not a crash" {

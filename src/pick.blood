@@ -1,9 +1,13 @@
-/// Pulls data out of a web page, in the shorthand that Emmet and CSS share.
+/// Pulls data out of a web page or out of JSON, in the shorthand that Emmet and CSS share.
 ///
 ///     ul.menu>li>a                    the text of every match, one per line
 ///     a.title@href                    an attribute; addresses come in full
 ///     li{Sale}*5                      the first five that have this text
 ///     article>(h2+.price+a@href)      a line for every article, its parts between tabs
+///
+///     items>(name+owner.login)        in JSON, a line for every item
+///     items[state=open]>title         only those where a field has this value
+///     items>0>id                      the first one; `length` is how many there are
 ///
 /// A tag, `#id`, `.class` and `[name=value]` say what it is; `>` is a child, a space is anywhere below, `+` is right after.
 namespace curlew.pick
@@ -271,7 +275,126 @@ priv fn value(d: [u8], n: Node, attr: str, base: str) -> str {
 pub fn of(r: curlew.request.Request, vars: curlew.request.Vars, a: curlew.send.Answer) -> Option<str> fails { curlew.request.Problem } {
     let .Some(text) = r.header(LINE) else { return .None }
     let p = read(curlew.request.expand(text, vars)?)?
-    if a.is_page() { .Some(p.from_page(a.body, a.url)) } else { .None }
+    if a.is_page() { .Some(p.from_page(a.body, a.url)) } else if a.is_json() { .Some(p.from_json(a.body)) } else { .None }
+}
+
+// ---------------------------------------------------------------- JSON
+
+/// In JSON every part of a step is a name: `a.b@c` is the same way as `a>b>c`.
+priv fn names_of(p: Path) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for s in p.steps {
+        let how = s.how
+        if !s.tag.is_empty() || (s.classes.is_empty() && s.id.is_empty()) {
+            out.push(Step { how, tag: s.tag.clone() })
+            how = .Child
+        }
+        for c in s.classes {
+            out.push(Step { how, tag: curlew.request.lower(c) })
+            how = .Child
+        }
+        if !s.id.is_empty() { out.push(Step { how, tag: curlew.request.lower(s.id) }) }
+        let last = out.len() - 1
+        out[last].has = s.has.clone()
+        out[last].text = s.text.clone()
+    }
+    if !p.attr.is_empty() { out.push(Step { how: How.Child, tag: p.attr.clone() }) }
+    out
+}
+
+/// Text as it is, on one line; nothing for nothing; the rest as JSON. A list is its values.
+priv fn told(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.replace("\r", "").replace("\n", " ").replace("\t", " "),
+        .Null => "",
+        .List { items } => {
+            let all: Vec<str> = []
+            for i in 0..items.len() {
+                if items[i] is .Object { .. } || items[i] is .List { .. } { return v.encode() }
+                all.push(told(items[i]))
+            }
+            std.text.join(all, ", ")
+        }
+        _ => v.encode(),
+    }
+}
+
+/// Whether a value has the fields and the text that a step asks for.
+priv fn Step.suits(s: Step, v: std.json.Value) -> bool {
+    for (name, how, value) in s.has {
+        let .Some(got) = field(v, name) else { return false }
+        let g = told(got)
+        if !(match how { "" => true, "=" => g == value, "*" => g.contains(value), "^" => g.starts_with(value), _ => g.ends_with(value) }) { return false }
+    }
+    s.text.is_empty() || curlew.request.lower(told(v)).contains(s.text)
+}
+
+priv fn field(v: std.json.Value, low: str) -> Option<std.json.Value> {
+    if v is .Object { keys, values } { for i in 0..keys.len() { if curlew.request.lower(keys[i]) == low { return .Some(values[i].clone()) } } }
+    .None
+}
+
+/// Adds what the steps from `k` on lead to. A list on the way is looked through.
+priv fn follow(v: std.json.Value, steps: Vec<Step>, k: u64, most: u64, mut out: Vec<std.json.Value>, deep: u64) {
+    if out.len() >= most || deep > 200 { return }
+    let s = steps[k]
+    match v {
+        .List { items } => {
+            if s.tag == "length" { return found(std.json.Value.from_u64(items.len()), steps, k, most, mut out, deep) }
+            let place: Option<u64> = try std.text.parse_u64(s.tag)
+            if place is .Some(n) { return if n < items.len() { found(items[n], steps, k, most, mut out, deep) } }
+            for i in 0..items.len() { follow(items[i], steps, k, most, mut out, deep + 1) }
+        }
+        .Object { keys, values } => for i in 0..keys.len() {
+            if s.tag.is_empty() || s.tag == curlew.request.lower(keys[i]) { found(values[i], steps, k, most, mut out, deep) }
+            if s.how == .Below { follow(values[i], steps, k, most, mut out, deep + 1) }
+        },
+        _ => {}
+    }
+}
+
+/// A value whose name fits: the ones in it that suit are the end, or the next step starts there.
+priv fn found(v: std.json.Value, steps: Vec<Step>, k: u64, most: u64, mut out: Vec<std.json.Value>, deep: u64) {
+    if v is .List { items } && (!steps[k].has.is_empty() || !steps[k].text.is_empty()) {
+        for i in 0..items.len() { if steps[k].suits(items[i]) { if k + 1 == steps.len() { out.push(items[i].clone()) } else { follow(items[i], steps, k + 1, most, mut out, deep + 1) } } }
+        return
+    }
+    if !steps[k].suits(v) { return }
+    if k + 1 == steps.len() { out.push(v.clone()) } else { follow(v, steps, k + 1, most, mut out, deep + 1) }
+}
+
+/// The data, a line for every match. Lists at the end of the way are a line for each of their values.
+pub fn Picker.from_json(p: Picker, body: [u8]) -> str {
+    let root = std.json.Value.parse_bytes(body) catch { std.json.Bad { .. } => return "" }
+    let most = if p.most > 0 { p.most } else { 1_000_000 }
+    let hits: Vec<std.json.Value> = []
+    let steps = names_of(p.path)
+    follow(root, steps, 0, most, mut hits, 0)
+    let rows: Vec<std.json.Value> = []
+    for h in hits { if h is .List { items } { for i in 0..items.len() { if rows.len() < most { rows.push(items[i].clone()) } } } else { rows.push(h.clone()) } }
+    let columns = [names_of(c) for c in p.columns]
+    let out: Vec<str> = []
+    for r in rows {
+        if out.len() >= most { break }
+        if columns.is_empty() {
+            let line = told(r)
+            if !line.trim().is_empty() { out.push(line) }
+            continue
+        }
+        let cells: Vec<str> = []
+        for c in columns {
+            // What is right in it comes before what is somewhere below
+            let near = c.clone()
+            near[0].how = .Child
+            let cell: Vec<std.json.Value> = []
+            follow(r, near, 0, 1, mut cell, 0)
+            if cell.is_empty() { follow(r, c, 0, 1, mut cell, 0) }
+            cells.push(if cell.is_empty() { "" } else { told(cell[0]) })
+        }
+        let line = std.text.join(cells, "\t")
+        if !line.trim().is_empty() { out.push(line) }
+    }
+    std.text.join(out, "\n")
 }
 
 /// The data, a line for every match.
@@ -335,6 +458,15 @@ test "parts of a page by what they are and where they stand" {
 test "a line for each, with its parts" {
     assert got("article.card>(h2+.price+a@href)")? == "Lamp\t10\thttps://x.dev/lamp\nTable\t20 more\thttps://y.dev/t"
     assert got("article(h2 + b + @class)*1")? == "Lamp\t\tcard new"
+}
+
+test "JSON gives its values, and a line for each with its parts" {
+    let shop = std.bytes.of_str("{\"total\":3,\"items\":[{\"id\":1,\"Name\":\"Lamp\",\"tags\":[\"a\",\"b\"],\"owner\":{\"login\":\"ada\"},\"ok\":true},{\"id\":2,\"Name\":\"Big\\ntable\",\"owner\":{\"login\":\"eve\",\"id\":9},\"ok\":false},{\"id\":3,\"Name\":null}],\"next\":{\"id\":7}}")
+    for (what, want) in [
+        ("items>name", "Lamp\nBig table"), ("items>(id+name+owner.login)", "1\tLamp\tada\n2\tBig table\teve\n3\t\t"), ("items>(login)", "ada\neve"), ("id", "1\n2\n9\n3\n7"), ("id*2", "1\n2"), ("items>id*2", "1\n2"),
+        ("items>1>name", "Big table"), ("items>length", "3"), ("items.owner.login", "ada\neve"), ("items[id=2]>name", "Big table"), ("items[ok=true]>(id+tags)", "1\ta, b"), ("tags", "a\nb"), ("items{big}>id", "2"), ("next@id", "7"), ("next", "{\"id\":7}"), ("nope", ""), ("next>*", "7"),
+    ] { assert "$what: ${read(what)?.from_json(shop)}" == "$what: $want" }
+    assert read("name")?.from_json(b"[{\"name\":\"a\"},{\"name\":\"b\"}]") == "a\nb" && read("a")?.from_json(b"{oops").is_empty()
 }
 
 test "what can't be read is refused, and odd pages end" {

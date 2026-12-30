@@ -90,6 +90,14 @@ pub fn App.dock_pressed(mut a: App, n: u64) {
     if n == DOCK_VARS { return a.run(.EditEnv) }
     if n == DOCK_SET { return a.run(.Settings) }
     if n == DOCK_LOG { return a.run(.History) }
+    // From a page it leads back to the requests
+    if a.page != .Request {
+        a.leave_page()
+        if a.layout().rail.is_empty() { a.run(.Rail) }
+        a.show_only(if n >= DOCK_FIRST && n - DOCK_FIRST < a.collections().len() { a.collections()[n - DOCK_FIRST].clone() } else { "" })
+        if n == DOCK_ADD { a.run(.NewFolder) }
+        return
+    }
     // A second press on what shows hides the list
     let all = a.collections()
     let to = if n >= DOCK_FIRST && n - DOCK_FIRST < all.len() { all[n - DOCK_FIRST].clone() } else { "" }

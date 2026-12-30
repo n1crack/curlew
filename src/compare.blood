@@ -1,0 +1,205 @@
+/// What is different between two answers, line by line.
+///
+/// JSON is laid out first with its names in order, so that only the values count and not how a server wrote them.
+namespace curlew.compare
+
+/// `text` has a sign before every line: `-` was there before, `+` is new.
+pub struct Diff { text: str, gone: u64 = 0, new: u64 = 0 }
+
+/// Lines around a change that stay, to see where it is.
+priv const AROUND: u64 = 3
+/// With more differences than this the rest counts as all different; finding the shortest way would take too long.
+priv const MOST: i64 = 1500
+
+/// An answer as the text that is compared.
+pub fn text_of(a: curlew.send.Answer) -> str {
+    if a.is_json() && a.body.len() <= 4_194_304 && (try std.json.Value.parse_bytes(a.body)) is .Ok(v) {
+        let out = ""
+        lay(v, "", mut out)
+        return out
+    }
+    if a.is_page() { return curlew.readable.markdown(a.body, a.url) }
+    if curlew.paint.is_binary(a.body) { "(binary, ${a.body.len()} bytes, ${std.enc.hex_str(std.crypto.sha256(a.body))[..16]})" } else { std.text.from_utf8_lossy(a.body) }
+}
+
+priv fn lay(v: std.json.Value, deep: str, mut out: str) {
+    match v {
+        .Object { keys, values } if keys.len() > 0 => {
+            let turn = [i for i in 0..keys.len()]
+            turn.sort_by_key({ i => keys[i].clone() })
+            out.push("{\n")
+            for n in 0..turn.len() {
+                out.push("$deep  ${std.json.encode(keys[turn[n]])}: ")
+                lay(values[turn[n]], "$deep  ", mut out)
+                out.push(if n + 1 < turn.len() { ",\n" } else { "\n" })
+            }
+            out.push("$deep}")
+        }
+        .List { items } if items.len() > 0 => {
+            out.push("[\n")
+            for i in 0..items.len() {
+                out.push("$deep  ")
+                lay(items[i], "$deep  ", mut out)
+                out.push(if i + 1 < items.len() { ",\n" } else { "\n" })
+            }
+            out.push("$deep]")
+        }
+        _ => out.push(v.encode()),
+    }
+}
+
+/// Which lines of the new text are also in the old one, as pairs of places in order: Myers' way, from both ends inwards first.
+priv fn same(a: Vec<str>, b: Vec<str>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from < a.len() && from < b.len() && a[from] == b[from] {
+        out.push((from, from))
+        from += 1
+    }
+    let end: u64 = 0
+    while end < a.len() - from && end < b.len() - from && a[a.len() - 1 - end] == b[b.len() - 1 - end] { end += 1 }
+    let n = (a.len() - from - end).to_i64()
+    let m = (b.len() - from - end).to_i64()
+    if n > 0 && m > 0 {
+        // How far each diagonal got, for every number of differences
+        let reach: Vec<i32> = [0i32 for _ in 0..(2 * MOST + 3).to_u64()]
+        let steps: Vec<Vec<i32>> = []
+        let mid = MOST + 1
+        let found: i64 = -1
+        for d in 0..std.num.min(n + m, MOST) + 1 {
+            steps.push([reach[(mid + k).to_u64()] for k in -d..d + 1])
+            let k = -d
+            while k <= d {
+                let (left, right) = (reach[(mid + k - 1).to_u64()].to_i64(), reach[(mid + k + 1).to_u64()].to_i64())
+                let x = if k == -d || (k != d && left < right) { right } else { left + 1 }
+                while x < n && x - k < m && x >= 0 && a[from + x.to_u64()] == b[from + (x - k).to_u64()] { x += 1 }
+                reach[(mid + k).to_u64()] = x.to_i32()
+                if x >= n && x - k >= m { found = d }
+                k += 2
+            }
+            if found >= 0 { break }
+        }
+        // Back from the end, step by step
+        let pairs: Vec<(u64, u64)> = []
+        let (x, y) = (n, m)
+        let d = found
+        while d > 0 {
+            let was = steps[d.to_u64()].clone()
+            let k = x - y
+            let left: i64 = if k - 1 >= -d { was[(k - 1 + d).to_u64()].to_i64() } else { -1 }
+            let right: i64 = if k + 1 <= d { was[(k + 1 + d).to_u64()].to_i64() } else { -1 }
+            let down = k == -d || (k != d && left < right)
+            let px = if down { right } else { left }
+            let py = px - if down { k + 1 } else { k - 1 }
+            while x > px && y > py && x > (if down { px } else { px + 1 }) {
+                x -= 1
+                y -= 1
+                pairs.push((from + x.to_u64(), from + y.to_u64()))
+            }
+            x = px
+            y = py
+            d -= 1
+        }
+        if found >= 0 { while x > 0 && y > 0 {
+            x -= 1
+            y -= 1
+            pairs.push((from + x.to_u64(), from + y.to_u64()))
+        } }
+        for i in 0..pairs.len() { out.push(pairs[pairs.len() - 1 - i]) }
+    }
+    for i in 0..end { out.push((a.len() - end + i, b.len() - end + i)) }
+    out
+}
+
+pub fn of(old: str, new: str) -> Diff {
+    let a = [l.clone() for l in old.lines()]
+    let b = [l.clone() for l in new.lines()]
+    // A sign and a line for everything, in the order people read it
+    let all: Vec<(u8, str)> = []
+    let (i, j) = (0u64, 0u64)
+    let pairs = same(a, b)
+    pairs.push((a.len(), b.len()))
+    let out = Diff { text: "" }
+    for p in pairs {
+        while i < p.0 {
+            all.push(('-', a[i].clone()))
+            out.gone += 1
+            i += 1
+        }
+        while j < p.1 {
+            all.push(('+', b[j].clone()))
+            out.new += 1
+            j += 1
+        }
+        if i < a.len() && j < b.len() { all.push((' ', a[i].clone())) }
+        i += 1
+        j += 1
+    }
+    if out.gone == 0 && out.new == 0 { return out }
+    // Long stretches without a change are only counted
+    let near = [false for _ in 0..all.len()]
+    let last: Option<u64> = Option.None
+    for n in 0..all.len() {
+        if all[n].0 != ' ' { last = .Some(n) }
+        if last is .Some(l) && n - l <= AROUND { near[n] = true }
+    }
+    last = .None
+    for back in 0..all.len() {
+        let n = all.len() - 1 - back
+        if all[n].0 != ' ' { last = .Some(n) }
+        if last is .Some(l) && l - n <= AROUND { near[n] = true }
+    }
+    let n: u64 = 0
+    while n < all.len() {
+        if near[n] {
+            out.text.push("${if all[n].0 == '-' { "-" } else if all[n].0 == '+' { "+" } else { " " }} ${all[n].1}\n")
+            n += 1
+            continue
+        }
+        let from = n
+        while n < all.len() && !near[n] { n += 1 }
+        out.text.push("  … ${n - from} the same\n")
+    }
+    out
+}
+
+/// How much is different, in words.
+pub fn Diff.said(d: Diff) -> str { if d.gone == 0 && d.new == 0 { "No difference" } else { "${d.gone} line${if d.gone == 1 { "" } else { "s" }} gone, ${d.new} new" } }
+
+test "only what changed shows, with what is around it" {
+    let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj"
+    assert of(old, old).text.is_empty() && of(old, old).said() == "No difference"
+    let d = of(old, "a\nb\nc\nd\ne\nf\ng\nh\nX\nj\nk")
+    assert d.text == "  … 5 the same\n  f\n  g\n  h\n- i\n+ X\n  j\n+ k\n" && d.said() == "1 line gone, 2 new"
+    assert of("", "a").text == "+ a\n" && of("a", "").text == "- a\n"
+    assert of("a\nb\nc\na\nb\nb\na", "c\nb\na\nb\na\nc").gone == 3
+}
+
+test "whatever is compared, both texts can be read out of it" {
+    let words = ["a", "b", "c"]
+    for seed in 0..300u64 {
+        let texts: Vec<Vec<str>> = [[], []]
+        let n = seed * 7919 + 13
+        for side in 0..2u64 { for _ in 0..n % (5 + side) + 1 {
+            n = (n * 1_103_515_245 + 12_345) % 2_147_483_648
+            texts[side].push(words[n / 65_536 % 3].clone())
+        } }
+        let d = of(std.text.join(texts[0], "\n"), std.text.join(texts[1], "\n"))
+        if d.text.is_empty() {
+            assert texts[0] == texts[1]
+            continue
+        }
+        if d.text.contains("…") { continue }
+        for (side, skip) in [(0u64, "+"), (1, "-")] {
+            let back = [l[2..].clone() for l in d.text.lines() if !l.starts_with(skip)]
+            assert std.text.join(back, "") == std.text.join(texts[side], "")
+        }
+    }
+}
+
+test "the order of names in JSON is no difference" {
+    let a = curlew.send.Answer { status: 200, url: "", headers: [("Content-Type", "application/json")], body: b"{\"b\":[1,2],\"a\":{}}".to_vec() }
+    let b = curlew.send.Answer { status: 200, url: "", headers: [("Content-Type", "application/json")], body: b"{ \"a\": {}, \"b\": [1, 3] }".to_vec() }
+    assert text_of(a) == "{\n  \"a\": {},\n  \"b\": [\n    1,\n    2\n  ]\n}"
+    assert of(text_of(a), text_of(b)).said() == "1 line gone, 1 new"
+}
