@@ -26,8 +26,8 @@ pub struct Scene {
     said: Vec<str> = []
 }
 
-/// The lines of a request for one of the two times.
-pub fn lines(r: curlew.request.Request, when: str) -> Vec<str> { [h.1.clone() for h in r.headers if curlew.request.lower(h.0) == when && !h.1.trim().is_empty()] }
+/// The lines of a request for one of the two times, without those that are only a note.
+pub fn lines(r: curlew.request.Request, when: str) -> Vec<str> { [h.1.clone() for h in r.headers if curlew.request.lower(h.0) == when && !h.1.trim().is_empty() && !h.1.trim().starts_with("#")] }
 
 pub fn any(r: curlew.request.Request) -> bool { !lines(r, BEFORE).is_empty() || !lines(r, AFTER).is_empty() }
 

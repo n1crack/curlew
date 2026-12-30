@@ -527,7 +527,6 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
     }
 
     if !l.grid.is_empty() { a.draw_grid(mut c, t, l) }
-    if a.grid && a.pane == SCRIPT { let _ = c.text(.Small, r.x + 15, r.y + 46, c.cut(.Small, "Before it's sent, or after the answer. Click the word to change it.", r.w - 30), t.muted) }
     let (heads, body) = parts_of(a.request_text())
     let who = a.auth_label()
     for i in 0..TOOLS { flat(mut c, t, a.tool_rect(i), match i { 0 => who.0, 1 => type_name(heads, body), _ => "" }, false, a.hover == .Tool(i), i < 2) }
@@ -619,6 +618,7 @@ priv fn tick(mut c: Canvas, r: Rect, ink: u32) {
 }
 
 priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
+    if a.pane == SCRIPT { return a.draw_code(mut c, t) }
     let g = l.grid
     if a.places().is_empty() { let _ = c.text(.Text, g.x + 15, g.y + 12, "No sign-in. Choose one above.", t.muted) }
     let old = within(mut c, rect(g.x + 2, g.y, g.w - 4, g.h))
@@ -632,20 +632,7 @@ priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
         if over && a.pane != SIGN_IN { c.fill(rect(g.x + 2, r.y + 1, g.w - 4, GRID_ROW - 1), t.side) }
         // Lines make a table of it
         c.fill(rect(g.x + 15, r.y + GRID_ROW, g.w - 30, 1), t.line)
-        if p.at != NEW && a.pane != SCRIPT { c.fill(rect(v.x, r.y + 1, 1, GRID_ROW - 1), if a.hover == .GridSplit || a.drag == .GridSplit { t.focus } else { t.line }) }
-        if a.pane == SCRIPT {
-            let new = p.at == NEW
-            let here = a.part == .Grid && p.at == a.cell_at
-            // A press on it turns it around
-            let when = if new { a.next_when() } else { a.pairs[p.at].name.clone() }
-            let pill = rect(r.x + 4, r.y + 7, r.w - 10, 22)
-            if !new { c.round(pill, 5, if a.hover == .GridCheck(i) { t.select } else { t.side }) }
-            let _ = c.text(.Small, pill.x + (pill.w - c.width(.Small, when)) / 2, r.y + 10, when, if new { t.muted } else if when == "Before" { t.sky } else { t.green })
-            if over && !new { cross(mut c, v.x + v.w + 9, r.y + 14, if a.hover == .GridDrop(i) { t.red } else { t.muted }) }
-            let text = if new { "" } else { c.cut(.Mono, a.pairs[p.at].value, v.w - 14) }
-            if here { a.draw_cell(mut c, t, v, a.cell, "token = body.token", a.grid_left(v), script_spans(a.cell.text, t)) } else if text.is_empty() { let _ = c.text(.Mono, v.x + 10, v.y + 8, "token = body.token", t.muted) } else { spans(mut c, v.x + 10, v.y + 8, text, 0, text.len(), t.text, script_spans(text, t)) }
-            continue
-        }
+        if p.at != NEW { c.fill(rect(v.x, r.y + 1, 1, GRID_ROW - 1), if a.hover == .GridSplit || a.drag == .GridSplit { t.focus } else { t.line }) }
         if p.at != NEW && a.pane != SIGN_IN {
             let on = a.pairs[p.at].on
             let box = rect(g.x + 14, r.y + 10, 16, 16)

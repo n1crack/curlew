@@ -120,6 +120,8 @@ pub enum Pick {
     CloseTab(u64),
     StayOpen(u64),
     CloseOthers(u64),
+    CloseRight(u64),
+    CloseSaved,
     DiscardTab(u64),
     ExportFolder(str),
     /// A value of the answer, and the name it had there.
@@ -210,6 +212,8 @@ pub struct App {
     grid_top: u64 = 0
     cell: Edit = Edit {}
     cell_part: u64 = 0
+    /// The first row that shows in each of the script's two boxes.
+    code_top: [u64; 2] = [0, 0]
     cell_at: u64 = 0
     cell_value: bool = false
     /// The first line of the sheet, as it was when the line at the top last agreed with it.
@@ -256,6 +260,8 @@ pub struct App {
     passing: bool = false
     /// The request that is on its way was only clicked in the list.
     glance: bool = false
+    /// The one that is on its way was clicked twice.
+    stay_next: bool = false
     /// What the last answer was asked with, and the number it is waited for under.
     sent: curlew.request.Request = curlew.request.Request {}
     job: u64 = 0
@@ -453,7 +459,7 @@ pub fn App.layout(a: App) -> Layout {
     let card = rect(cx, 56 + a.strip_h(), card_w, card_h)
     let top = card.y + 37
     let room = card.h - 38 - NOTE
-    let above: i64 = if a.grid && a.pane >= SIGN_IN { CHOICE } else { 0 }
+    let above: i64 = if a.grid && a.pane >= SIGN_IN && a.pane != SCRIPT { CHOICE } else { 0 }
     let edit = rect(card.x, top + above, card.w, room - above)
     let text = !a.grid || (a.pane == BODY && !is_form(parts_of(a.request_text()).0))
     let ax: i64 = if wide { cx + card_w + 8 } else { cx }
@@ -1177,7 +1183,8 @@ pub fn App.show(mut a: App, name: str, r: curlew.request.Request) {
     }
     if glance { a.make_way() }
     a.make_room()
-    a.passing = glance
+    a.passing = glance && !a.stay_next
+    a.stay_next = false
     a.half = .None
     a.state = .Nothing
     a.answer = curlew.send.Answer { status: 0, url: "" }
@@ -1355,6 +1362,14 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
     ]
 }
 
+/// Words that people know a command by from other programs.
+priv fn other_words(c: Cmd) -> str {
+    match c {
+        .Update => "update upgrade", .Settings => "preferences options", .EditEnv => "environments", .Rail => "sidebar", .Reopen => "reopen", .New => "create tab", .Theme => "dark light mode",
+        .Larger => "zoom in", .Smaller => "zoom out", .Fit => "reset zoom", .Delete => "remove", .Wrap => "word wrap", .Find => "search", .Quit => "exit", .History => "recent", _ => "",
+    }
+}
+
 pub fn hit(s: str, q: str) -> bool { q.is_empty() || curlew.request.lower(s).contains(q) }
 
 priv fn fits(s: str, q: str) -> bool {
@@ -1402,7 +1417,8 @@ priv fn App.refill(mut a: App) {
             for early in [true, false] {
                 for i in 0..all.len() {
                     if !a.sizes() && (all[i].2 == .Larger || all[i].2 == .Smaller || all[i].2 == .Fit) { continue }
-                    if fits(all[i].0, q) && curlew.request.lower(" ${all[i].0}").contains(" $q") == early { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) }
+                    let words = " ${all[i].0} ${other_words(all[i].2)}"
+                    if fits(words, q) && curlew.request.lower(words).contains(" $q") == early { rows.push(Choice { name: all[i].0.clone(), note: all[i].1.clone(), at: i }) }
                 }
             }
         }
@@ -1444,6 +1460,16 @@ priv fn App.refill(mut a: App) {
         }
     }
     a.list = .Some(List { ask: l.ask, query: l.query.clone(), rows, at: 0, top: 0 })
+}
+
+test "commands answer to the words of other programs" {
+    let a = App { w: 1200, h: 760 }
+    for one in [("update", "Check for a new version"), ("sidebar", "Show or hide the list on the left"), ("preferences", "Settings")] {
+        a.ask(.Commands)
+        for i in 0..one.0.len() { a.key(.Text(one.0[i..i + 1].clone()), Mods {}) }
+        assert a.list is .Some(l) && l.rows[0].name == one.1
+        a.key(.Escape, Mods {})
+    }
 }
 
 test "the views of an answer are where they are drawn" {
@@ -1683,8 +1709,7 @@ priv fn App.choose(mut a: App, send: bool) {
             if row.at > 0 { return a.ask(.NewEnv) }
             // Looking at the values of an environment doesn't choose it
             if send && row.name != "none" { return a.effects.push(.OpenEnv(row.name.clone())) }
-            a.env = if row.name == "none" { "" } else { row.name.clone() }
-            a.effects.push(.Values)
+            a.take_env(if row.name == "none" { "" } else { row.name.clone() })
         }
         .Method => {
             if row.at > 0 { return a.ask(.NewMethod) }
@@ -1700,8 +1725,7 @@ priv fn App.choose(mut a: App, send: bool) {
                 a.leaving = send
             }
             2 => {
-                a.env = row.note.clone()
-                a.effects.push(.Values)
+                a.take_env(row.note)
             }
             _ => a.run(commands()[row.at].2),
         },
@@ -2478,7 +2502,7 @@ pub fn App.suggest(mut a: App, all: bool) {
         a.hint_from = start + i + 2
     } else if a.part == .Grid && a.cell_part == STEPS {
         let (from, some) = a.script_hints(before, all)
-        a.hint_from = from
+        a.hint_from = start + from
         rows = some
     } else if a.part == .Grid {
         a.hint_from = 0
@@ -2700,6 +2724,9 @@ pub fn App.hint_box(a: App) -> Rect {
         let at = std.num.min(a.hint_from, a.sheet.text.len())
         let here = row_of(rows, at)
         (l.sheet.x + 44 + std.text.char_count(a.sheet.text[rows[here].from..at]).to_i64() * CELL, l.sheet.y + 8 + (here.to_i64() - a.sheet_top.to_i64()) * ROW, ROW)
+    } else if a.in_code() {
+        let r = a.code_spot(a.hint_from)
+        (r.x, r.y, r.h)
     } else if a.part == .Grid {
         let r = a.grid_cell(a.places().find_index({ p => p.part == a.cell_part && p.at == a.cell_at }) ?? 0, a.cell_value)
         (r.x + 10 + (std.text.char_count(a.cell.text[..std.num.min(a.hint_from, a.cell.text.len())]).to_i64() - a.grid_left(r).to_i64()) * CELL, r.y, r.h)
@@ -2883,7 +2910,7 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
         .Cell(_) => return a.point_cell(x, true),
         .Name => return a.point_name(x, true),
         .Picker => return a.point_pick(x, true),
-        .GridCell(_) => return a.point_grid(x, true),
+        .GridCell(_) => return a.point_grid(x, y, true),
         .Saved(_) | .Folder(_) => {
             let far = (x - a.pressed_spot.x) * (x - a.pressed_spot.x) + (y - a.pressed_spot.y) * (y - a.pressed_spot.y)
             if a.carry.is_some() || far > 36 {
@@ -3005,6 +3032,7 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
     }
     let grid = a.layout().grid
     if grid.has(x, y) {
+        if a.pane == SCRIPT { return a.code_wheel(y, by) }
         let all = a.places().len()
         a.grid_top = std.num.max(0, std.num.min(a.grid_top.to_i64() + by, (all - std.num.min(all, a.grid_room())).to_i64())).to_u64()
         return a.touch(grid)
@@ -3118,7 +3146,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
             a.effects.push(.Load(a.held.clone()))
             a.drag = z
         }
-        .GridCell(_) | .GridCheck(_) | .GridDrop(_) => a.grid_pressed(z, x, m),
+        .GridCell(_) | .GridCheck(_) | .GridDrop(_) => a.grid_pressed(z, x, y, m),
         .GridSplit => {
             a.drag = z
             if again {
@@ -3224,7 +3252,11 @@ pub fn App.released(mut a: App) {
     if a.carry.is_none() && a.tab_x.is_none() {
         // A second click undoes what the first one did to a folder
         if a.drag is .Folder(_) { a.fold(bare_key(a.held)) }
-        if a.twice { if a.drag is .Tab(_) { a.name_tab() } else { a.name_row(a.held.clone()) } }
+        if a.twice {
+            // It keeps what was only looked at, like in other editors. F2 and the right button rename
+            if a.drag is .Saved(_) { a.stay_next = true } else if a.drag is .Tab(_) { a.stay() }
+            if a.drag is .Saved(_) && a.name == a.held { a.stay() }
+        }
     }
     a.twice = false
     a.land()
@@ -3270,6 +3302,9 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
         .Tab(i) | .TabClose(i) => {
             rows.push(("Close", .CloseTab(i)))
             if a.tab_count() > 1 { rows.push(("Close Others", .CloseOthers(i))) }
+            if i + 1 < a.tab_count() { rows.push(("Close to the Right", .CloseRight(i))) }
+            if a.tab_count() > 1 { rows.push(("Close Saved", .CloseSaved)) }
+            rows.push(("", .Line))
             if a.is_passing(i) { rows.push(("Keep Open", .StayOpen(i))) }
             if a.tab_label(i).2 && !(if i == a.tab { a.name.is_empty() } else { a.tabs[i].name.is_empty() }) { rows.push(("Discard Changes", .DiscardTab(i))) }
             rows.push(("Rename", .NameTab(i)))
@@ -3310,7 +3345,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             if z is .GridCell(_) {
                 // A click on what is selected keeps it
                 let (at, of, in_value, caret, anchor) = (a.cell_at, a.cell_part, a.cell_value, a.cell.caret, a.cell.anchor)
-                a.grid_pressed(z, x, Mods {})
+                a.grid_pressed(z, x, y, Mods {})
                 a.drag = .None
                 if !chosen.is_empty() && (a.cell_at, a.cell_part, a.cell_value) == (at, of, in_value) {
                     a.cell.go(anchor, false)
@@ -3460,7 +3495,9 @@ pub fn App.picked(mut a: App, i: u64) {
             a.turn_to(n)
             a.stay()
         }
-        .CloseOthers(n) => a.close_others(n),
+        .CloseOthers(n) => a.close_some([k for k in 0..a.tab_count() if k != n]),
+        .CloseRight(n) => a.close_some([k for k in n + 1..a.tab_count()]),
+        .CloseSaved => a.close_some([k for k in 0..a.tab_count()]),
         .DiscardTab(n) => {
             a.turn_to(n)
             a.discard()
@@ -3768,15 +3805,14 @@ test "folders open, close, and take a request" {
     a.moved(800, 300)
     a.released()
     assert a.effects.len() == 1
-    // Twice on a name changes it
+    // Twice on a name only opens it
     a.name = "users/list"
     a.now += 1_000_000_000
     for _ in 0..2 {
         a.pressed(60, first + 2 * 26 + 5, 1, Mods {})
         a.released()
     }
-    assert a.naming is .Some(n) && n.what == .Row("users/list")
-    a.drop_name()
+    assert a.naming.is_none()
     a.name = "orders/old/x"
     a.renamed("orders/", "shop/orders/")
     assert a.name == "shop/orders/old/x" && a.shut == ["shop/orders"]

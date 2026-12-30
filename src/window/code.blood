@@ -1,0 +1,211 @@
+/// The script of a request as text: two boxes to type in, for what runs before it is sent and for what runs on its answer.
+///
+/// Both are the cell of the table, only with lines. The request keeps each line as `# Before: …` or `# After: …`.
+namespace curlew.window
+
+/// The places of the two boxes among the cells. No row is ever that far down.
+pub const CODE: u64 = 4_294_967_293
+const TIMES_OF: [str; 2] = ["Before", "After"]
+/// What a box says about itself, over it.
+const LABEL: i64 = 26
+/// From the box's edge to its text; the numbers of the lines are there.
+const NUMBERS: i64 = 34
+/// Lines that a box has room for even when it's empty.
+const FEWEST: i64 = 3
+
+pub fn App.in_code(a: App) -> bool { a.part == .Grid && a.cell_part == STEPS && a.cell_at >= CODE && a.cell_at < NEW }
+
+/// Which of the two has the caret.
+priv fn App.code_here(a: App) -> u64 { a.cell_at - CODE }
+
+/// The lines of one of the two, as the request has them.
+pub fn App.code_kept(a: App, which: u64) -> str { std.text.join([p.value.clone() for p in a.pairs if p.part == STEPS && p.name == TIMES_OF[which]], "\n") }
+
+priv fn App.code_text(a: App, which: u64) -> str { if a.in_code() && a.code_here() == which { a.cell.text.clone() } else { a.code_kept(which) } }
+
+priv fn App.code_rows(a: App, which: u64) -> Vec<Row> { rows_of(a.code_text(which), std.num.max((a.seen().grid.w - 24 - NUMBERS - 14) / CELL, 8).to_u64()) }
+
+/// The first box grows with its text, and leaves the second one its room.
+pub fn App.code_box(a: App, which: u64) -> Rect {
+    let g = a.seen().grid
+    let room = std.num.max((g.h - 2 * LABEL - 8 - 20) / ROW, 2)
+    let needs = std.num.max(a.code_rows(1).len().to_i64() + 1, FEWEST)
+    let first = std.num.max(std.num.min(std.num.max(a.code_rows(0).len().to_i64() + 1, FEWEST), std.num.max(room / 2, room - needs)), 1)
+    let top = rect(g.x + 12, g.y + LABEL, g.w - 24, first * ROW + 10)
+    if which == 0 { return top }
+    let y = top.y + top.h + LABEL
+    rect(top.x, y, top.w, std.num.max(g.y + g.h - 8 - y, ROW + 10))
+}
+
+priv fn App.code_room(a: App, which: u64) -> u64 { std.num.max((a.code_box(which).h - 8) / ROW, 1).to_u64() }
+
+/// Where a place in the text is on screen.
+pub fn App.code_spot(a: App, at: u64) -> Rect {
+    let which = a.code_here()
+    let b = a.code_box(which)
+    let rows = a.code_rows(which)
+    let end = std.num.min(at, a.cell.text.len())
+    let i = row_of(rows, end)
+    rect(b.x + NUMBERS + std.text.char_count(a.cell.text[rows[i].from..end]).to_i64() * CELL, b.y + 5 + (i.to_i64() - a.code_top[which].to_i64()) * ROW, 2, ROW)
+}
+
+/// The caret stays in sight.
+pub fn App.code_keep(mut a: App) {
+    let which = a.code_here()
+    let rows = a.code_rows(which)
+    let room = a.code_room(which)
+    let here = row_of(rows, a.cell.caret)
+    let top = std.num.min(a.code_top[which], rows.len() - std.num.min(rows.len(), room))
+    if here < top { top = here }
+    if here >= top + room { top = here + 1 - room }
+    a.code_top[which] = top
+    a.touch_all()
+}
+
+/// Puts the lines of the box into the rows of the request. Empty lines at the end are nobody's.
+pub fn App.code_write(mut a: App) {
+    let name = TIMES_OF[a.code_here()].clone()
+    let text = std.text.trim_end(a.cell.text)
+    let new: Vec<Pair> = if text.is_empty() { [] } else { [Pair { part: STEPS, name: name.clone(), value: line.trim().clone() } for line in text.split("\n")] }
+    let out: Vec<Pair> = []
+    let put = false
+    for p in a.pairs {
+        if p.part != STEPS { out.push(p.clone()); continue }
+        // What runs before stands before what runs after
+        if !put && (p.name == name || name == "Before") {
+            for one in new { out.push(one.clone()) }
+            put = true
+        }
+        if p.name != name { out.push(p.clone()) }
+    }
+    if !put { for one in new { out.push(one.clone()) } }
+    a.pairs = move out
+}
+
+/// Keys of the box. False for those that every cell has.
+pub fn App.code_key(mut a: App, k: Key, m: Mods) -> bool {
+    let which = a.code_here()
+    match k {
+        .Tab => if m.shift { if which == 1 { a.code_go(0) } else { a.focus(.Line) } } else if which == 0 { a.code_go(1) } else { a.cell.insert("  "); a.cell_changed() },
+        .Enter => {
+            a.cell.insert("\n")
+            a.cell_changed()
+        }
+        .Up | .Down | .PageUp | .PageDown => {
+            let rows = a.code_rows(which)
+            let here = row_of(rows, a.cell.caret)
+            if k == .Up && here == 0 {
+                if which == 0 { a.focus(.Line) } else { a.code_go(0) }
+                return true
+            }
+            if k == .Down && here + 1 == rows.len() && which == 0 && !m.shift {
+                a.code_go(1)
+                a.cell.go(0, false)
+                a.code_keep()
+                return true
+            }
+            let step = if k == .Up || k == .Down { 1 } else { a.code_room(which) }
+            let to = if k == .Up || k == .PageUp { here - std.num.min(step, here) } else { std.num.min(here + step, rows.len() - 1) }
+            let col = std.text.char_count(a.cell.text[rows[here].from..a.cell.caret])
+            a.cell.go(at_column(a.cell.text, rows[to].from, rows[to].to, col), m.shift)
+            a.code_keep()
+        }
+        .Back => if a.cell.text.is_empty() { return true } else { return false },
+        _ => return false,
+    }
+    true
+}
+
+/// To one of the two boxes, at the end of its text.
+pub fn App.code_go(mut a: App, which: u64) { a.grid_go(STEPS, CODE + which, true) }
+
+/// Which box a line of a file is for: 0, 1, or 2 when it doesn't say.
+priv fn named(line: str) -> u64 {
+    let low = curlew.request.lower(line)
+    let bare = if low.starts_with("#") { low[1..].trim().clone() } else { low }
+    if bare.starts_with("before:") { 0 } else if bare.starts_with("after:") { 1 } else { 2 }
+}
+
+/// Text from the clipboard. Lines as a file has them go to the box they name.
+pub fn App.code_pasted(mut a: App, text: str) {
+    let lines = [l.trim().clone() for l in std.text.trim_end(text).split("\n")]
+    if lines.find_index({ l => named(l) < 2 }).is_none() {
+        a.cell.insert(std.text.join(lines, "\n"))
+        return a.cell_changed()
+    }
+    let which = a.code_here()
+    for line in lines {
+        let to = named(line)
+        if to < 2 { which = to }
+        let value = if to < 2 { line[(line.find(":") ?? 0) + 1..].trim().clone() } else { line.clone() }
+        if !value.is_empty() { a.pairs.push(Pair { part: STEPS, name: TIMES_OF[which].clone(), value }) }
+    }
+    a.write_grid()
+    a.code_go(which)
+}
+
+pub fn App.code_point(mut a: App, x: i64, y: i64, select: bool) {
+    let which = a.code_here()
+    let b = a.code_box(which)
+    let rows = a.code_rows(which)
+    let up = if y < b.y + 5 { 1u64 } else { 0 }
+    let from = a.code_top[which] - std.num.min(a.code_top[which], up)
+    let i = std.num.min(from + (std.num.max(y - b.y - 5, 0) / ROW).to_u64(), rows.len() - 1)
+    let col = std.num.max((x - b.x - NUMBERS + 4) / CELL, 0).to_u64()
+    a.cell.go(at_column(a.cell.text, rows[i].from, rows[i].to, col), select)
+    a.code_keep()
+}
+
+/// The second half belongs to the second box, with what is written over it.
+pub fn App.code_at(a: App, y: i64) -> u64 { let b = a.code_box(0); if y < b.y + b.h { 0 } else { 1 } }
+
+pub fn App.code_wheel(mut a: App, y: i64, by: i64) {
+    let which = a.code_at(y)
+    let rows = a.code_rows(which).len()
+    a.code_top[which] = std.num.max(0, std.num.min(a.code_top[which].to_i64() + by, (rows - std.num.min(rows, a.code_room(which))).to_i64())).to_u64()
+    a.touch(a.layout().grid)
+}
+
+pub fn App.draw_code(a: App, mut c: Canvas, t: Theme) {
+    let old = c.clip
+    for which in 0u64..2 {
+        let b = a.code_box(which)
+        let here = a.in_code() && a.code_here() == which
+        let x = c.text(.Small, b.x + 2, b.y - 20, if which == 0 { "Before it is sent" } else { "On its answer" }, if which == 0 { t.sky } else { t.green })
+        if which == 0 { let _ = c.text(.Small, x + 10, b.y - 20, c.cut(.Small, "a statement to a line", b.x + b.w - x - 10), t.muted) }
+        c.round(b, 5, t.desk)
+        c.outline(b, 5, 1, if here && a.list.is_none() { t.focus } else { t.line })
+        c.clip = old.meet(b.inset(2))
+        let text = a.code_text(which)
+        let rows = a.code_rows(which)
+        let top = std.num.min(a.code_top[which], rows.len() - 1)
+        let (from, to) = a.cell.span()
+        let caret = row_of(rows, a.cell.caret)
+        if text.is_empty() { let _ = c.text(.Mono, b.x + NUMBERS, b.y + 5, c.cut(.Mono, if which == 0 { "if expired(token): run login" } else { "token = body.token" }, b.w - NUMBERS - 8), t.muted) }
+        for i in top..rows.len() {
+            let row = rows[i]
+            let y = b.y + 5 + (i - top).to_i64() * ROW
+            if y + ROW > b.y + b.h { break }
+            let left = b.x + NUMBERS
+            if row.first {
+                let n = "${row.number + 1}"
+                let _ = c.text(.Mono, left - 10 - n.len().to_i64() * CELL, y, n, t.muted)
+            }
+            if here && from < to && from <= row.to && to > row.from {
+                let a0 = std.num.max(from, row.from)
+                let b0 = std.num.max(std.num.min(to, row.to), a0)
+                c.fill(rect(left + std.text.char_count(text[row.from..a0]).to_i64() * CELL, y, std.text.char_count(text[a0..b0]).to_i64() * CELL + if to > row.to { 4 } else { 0 }, ROW), t.marked)
+            }
+            // Colours come from the whole line, which can be several rows
+            let above = i
+            while !rows[above].first { above -= 1 }
+            let start = rows[above].from
+            let whole = text[start..text.find_from("\n", row.from) ?? text.len()].clone()
+            let line = text[row.from..row.to].clone()
+            spans(mut c, left, y, line, 0, line.len(), t.text, moved(script_spans(whole, t), row.from - start))
+            if here && i == caret && a.list.is_none() { c.fill(rect(left - 1 + std.text.char_count(text[row.from..a.cell.caret]).to_i64() * CELL, y + 2, 2, 18), t.accent) }
+        }
+        scroll_mark(mut c, t, rect(b.x, b.y + 3, b.w + 1, b.h - 6), top, a.code_room(which), rows.len())
+        c.clip = old
+    }
+}

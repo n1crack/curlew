@@ -225,19 +225,14 @@ pub fn App.close_tab(mut a: App, i: u64) {
     a.touch_all()
 }
 
-pub fn App.close_others(mut a: App, one: u64) {
-    let keep = one
+/// Closes several tabs. Those with work that isn't saved stay.
+pub fn App.close_some(mut a: App, which: Vec<u64>) {
+    let left: u64 = 0
     // From the last to the first, so the ones to come keep their numbers
-    let all = a.tabs.len()
-    for i in 0..all {
-        let n = all - 1 - i
-        // Work that isn't saved stays
-        if n != keep && !(if n == a.tab { a.changed() } else { a.tabs[n].changed }) {
-            a.close_tab(n)
-            if n < keep { keep -= 1 }
-        }
+    for i in 0..which.len() {
+        let n = which[which.len() - 1 - i]
+        if if n == a.tab { a.changed() } else { a.tabs[n].changed } { left += 1 } else if a.tab_count() > 1 || !a.is_spare() { a.close_tab(n) }
     }
-    let left = a.tab_count() - 1
     if left > 0 { a.say("$left ${if left == 1 { "tab has" } else { "tabs have" }} unsaved changes and stayed open") }
 }
 
@@ -502,6 +497,31 @@ test "what is only looked at shares one tab, until it is changed, sent or asked 
     // Opened on purpose, it stays
     a.show("b", get)
     assert a.tab_count() == 4 && !a.is_passing(3)
+    // A double click on its tab, or in the list, keeps it too
+    look(mut a, "a2")
+    assert a.is_passing(4)
+    let r = a.tab_rect(4)
+    for _ in 0..2 {
+        a.pressed(r.x + 30, r.y + 9, 1, Mods {})
+        a.released()
+    }
+    assert !a.is_passing(4) && a.naming.is_none()
+    a.names = [("n", "GET", "")]
+    a.grow()
+    let (first, _) = a.rail_rows()
+    let l = a.layout().rail
+    a.now += 5_000_000_000
+    for _ in 0..2 {
+        a.effects.clear()
+        a.pressed(l.x + 40, first + 9, 1, Mods {})
+        a.released()
+        // The file is read in between
+        if a.effects.find_index({ e => e is .Load(_) }).is_some() { a.show("n", get) }
+    }
+    assert a.name == "n" && !a.is_passing(a.tab) && a.naming.is_none()
+    // Several at once
+    a.close_some([i for i in 0..a.tab_count() if i > 1])
+    assert a.tab_count() == 2
 }
 
 test "every tab keeps its request, its answer and its changes" {
@@ -537,7 +557,7 @@ test "every tab keeps its request, its answer and its changes" {
     assert a.name == "a" && a.tab_count() == 1
     a.reopen()
     assert a.address() == "x.dev/bz" && a.tab_count() == 2 && a.edited()
-    a.close_others(1)
+    a.close_some([i for i in 0..a.tab_count() if i != 1])
     a.close_tab(0)
     assert a.name.is_empty() && a.tab_count() == 1
     // New requests don't pile up while they are empty
@@ -620,7 +640,7 @@ test "tabs stay reachable when there are many" {
     for c in ["r", "1", "7"] { a.key(.Text(c.clone()), Mods {}) }
     a.key(.Enter, Mods {})
     assert a.tab == 17 && a.list.is_none()
-    a.close_others(17)
+    a.close_some([i for i in 0..a.tab_count() if i != 17])
     assert a.tab_count() == 1 && a.name == "r17"
     assert a.tab_more().is_empty() && a.zone(b.x + 9, b.y + 9) != .MoreTabs
 }

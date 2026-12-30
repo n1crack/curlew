@@ -100,6 +100,7 @@ pub fn script_spans(line: str, t: Theme) -> Vec<Span> {
     let out: Vec<Span> = []
     let i: u64 = 0
     let start = true
+    if line.trim().starts_with("#") { return [Span { from: 0, to: line.len(), color: t.muted }] }
     while i < line.len() {
         let c = line.byte(i)
         let from = i

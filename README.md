@@ -204,8 +204,8 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **Edit in parts or as text.** Parameters, headers, authorization and body each have a page. `</>` shows the same request as the text of its file.
 - **See what goes out.** Beside the answer, "Request" shows exactly what will be sent, with the variables filled in. Redirects are followed, and each step is listed.
 - **Type it all in one line.** After the address you can add the same items as on the command line, like `name=Ada`. Tab adds one, Enter adds it and sends.
-- **Tabs.** Each has its own request and answer. What was open is back the next time you open the window, also what you hadn't saved. When they don't all fit, the number beside them lists them.
-- **Folders.** `Ctrl S` saves at once under a name made from the address. Double-click a name to change it, and drag requests and folders into the order you like.
+- **Tabs.** Each has its own request and answer. What was open is back the next time you open the window, also what you hadn't saved. One click in the list shows a request in a slanted tab that the next click takes over; a double click, a change or sending keeps it open.
+- **Folders.** `Ctrl S` saves at once under a name made from the address. `F2` or a right-click changes a name. Drag requests and folders into the order you like.
 - **Send a whole folder at once.** "Send all" shows a square for each answer, so you see at a glance which one failed.
 - **One history.** It also lists what your terminal and your agent sent, the moment they send it.
 - **Live answers.** Server-sent events appear one by one. `Esc` stops them and keeps what came.
@@ -213,6 +213,7 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **What changed?** `Alt B` shows what is different from the last answer of the same request. Put an answer aside, and you can compare any other with it.
 - **How fast?** "Repeat this request" sends it 20, 100 or 500 times and draws how long the answers took.
 - **You keep your place.** History, variables, cookies and settings open over the tab you're in. `Esc` or "Back" brings you back to it.
+- **Scripts as text.** The Script part has a box for what runs before the request and one for what runs on its answer, with suggestions from the last answer.
 - **Variables where you need them.** Select a part of an address, a header or a body, right-click, and turn it into a variable of the environment you choose.
 - **Sign in with OAuth 2.** The Auth part has a button for it, and says how long the token lasts.
 - **WebSocket.** Type a `wss://` address and connect. What you send and what comes stand in one list.
@@ -293,6 +294,8 @@ Authorization: Bearer {{token}}
 ```
 
 `run login` sends the saved request `login` first, and its own script can say `# After: token = body.access_token`. A value that a script sets is kept for the next time, in the secret file of your environment.
+
+A line that starts with `#` after the colon is a note to yourself.
 
 | Write | To |
 |---|---|

@@ -104,6 +104,15 @@ pub fn App.edit_env(mut a: App, name: str) {
     a.make_env(if !a.env.is_empty() { a.env.clone() } else if !a.envs.is_empty() { a.envs[0].clone() } else { "dev" })
 }
 
+/// Requests go out with another environment now. The page of the variables follows.
+pub fn App.take_env(mut a: App, name: str) {
+    a.close_env()
+    a.env = name.clone()
+    a.effects.push(.Values)
+    if a.vars_open() && !name.is_empty() && a.vars.name != name { a.effects.push(.OpenEnv(name.clone())) }
+    a.touch_all()
+}
+
 /// Chooses an environment and opens it; a new one gets its file at once.
 pub fn App.make_env(mut a: App, name: str) {
     a.close_env()
@@ -318,7 +327,8 @@ pub fn App.vars_pressed(mut a: App, z: Zone, x: i64, m: Mods) {
         .Lock(i) => a.turn(i),
         .Drop(i) => a.drop_var(i),
         .Side(i) => {
-            if !a.commit() { return }
+            // Half a name is no reason to stay
+            a.close_env()
             let all = a.sides()
             if i < all.len() { if all[i] != a.vars.name { a.effects.push(.OpenEnv(all[i].clone())) } } else { a.ask(.NewEnv) }
         }
@@ -407,6 +417,7 @@ pub fn App.var_at(a: App, x: i64, y: i64) -> Option<(str, Rect)> {
     let z = a.zone(x, y)
     if z != .Line && z != .Sheet && !(z is .GridCell(_)) { return .None }
     let (text, x0, y0, left) = if z is .GridCell(n) {
+        if a.pane == SCRIPT { return .None }
         let p = a.places()[n / 2]
         let r = a.grid_cell(n / 2, n % 2 == 1)
         // The cell that is typed in can be scrolled
@@ -481,6 +492,24 @@ pub fn App.look_under(mut a: App, x: i64, y: i64) {
     let below = a.peek_box().y == a.layout().footer.y
     if below { a.touch(a.peek_box()) }
     a.peek_at = if a.peek.is_some() && !below { a.now + 300_000_000 } else { 0 }
+}
+
+test "the page of the variables follows the environment in use" {
+    let a = App { w: 1200, h: 760, env: "dev", envs: ["dev", "live"] }
+    a.open_env("dev", "host = h\n", "")
+    a.effects.clear()
+    a.ask(.Env)
+    for c in ["l", "i", "v"] { a.key(.Text(c.clone()), Mods {}) }
+    a.key(.Enter, Mods {})
+    assert a.env == "live" && a.effects.find_index({ e => e is .OpenEnv(n) && n == "live" }).is_some()
+    // A name that can't be used doesn't hold anybody back
+    a.open_env("live", "", "")
+    a.key(.Text("a b"), Mods {})
+    a.effects.clear()
+    let r = a.side_rect(0)
+    a.pressed(r.x + 30, r.y + 9, 1, Mods {})
+    a.released()
+    assert a.effects.find_index({ e => e is .OpenEnv(n) && n == "dev" }).is_some()
 }
 
 test "a value from an answer goes to the right file" {

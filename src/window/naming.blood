@@ -416,15 +416,12 @@ test "a new folder and new names are typed in the list" {
     assert a.naming.is_none() && a.effects.len() == 1
 }
 
-test "two clicks on a tab change its name in the tab" {
+test "a tab is renamed in the tab" {
     let a = shop()
     a.show("orders/add", curlew.request.Request { url: "x.dev" })
     a.effects.clear()
     let r = a.tab_rect(0)
-    for _ in 0..2 {
-        a.pressed(r.x + 40, r.y + 9, 1, Mods {})
-        a.released()
-    }
+    a.run(.Rename)
     assert a.naming is .Some(n) && n.what == .Tab && n.edit.selected() == "add"
     assert a.zone(r.x + 40, r.y + 9) == .Name
     a.key(.Text("new"), Mods {})

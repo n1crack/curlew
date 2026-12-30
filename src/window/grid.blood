@@ -214,7 +214,7 @@ fn write_pairs(pairs: Vec<Pair>, address: str, sheet: str) -> (str, str) {
             if p.name == "Password" { continue }
             let pass: Option<u64> = if p.name == "Username" { pairs.find_index({ q => q.part == AUTH && q.name == "Password" }) } else { Option.None }
             lines.push(if !p.raw.is_empty() && (if pass is .Some(n) { !pairs[n].raw.is_empty() } else { true }) { p.raw.clone() } else if pass is .Some(n) { "Authorization: Basic ${p.value}:${pairs[n].value}" } else { "Authorization: Bearer ${p.value}" })
-        } else if p.part == OTHERS || ((p.part == HEADS || p.part == STEPS) && !p.raw.is_empty()) { lines.push(p.raw.clone()) } else if p.part == STEPS { lines.push("# ${p.name}: ${p.value}") } else if p.part == HEADS && !p.name.is_empty() {
+        } else if p.part == OTHERS || ((p.part == HEADS || p.part == STEPS) && !p.raw.is_empty()) { lines.push(p.raw.clone()) } else if p.part == STEPS { lines.push(std.text.trim_end("# ${p.name}: ${p.value}").clone()) } else if p.part == HEADS && !p.name.is_empty() {
             lines.push("${if p.on { "" } else { "# " }}${p.name}: ${p.value}")
         }
     }
@@ -243,7 +243,7 @@ pub fn App.fresh(mut a: App) {
     a.pairs = read_pairs(a.address(), a.request_text())
     a.sheet_top = std.num.min(a.sheet_top, a.sheet_rows(a.sheet_cols()).len() - 1)
     if a.part == .Grid {
-        a.grid_go(a.cell_part, if a.cell_at < a.pairs.len() && a.pairs[a.cell_at].part == a.cell_part { a.cell_at } else if a.cell_part == OAUTH { a.pairs.find_index({ p => p.part == OAUTH && p.name != WAY }) ?? NEW } else { NEW }, a.cell_value)
+        a.grid_go(a.cell_part, if a.in_code() { a.cell_at } else if a.cell_at < a.pairs.len() && a.pairs[a.cell_at].part == a.cell_part { a.cell_at } else if a.cell_part == OAUTH { a.pairs.find_index({ p => p.part == OAUTH && p.name != WAY }) ?? NEW } else { NEW }, a.cell_value)
     }
     a.touch(a.layout().card)
 }
@@ -261,6 +261,8 @@ pub fn App.places(a: App) -> Vec<Place> {
         if kind >= OAUTHS && kind != CUSTOM { return [Place { part: OAUTH, at: i } for i in 0..a.pairs.len() if a.pairs[i].part == OAUTH && a.pairs[i].name != WAY] }
         return [Place { part: a.pairs[i].part, at: i } for i in 0..a.pairs.len() if kind > 0 && auth_kind(a.pairs[i]) == kind]
     }
+    // A script isn't a table, but two boxes
+    if a.pane == SCRIPT { return [Place { part: STEPS, at: CODE }, Place { part: STEPS, at: CODE + 1 }] }
     let part = [QUERY, HEADS, AUTH, FORM, STEPS][a.pane]
     let out = [Place { part, at: i } for i in 0..a.pairs.len() if a.pairs[i].part == part]
     out.push(Place { part, at: NEW })
@@ -273,7 +275,7 @@ pub fn App.row_here(a: App) -> u64 { a.row_of_cell(a.cell_part, a.cell_at) ?? 0 
 
 pub fn App.grid_room(a: App) -> u64 { std.num.max((a.layout().grid.h - GRID_TOP) / GRID_ROW, 1).to_u64() }
 
-priv fn is_empty_row(p: Pair) -> bool { (p.name.is_empty() || p.part == STEPS) && p.value.is_empty() }
+priv fn is_empty_row(p: Pair) -> bool { p.name.is_empty() && p.value.is_empty() }
 
 /// A row that was left empty goes away.
 pub fn App.leave_cell(mut a: App) {
@@ -285,14 +287,12 @@ pub fn App.leave_cell(mut a: App) {
 
 /// Goes to a cell, with its text selected. A row that was left empty goes away.
 pub fn App.grid_go(mut a: App, of: u64, to: u64, in_value: bool) {
-    let at = to
+    let at = if of == STEPS && (to < CODE || to == NEW) { CODE + 1 } else { to }
     // There is no empty row for who asks
     let part = if (of == AUTH || of == OAUTH) && at == NEW { HEADS } else { of }
     let old = a.cell_at
     if a.part == .Grid && old < a.pairs.len() && old != at && is_empty_row(a.pairs[old]) {
-        let line = a.pairs[old].part == STEPS
         let _ = a.pairs.remove(old) catch { std.NotFound { .. } => return }
-        if line { a.write_grid() }
         if at != NEW && at > old { at -= 1 }
     }
     if a.part != .Grid { a.focus(.Grid) }
@@ -301,6 +301,11 @@ pub fn App.grid_go(mut a: App, of: u64, to: u64, in_value: bool) {
     a.cell_at = at
     if a.row_of_cell(part, at).is_none() { a.turn_pane(match part { QUERY => PARAMS, AUTH | OAUTH => SIGN_IN, FORM => BODY, STEPS => SCRIPT, _ => HEADERS }) }
     a.cell_value = (in_value || a.pane == SIGN_IN || a.pane == SCRIPT) && at != NEW
+    if of == STEPS {
+        a.cell = Edit.of(a.code_kept(at - CODE))
+        a.sheet_top = 0
+        return a.code_keep()
+    }
     a.cell = Edit.of(if at >= a.pairs.len() { "" } else if a.cell_value { a.pairs[at].value } else { a.pairs[at].name })
     a.cell.all()
     let here = a.row_here()
@@ -311,7 +316,7 @@ pub fn App.grid_go(mut a: App, of: u64, to: u64, in_value: bool) {
 }
 
 /// Writes the rows into the text.
-priv fn App.write_grid(mut a: App) {
+pub fn App.write_grid(mut a: App) {
     let (url, sheet) = write_pairs(a.pairs, a.address(), a.request_text())
     if url != a.address() { a.line.replace("$url${a.line.text[a.address().len()..]}") }
     a.put(sheet)
@@ -321,31 +326,32 @@ priv fn App.write_grid(mut a: App) {
 
 /// The text of the cell changed.
 pub fn App.cell_changed(mut a: App) {
+    if a.in_code() {
+        a.code_write()
+        a.write_grid()
+        return a.code_keep()
+    }
     let text = a.cell.text.clone()
     if a.cell_at == NEW {
         if text.is_empty() { return a.touch_all() }
-        a.pairs.push(Pair { part: a.cell_part, name: if a.cell_part == STEPS { a.next_when() } else { "" }, value: "" })
+        a.pairs.push(Pair { part: a.cell_part, name: "", value: "" })
         a.cell_at = a.pairs.len() - 1
-        if a.cell_part == STEPS { a.cell_value = true }
     }
     let p = Pair { ..a.pairs[a.cell_at].clone() }
     a.pairs[a.cell_at] = if a.cell_value { Pair { part: p.part, name: p.name, value: text, on: p.on } } else { Pair { part: p.part, name: text, value: p.value, on: p.on } }
     a.write_grid()
 }
 
-/// When a new line of the script runs: like the one over it.
-pub fn App.next_when(a: App) -> str {
-    let out = "After"
-    for p in a.pairs { if p.part == STEPS { out = p.name.clone() } }
-    out
-}
-
-/// To the script's empty line, or to a new one in the text.
+/// To a new line of the script.
 pub fn App.start_script(mut a: App) {
     a.sync()
     if a.grid {
         a.fresh()
-        a.grid_go(STEPS, NEW, false)
+        a.code_go(1)
+        if !a.cell.text.is_empty() && !a.cell.text.ends_with("\n") {
+            a.cell.insert("\n")
+            a.cell_changed()
+        }
         return a.suggest(true)
     }
     let (heads, body) = parts_of(a.request_text())
@@ -374,7 +380,7 @@ priv fn App.grid_step(mut a: App, back: bool) {
     let all = a.places()
     let here = a.row_here()
     if back {
-        if a.cell_value && a.pane != SIGN_IN && a.pane != SCRIPT { return a.grid_go(a.cell_part, a.cell_at, false) }
+        if a.cell_value && a.pane != SIGN_IN { return a.grid_go(a.cell_part, a.cell_at, false) }
         if here > 0 {
             let i = here - 1
             return a.grid_go(all[i].part, all[i].at, true)
@@ -387,7 +393,7 @@ priv fn App.grid_step(mut a: App, back: bool) {
         return
     }
     if a.row_here() + 1 < a.places().len() { return a.grid_down() }
-    if a.pane == PARAMS { a.open_pane(HEADERS) } else if a.pane != BODY && a.pane != SCRIPT { a.focus(.Sheet) }
+    if a.pane == PARAMS { a.open_pane(HEADERS) } else if a.pane != BODY { a.focus(.Sheet) }
 }
 
 priv fn App.grid_down(mut a: App) {
@@ -397,13 +403,14 @@ priv fn App.grid_down(mut a: App) {
 }
 
 pub fn App.grid_key(mut a: App, k: Key, m: Mods) {
+    if a.in_code() && a.code_key(k, m) { return }
     match k {
         .Tab => return a.grid_step(m.shift),
         // In the empty row there is nothing to go on with
         .Enter => return if a.cell_at == NEW { a.rest() } else { a.grid_step(false) },
         // Before the start of a value is its name, and an empty row goes away
         .Back if a.cell.text.is_empty() && a.cell_part != AUTH && a.cell_part != OAUTH => {
-            if a.cell_value && a.cell_part != STEPS { a.grid_go(a.cell_part, a.cell_at, false) } else if a.row_here() > 0 {
+            if a.cell_value { a.grid_go(a.cell_part, a.cell_at, false) } else if a.row_here() > 0 {
                 let before = a.places()[a.row_here() - 1]
                 if a.cell_at < a.pairs.len() && a.pairs[a.cell_at].value.is_empty() || a.cell_at == NEW { a.grid_go(before.part, before.at, true) } else { return }
             } else { return }
@@ -434,7 +441,7 @@ pub fn App.grid_key(mut a: App, k: Key, m: Mods) {
                 return a.touch_all()
             }
             // The sign between a name and its value goes on to the value
-            if !m.ctrl && !a.cell_value && a.cell_part != STEPS && t == (if a.cell_part == HEADS { ":" } else { "=" }) {
+            if !m.ctrl && !a.cell_value && t == (if a.cell_part == HEADS { ":" } else { "=" }) {
                 if a.cell_at != NEW { a.grid_step(false) }
                 return
             }
@@ -443,23 +450,12 @@ pub fn App.grid_key(mut a: App, k: Key, m: Mods) {
     }
     let was = a.cell.text.clone()
     if !edit_key(mut a.cell, k, m) { return }
-    if a.cell.text != was { a.cell_changed() } else { a.touch_all() }
+    if a.cell.text != was { a.cell_changed() } else if a.in_code() { a.code_keep() } else { a.touch_all() }
 }
 
 /// Text from the clipboard; in an empty row, several pairs become as many rows.
 pub fn App.grid_pasted(mut a: App, text: str) {
-    if a.cell_part == STEPS && text.trim().contains("\n") {
-        // As in a file, or without the words before the lines
-        for one in text.trim().lines() {
-            let l = (if one.trim().starts_with("#") { one.trim()[1..].trim() } else { one.trim() }).clone()
-            let low = curlew.request.lower(l)
-            let when = if low.starts_with("before:") { "Before" } else if low.starts_with("after:") { "After" } else { a.next_when() }
-            let line = if low.starts_with("before:") { l[7..].trim() } else if low.starts_with("after:") { l[6..].trim() } else { l }
-            if !line.is_empty() { a.pairs.push(Pair { part: STEPS, name: when, value: line.clone() }) }
-        }
-        a.write_grid()
-        return a.grid_go(STEPS, NEW, false)
-    }
+    if a.in_code() { return a.code_pasted(text) }
     let sign = if a.cell_part == HEADS { ":" } else { "=" }
     if a.cell_at == NEW && text.contains(sign) {
         let some = false
@@ -481,19 +477,19 @@ pub fn App.grid_pasted(mut a: App, text: str) {
     a.cell_changed()
 }
 
-pub fn App.grid_pressed(mut a: App, z: Zone, x: i64, m: Mods) {
+pub fn App.grid_pressed(mut a: App, z: Zone, x: i64, y: i64, m: Mods) {
     let all = a.places()
     match z {
         .GridCell(n) => {
             let p = all[n / 2]
             if a.part != .Grid || p.part != a.cell_part || p.at != a.cell_at || (n % 2 == 1 && p.at != NEW) != a.cell_value { a.grid_go(p.part, p.at, n % 2 == 1) }
             a.drag = z
-            a.point_grid(x, m.shift)
+            a.point_grid(x, y, m.shift)
         }
         .GridCheck(i) => {
             let at = all[i].at
             let p = Pair { ..a.pairs[at].clone() }
-            a.pairs[at] = if p.part == STEPS { Pair { name: if p.name == "After" { "Before" } else { "After" }, raw: "", ..p } } else { Pair { on: !p.on, raw: "", ..p } }
+            a.pairs[at] = Pair { on: !p.on, raw: "", ..p }
             a.write_grid()
         }
         .GridDrop(i) => {
@@ -506,7 +502,8 @@ pub fn App.grid_pressed(mut a: App, z: Zone, x: i64, m: Mods) {
     }
 }
 
-pub fn App.point_grid(mut a: App, x: i64, select: bool) {
+pub fn App.point_grid(mut a: App, x: i64, y: i64, select: bool) {
+    if a.in_code() { return a.code_point(x, y, select) }
     let r = a.grid_cell(a.row_here(), a.cell_value)
     let col = std.num.max((x - r.x - 10 + 4) / CELL, 0).to_u64() + a.grid_left(r)
     let to = at_column(a.cell.text, 0, a.cell.text.len(), col)
@@ -518,10 +515,17 @@ pub fn App.point_grid(mut a: App, x: i64, select: bool) {
 
 pub fn App.grid_cell(a: App, row: u64, in_value: bool) -> Rect {
     let g = a.seen().grid
-    let left: i64 = if a.pane == SCRIPT || a.pane == SIGN_IN { 8 } else { 36 }
+    if a.pane == SCRIPT {
+        // The line with the caret
+        let b = a.code_box(row)
+        if !a.in_code() || row != a.row_here() { return b }
+        let y = a.code_spot(a.cell.caret).y
+        return rect(b.x, y, b.w, ROW)
+    }
+    let left: i64 = if a.pane == SIGN_IN { 8 } else { 36 }
     let x = g.x + left
     let w = g.w - left - 34
-    let name = if a.pane == SCRIPT { 74 } else { w * (if a.names_w > 0 { a.names_w } else { 38 }) / 100 }
+    let name = w * (if a.names_w > 0 { a.names_w } else { 38 }) / 100
     // The names of the rows for OAuth 2 are fixed, and stay whole
     if a.pane == SIGN_IN { name = std.num.max(name, std.num.min(15 * CELL + 24, w / 2)) }
     let y = g.y + GRID_TOP + (row.to_i64() - a.grid_top.to_i64()) * GRID_ROW
@@ -537,12 +541,12 @@ pub fn App.grid_left(a: App, r: Rect) -> u64 {
 pub fn App.grid_zone(a: App, x: i64, y: i64) -> Zone {
     let g = a.layout().grid
     if !g.has(x, y) { return .None }
+    if a.pane == SCRIPT { return .GridCell(a.code_at(y) * 2 + 1) }
     let i = a.grid_top + (std.num.max(y - g.y - GRID_TOP, 0) / GRID_ROW).to_u64()
     let all = a.places()
     if i >= all.len() { return .None }
     let v = a.grid_cell(i, true)
     if a.pane == SIGN_IN { return .GridCell(i * 2 + 1) }
-    if a.pane == SCRIPT { return if all[i].at == NEW || (x >= v.x && x < v.x + v.w) { .GridCell(i * 2 + 1) } else if x < v.x { .GridCheck(i) } else { .GridDrop(i) } }
     if all[i].at != NEW && x > v.x - 4 && x < v.x + 4 { return .GridSplit }
     if x < v.x { if x >= g.x + 36 || all[i].at == NEW { return .GridCell(i * 2) } else { return .GridCheck(i) } }
     if x < v.x + v.w || all[i].at == NEW { .GridCell(i * 2 + 1) } else { .GridDrop(i) }
@@ -608,13 +612,13 @@ test "rows say what the text says, and leave the rest alone" {
     assert written("a&b={{x y}}ş", true) == "a%26b%3D{{x y}}%C5%9F"
 }
 
-test "a script is written a line at a time" {
+test "a script is text in two boxes" {
     let a = App { w: 1200, h: 760, grid: true }
     a.names.push(("auth/login", "POST", "x.dev"))
     a.show("", curlew.request.Request { method: "GET", url: "x.dev/a", headers: [("# Expect-Status", "200")] })
     a.answer = curlew.send.Answer { status: 200, url: "", body: b"{\"data\":{\"token\":\"t\",\"n\":1}}".to_vec() }
     a.key(.Text("k"), Mods { alt: true })
-    assert a.pane == SCRIPT && a.cell_at == NEW && a.hints.len() == 5
+    assert a.pane == SCRIPT && a.cell_at == CODE + 1 && a.hints.len() == 5
     for c in ["t", " ", "=", " ", "b", "o"] { a.key(.Text(c.clone()), Mods {}) }
     assert a.hints[0].name == "body"
     a.key(.Tab, Mods {})
@@ -624,21 +628,43 @@ test "a script is written a line at a time" {
     for c in [".", "t"] { a.key(.Text(c.clone()), Mods {}) }
     a.key(.Tab, Mods {})
     assert a.request_text() == "# Expect-Status: 200\n# After: t = body.data.token" && a.pane_note(SCRIPT) == "1"
+    // An empty line at the end isn't in the request yet
     a.key(.Enter, Mods {})
-    assert a.cell_at == NEW
-    for c in ["r", "u", "TAB", "l", "TAB"] { a.key(if c == "TAB" { .Tab } else { .Text(c.clone()) }, Mods {}) }
-    assert a.request_text().ends_with("\n# After: run auth/login")
-    // A press on the word turns it around
-    let r = a.grid_cell(1, false)
-    a.pressed(r.x + 9, r.y + 9, 1, Mods {})
+    assert a.request_text().ends_with("token") && a.cell.text.ends_with("\n")
+    a.key(.Text("r"), Mods {})
+    a.key(.Text("u"), Mods {})
+    assert a.hints.len() == 1 && a.hints[0].name == "run "
+    a.key(.Tab, Mods {})
+    assert a.cell.text.ends_with("\nrun ")
+    assert a.hints.len() == 1
+    a.key(.Text("l"), Mods {})
+    assert a.hints.len() == 1
+    a.key(.Tab, Mods {})
+    assert a.cell.text.ends_with("\nrun auth/login")
+    assert a.request_text().ends_with("token\n# After: run auth/login")
+    assert a.pane_note(SCRIPT) == "2"
+    // One line up, and an empty line between them stays
+    a.key(.Up, Mods {})
+    a.key(.End, Mods {})
+    a.key(.Enter, Mods {})
+    assert a.request_text().ends_with("token\n# After:\n# After: run auth/login") && a.cell.text.ends_with("token\n\nrun auth/login")
+    // The other box, by hand and by key
+    let b = a.code_box(0)
+    a.pressed(b.x + 60, b.y + 12, 1, Mods {})
     a.released()
-    assert a.request_text().ends_with("\n# Before: run auth/login")
-    a.grid_go(STEPS, a.places()[1].at, true)
-    for _ in 0..2 { a.key(.Back, Mods {}) }
-    assert a.request_text() == "# Expect-Status: 200\n# After: t = body.data.token" && a.cell.text.starts_with("t =")
-    a.grid_go(STEPS, NEW, true)
-    a.pasted("# Before: a = 1\n# After: b = 2\nc = 3")
-    assert a.request_text().ends_with("token\n# Before: a = 1\n# After: b = 2\n# After: c = 3")
+    assert a.cell_at == CODE && a.cell.text.is_empty()
+    for c in ["a", "=", "1"] { a.key(.Text(c.clone()), Mods {}) }
+    assert a.request_text().starts_with("# Expect-Status: 200\n# Before: a=1\n# After: t")
+    a.key(.Down, Mods {})
+    assert a.cell_at == CODE + 1 && a.cell.caret == 0
+    a.pasted("# Before: b = 1\n# After: c = 2\nd = 3")
+    assert a.code_kept(0) == "a=1\nb = 1" && a.code_kept(1).ends_with("run auth/login\nc = 2\nd = 3")
+    // All of it can go at once, and come back
+    a.key(.Text("a"), Mods { ctrl: true })
+    a.key(.Back, Mods {})
+    assert a.code_kept(1).is_empty() && a.code_kept(0) == "a=1\nb = 1"
+    a.key(.Text("z"), Mods { ctrl: true })
+    assert a.code_kept(1).ends_with("d = 3")
 }
 
 test "what is selected turns into a variable" {
@@ -738,12 +764,12 @@ test "a request is made in the table" {
     a.open_pane(HEADERS)
     let all = a.places()
     let i = all.find_index({ p => p.part == HEADS && p.at != NEW }) ?? 0
-    a.grid_pressed(.GridCheck(i), 0, Mods {})
+    a.grid_pressed(.GridCheck(i), 0, 0, Mods {})
     assert a.request_text() == "# Accept: text/html\n\n{}"
     let r = curlew.request.parse(a.file_text())?
     assert r.to_text() == a.file_text() && r.filled(curlew.request.Vars {})?.header("accept").is_none()
-    a.grid_pressed(.GridCheck(i), 0, Mods {})
-    a.grid_pressed(.GridDrop(i), 0, Mods {})
+    a.grid_pressed(.GridCheck(i), 0, 0, Mods {})
+    a.grid_pressed(.GridDrop(i), 0, 0, Mods {})
     assert a.request_text() == "\n{}" && a.part == .Grid
     a.key(.Text("z"), Mods { ctrl: true })
     assert a.request_text() == "Accept: text/html\n\n{}" && a.pairs.len() == 2
