@@ -13,17 +13,17 @@ pub enum State { Nothing, Sending, Answered, Failed(str), NotSent(str), Cancelle
 pub enum Cmd { Pick, Links, AnyCertificate, Two, Update, New, Open, Save, SaveAs, Env, History, Method, Paste, Curl, CopyAnswer, Headers, Raw, Readable, Rail, Follow, Theme, Larger, Smaller, Fit, Find, Next, Before, Wrap, EditEnv, Rename, Delete, KeepAnswer, Older, Newer, All, Header, Param, Type, Var, CopyAs, Auth, Tidy, Turn, Sweep, Made, Settings, NewEnv, Forget, NewFolder, Duplicate, Import, Export, Grid, Close, Reopen, NextTab, LastTab, Discard, Answer, Quit }
 
 @derive(Copy, Eq)
-pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, NewMethod, Forget, Color, Import, Export, Tabs }
+pub enum Ask { Open, SaveAs, Env, Commands, Method, Find, Delete, KeepAnswer, NewEnv, Type, Copy, Auth, Add, More, NewVar, NewMethod, Forget, Color, Import, Export, Tabs, View }
 
 /// Asked in a small box at the button it belongs to. The others take the whole bar.
-pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .NewMethod | .Forget | .Delete | .Color | .Tabs => true, _ => false } }
+pub fn is_small(ask: Ask) -> bool { match ask { .Env | .Method | .NewEnv | .Type | .Copy | .Auth | .Add | .More | .NewVar | .NewMethod | .Forget | .Delete | .Color | .Tabs | .View => true, _ => false } }
 
 /// Small boxes with nothing but a line to type in.
 pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar || ask == .NewMethod }
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, Update, MoreTabs, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Picker, Sweep(u64), Leave(u64), CopyAnswer }
+pub enum Zone { None, Update, MoreTabs, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridSplit, GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Picker, Sweep(u64), Leave(u64), CopyAnswer }
 
 /// What a suggestion at the caret puts in the text.
 @derive(Copy, Eq)
@@ -111,6 +111,7 @@ pub enum Pick {
     About(str, Ask),
     Doom(str),
     CloseTab(u64),
+    StayOpen(u64),
     CloseOthers(u64),
     DiscardTab(u64),
     ExportFolder(str),
@@ -194,6 +195,8 @@ pub struct App {
     /// Widths the user gave the columns; 0 for our own.
     rail_w: i64 = 0
     card_w: i64 = 0
+    /// What names take of a table, in hundredths; 0 for our own.
+    names_w: i64 = 0
     /// What is wrong with the request, once typing has rested; `found` waits for that until `check_at`.
     trouble: Option<(u64, str)> = Option.None
     found: Option<(u64, str)> = Option.None
@@ -223,6 +226,10 @@ pub struct App {
     tabs: Vec<Tab> = []
     tab: u64 = 0
     closed: Vec<Tab> = []
+    /// The tab only shows a saved request for now: the next one that is looked at takes its place, unless it's changed or sent.
+    passing: bool = false
+    /// The request that is on its way was only clicked in the list.
+    glance: bool = false
     /// What the last answer was asked with, and the number it is waited for under.
     sent: curlew.request.Request = curlew.request.Request {}
     job: u64 = 0
@@ -251,6 +258,8 @@ pub struct App {
     /// A newer version, when there is one.
     newer: str = ""
     updating: bool = false
+    /// It was asked, and nothing newer was there.
+    latest: bool = false
     /// Somebody asked for it, so the answer is said even when there's nothing new.
     curious: bool = false
     /// Whether to look every day, and the day that was done last.
@@ -479,25 +488,50 @@ pub fn App.tool_rect(a: App, i: u64) -> Rect {
     rect(x, r.y + 7, wide[i], 24)
 }
 
-/// The switch beside the status: the body, with its headers, or as it came.
+/// The switch beside the status: the body, or its headers. How the body looks is chosen from a list under its name.
 pub fn App.answer_views(a: App) -> Rect {
     let s = a.seen().status
-    if a.answer_off || a.asks() || s.is_empty() || !(a.state is .Answered) { Rect {} } else { rect(s.x + s.w - 200 - a.text_w(), s.y + 41, 192 + a.text_w(), 26) }
+    let w = a.body_w() + HEADERS_W
+    if a.answer_off || a.asks() || s.is_empty() || !(a.state is .Answered) { Rect {} } else { rect(s.x + s.w - 8 - w, s.y + 41, w, 26) }
+}
+
+priv const HEADERS_W: i64 = 100
+
+/// The ways this body can be shown: what `view_now` says for it, its name and its key.
+pub fn App.body_views(a: App) -> Vec<(u64, str, str)> {
+    if a.answer.is_page() { return [(3, "Markdown", "Ctrl Shift R"), (4, "Links", ""), (5, "Picked data", "Alt X"), (0, "HTML", "")] }
+    if a.answer.is_json() { return [(0, "JSON", ""), (2, "As received", "Ctrl R")] }
+    [(0, "Body", "")]
+}
+
+/// What the body is shown as, also while its headers show.
+pub fn App.body_view(a: App) -> str {
+    let all = a.body_views()
+    let now = if a.raw { 2 } else if a.answer.is_page() { a.pages } else { 0 }
+    all[all.find_index({ v => v.0 == now }) ?? (all.len() - 1)].1.clone()
+}
+
+priv fn App.body_w(a: App) -> i64 { a.body_view().len().to_i64() * 8 + if a.body_views().len() > 1 { 42 } else { 20 } }
+
+/// Shows the body in one of those ways.
+pub fn App.show_as(mut a: App, view: u64) {
+    if view == 5 { return a.to_pick() }
+    a.headers = false
+    a.raw = view == 2
+    if a.answer.is_page() {
+        a.pages = view
+        a.effects.push(.Settings)
+    }
+    a.rebuild()
+    a.touch_all()
 }
 
 pub fn App.answer_view(a: App, i: u64) -> Rect {
     let r = a.answer_views()
     if r.is_empty() { return r }
-    // A web page comes as Markdown or as its HTML, which is always as it was received
-    if a.answer.is_page() {
-        let (from, w): (i64, i64) = match i { 3 => (0, 80), 4 => (80, 46), 5 => (126, 40), 0 => (166, 50), 1 => (216, 68), _ => return Rect {} }
-        return rect(r.x + from, r.y, w, r.h)
-    }
-    match i { 0 => rect(r.x, r.y, 50, r.h), 1 => rect(r.x + 50, r.y, 96, r.h), 2 => rect(r.x + 146, r.y, 46, r.h), _ => Rect {} }
+    let w = a.body_w()
+    if i == 0 { rect(r.x, r.y, w, r.h) } else { rect(r.x + w, r.y, r.w - w, r.h) }
 }
-
-/// A web page has a wider switch.
-priv fn App.text_w(a: App) -> i64 { if a.answer.is_page() { 92 } else { 0 } }
 
 /// Which of the four it is.
 pub fn App.view_now(a: App) -> u64 { if a.headers { 1 } else if a.raw { 2 } else if a.answer.is_page() { a.pages } else { 0 } }
@@ -769,6 +803,7 @@ pub fn App.submit(mut a: App) {
     }
     a.last = a.address()
     a.notice = ""
+    a.stay()
     a.flows = false
     a.state = .Sending
     a.started = a.now
@@ -1032,15 +1067,20 @@ pub fn App.wait(a: App) -> Option<u64> {
 
 /// Shows a request in its own tab. With `name`, `r` is what the file has.
 pub fn App.show(mut a: App, name: str, r: curlew.request.Request) {
+    let glance = a.glance
+    a.glance = false
     if a.tab_of(name) is .Some(i) {
         a.close_env()
         a.turn_to(i)
         a.close_over()
         a.reread(r)
         a.focus(.Line)
+        if !glance { a.stay() }
         return
     }
+    if glance { a.make_way() }
     a.make_room()
+    a.passing = glance
     a.half = .None
     a.state = .Nothing
     a.answer = curlew.send.Answer { status: 0, url: "" }
@@ -1195,6 +1235,7 @@ pub fn App.ask(mut a: App, ask: Ask) {
     a.refill()
     if ask == .Auth { a.pick(a.auth_label().1) }
     if ask == .Tabs { a.pick(a.tab) }
+    if ask == .View { a.pick(a.body_views().find_index({ v => v.0 == a.view_now() }) ?? 0) }
     if (ask == .Env || ask == .Method) && a.list is .Some(l) {
         let now = if ask == .Env { a.env.clone() } else { a.word() }
         a.pick(l.rows.find_index({ row => row.name == (if ask == .Env && now.is_empty() { "none" } else { now }) }) ?? 0)
@@ -1285,6 +1326,7 @@ priv fn App.refill(mut a: App) {
                 at = to
             }
         }
+        .View => for v in a.body_views() { rows.push(Choice { name: v.1.clone(), note: v.2.clone(), at: v.0 }) },
         .Forget => for one in ["Keep it", "Clear the history"] { rows.push(Choice { name: one.clone() }) },
         .Type => for i in 0..TYPES.len() { if hit(TYPES[i].0, q) { rows.push(Choice { name: TYPES[i].0.clone(), note: TYPES[i].1.clone(), at: i }) } },
         .Auth => for i in 0..AUTHS.len() { if hit(AUTHS[i].0, q) { rows.push(Choice { name: AUTHS[i].0.clone(), note: AUTHS[i].1.clone(), at: i }) } },
@@ -1309,15 +1351,24 @@ priv fn App.refill(mut a: App) {
 
 test "the views of an answer are where they are drawn" {
     let a = App { w: 1200, h: 760, half: .Some(false) }
-    a.answered(curlew.send.Answer { status: 200, url: "", headers: [("A", "b")], body: b"hi".to_vec() })
-    a.state = .Answered
-    for i in [1u64, 2, 1, 0, 2, 0] {
+    a.answered(curlew.send.Answer { status: 200, url: "", headers: [("Content-Type", "application/json")], body: b"[1]".to_vec() })
+    for i in [1u64, 0, 1, 0] {
         let r = a.answer_view(i)
         assert a.zone(r.x + r.w / 2, r.y + 12) == .View(i)
         a.pressed(r.x + r.w / 2, r.y + 12, 1, Mods {})
         a.released()
-        assert a.view_now() == i
+        assert a.view_now() == i && a.list.is_none()
     }
+    // The body's name opens the ways to show it, and closes them again
+    let r = a.answer_view(0)
+    a.pressed(r.x + 9, r.y + 12, 1, Mods {})
+    assert a.list is .Some(l) && l.ask == .View && l.rows.len() == 2 && l.at == 0
+    a.pressed(r.x + 9, r.y + 12, 1, Mods {})
+    assert a.list.is_none()
+    a.ask(.View)
+    a.key(.Down, Mods {})
+    a.key(.Enter, Mods {})
+    assert a.view_now() == 2 && a.shown == "[1]" && a.body_view() == "As received"
     let c = a.answer_copy()
     assert a.zone(c.x + 5, c.y + 5) == .CopyAnswer
 }
@@ -1371,7 +1422,9 @@ pub fn App.daily(mut a: App) {
 
 pub fn App.looked_up(mut a: App, version: str, problem: str) {
     a.newer = version.clone()
+    a.latest = version.is_empty() && problem.is_empty()
     a.touch(a.layout().footer)
+    if a.page == .Settings { a.touch_all() }
     if a.curious { a.say(if !problem.is_empty() { problem.clone() } else if version.is_empty() { "Curlew ${curlew.VERSION} is the newest" } else { "Curlew $version is out" }) }
     a.curious = false
 }
@@ -1493,6 +1546,7 @@ priv fn App.choose(mut a: App, send: bool) {
     a.touch_all()
     match ask {
         .Tabs => a.turn_to(row.at),
+        .View => a.show_as(row.at),
         .Open => {
             a.effects.push(.Load(row.name.clone()))
             a.leaving = send
@@ -1788,9 +1842,13 @@ pub fn App.key(mut a: App, k: Key, m: Mods) {
         return
     }
     if a.page != .Request && a.list.is_none() { return a.page_key(k, m) }
-    if a.hint_key(k, m) { return a.note_tip() }
+    if a.hint_key(k, m) {
+        a.note_change()
+        return a.note_tip()
+    }
     a.no_hints()
     a.take_key(k, m)
+    a.note_change()
     if k == .Back || (k is .Text(_) && !m.ctrl && !m.alt) {
         a.sync()
         a.suggest(false)
@@ -2473,11 +2531,12 @@ pub fn App.list_box(a: App) -> Rect {
         }
         if !is_small(list.ask) { return rect(l.x, l.y, l.w, rows_h) }
         let at = a.layout()
-        let w = std.num.min(match list.ask { .Method => 230, .Tabs => 380, .Type => 380, .Auth => 340, .Copy | .Add | .Forget => 240, .More => 230, .Delete => if list.rows.len() > 1 && list.rows[1].name.len() > 9 { 230 } else { 160 }, _ => 260 }, a.w - 24)
+        let w = std.num.min(match list.ask { .Method => 230, .Tabs => 380, .Type => 380, .Auth => 340, .View => 250, .Copy | .Add | .Forget => 240, .More => 230, .Delete => if list.rows.len() > 1 && list.rows[1].name.len() > 9 { 230 } else { 160 }, _ => 260 }, a.w - 24)
         let (x, y) = if a.vars_open() && list.ask == .NewEnv && a.side_rect(0).w > 0 { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
             .Method | .NewMethod => (at.method.x, l.y),
             .Tabs => (std.num.min(a.tab_more().x, a.w - w - 12), a.tab_more().y + 32),
             .Forget => (a.past_clear().x + a.past_clear().w - w, a.past_clear().y + 30),
+            .View => (std.num.min(a.answer_views().x, a.w - w - 12), a.answer_views().y + 30),
             .NewVar => (at.body.x + 12, at.body.y + 8),
             .More => (std.num.max(at.rail.x + at.rail.w - 62, 14), a.side_y() + 30),
             .Delete | .Color => {
@@ -2578,7 +2637,7 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     if l.made.has(x, y) { return .Made }
     if l.grid.has(x, y) { return a.grid_zone(x, y) }
     if l.card.has(x, y) { return if y >= l.sheet.y && !l.sheet.is_empty() { .Sheet } else { .None } }
-    for i in 0u64..6 { if a.answer_view(i).has(x, y) { return .View(i) } }
+    for i in 0u64..2 { if a.answer_view(i).has(x, y) { return .View(i) } }
     if a.pick_box().has(x, y) { return .Picker }
     if a.answer_copy().has(x, y) { return .CopyAnswer }
     if l.body.has(x, y) { return if a.starts.len() > a.body_room() && x >= l.body.x + l.body.w - 16 { .Thumb } else { .Body } }
@@ -2605,6 +2664,11 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
         }
         .Tab(_) => return a.drag_tab(x),
         .Body => return a.point_body(x, y, true),
+        .GridSplit => {
+            let g = a.layout().grid
+            a.names_w = std.num.max(20, std.num.min((x - g.x - 36) * 100 / std.num.max(g.w - 70, 1), 70))
+            return a.touch(g)
+        }
         .Thumb => return a.point_thumb(y),
         .RailEdge | .CardEdge => {
             // Past its smallest size a column goes away
@@ -2647,7 +2711,7 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .Dock(_) => rect(0, a.side_y(), a.w, a.h - a.side_y()),
         .New | .AddFolder | .Folder(_) | .Saved(_) => l.rail,
         .Forget | .Past(_) => l.card,
-        .GridCell(_) | .GridCheck(_) | .GridDrop(_) => l.grid,
+        .GridCell(_) | .GridCheck(_) | .GridDrop(_) | .GridSplit => l.grid,
         .SaveButton => l.save,
         .DiscardButton => l.field,
         .Half(_) => l.status,
@@ -2713,7 +2777,11 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
 pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
     if button == 3 { return a.open_menu(x, y) }
     if button == 2 {
-        match a.zone(x, y) { .Tab(i) | .TabClose(i) => a.leave_tab(i), _ => {} }
+        match a.zone(x, y) {
+            .Tab(i) | .TabClose(i) => a.leave_tab(i),
+            .Saved(i) => a.effects.push(.Load(a.names[i].0.clone())),
+            _ => {}
+        }
         return
     }
     if button != 1 { return }
@@ -2799,10 +2867,20 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .Dock(n) => a.dock_pressed(n),
         .Saved(i) => {
             a.held = a.names[i].0.clone()
+            a.glance = true
             a.effects.push(.Load(a.held.clone()))
             a.drag = z
         }
         .GridCell(_) | .GridCheck(_) | .GridDrop(_) => a.grid_pressed(z, x, m),
+        .GridSplit => {
+            a.drag = z
+            if again {
+                a.names_w = 0
+                a.drag = .None
+                a.effects.push(.Settings)
+            }
+            a.touch(a.layout().grid)
+        }
         .GridButton => a.run(.Grid),
         .Pane(i) => {
             a.open_pane(i)
@@ -2824,22 +2902,16 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         }
         .Past(i) => a.open_past(i),
         .SaveButton => a.run(.Save),
-        .View(5) => a.to_pick(),
         .Picker => {
             a.to_pick()
             a.drag = z
             a.point_pick(x, m.shift)
         }
-        .View(i) => if i != a.view_now() {
+        .View(i) => if (i == 1) != a.headers {
             a.headers = i == 1
-            a.raw = i == 2
-            if a.answer.is_page() && i != 1 {
-                a.pages = i
-                a.effects.push(.Settings)
-            }
             a.rebuild()
             a.touch_all()
-        },
+        } else if i == 0 && was != .Some(.View) && a.body_views().len() > 1 { a.ask(.View) },
         .CopyAnswer => a.run(.CopyAnswer),
         .Commands => a.ask(.Commands),
         .Update => a.run(.Update),
@@ -2879,6 +2951,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
     }
     a.twice = again && (a.drag is .Saved(_) || a.drag is .Folder(_) || a.drag is .Tab(_))
     if again && !a.twice && a.drag != .None { a.take_word() }
+    a.note_change()
     a.note_tip()
 }
 
@@ -2891,7 +2964,7 @@ priv fn App.fold(mut a: App, name: str) {
 }
 
 pub fn App.released(mut a: App) {
-    if a.drag == .RailEdge || a.drag == .CardEdge { a.effects.push(.Settings) }
+    if a.drag == .RailEdge || a.drag == .CardEdge || a.drag == .GridSplit { a.effects.push(.Settings) }
     if a.carry.is_none() && a.tab_x.is_none() {
         // A second click undoes what the first one did to a folder
         if a.drag is .Folder(_) { a.fold(bare_key(a.held)) }
@@ -2913,7 +2986,7 @@ pub fn App.released(mut a: App) {
 pub fn App.cursor(a: App) -> Cursor {
     match if a.drag is .None { a.hover } else { a.drag } {
         .None | .Thumb => .Arrow,
-        .RailEdge | .CardEdge => .Sides,
+        .RailEdge | .CardEdge | .GridSplit => .Sides,
         .Line | .Sheet | .Cell(_) | .GridCell(_) | .Name | .Seek | .Picker => .Text,
         .Panel => .Arrow,
         .Body => if a.shown.is_empty() { .Arrow } else { .Text },
@@ -2941,6 +3014,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
         .Tab(i) | .TabClose(i) => {
             rows.push(("Close", .CloseTab(i)))
             if a.tab_count() > 1 { rows.push(("Close Others", .CloseOthers(i))) }
+            if a.is_passing(i) { rows.push(("Keep Open", .StayOpen(i))) }
             if a.tab_label(i).2 && !(if i == a.tab { a.name.is_empty() } else { a.tabs[i].name.is_empty() }) { rows.push(("Discard Changes", .DiscardTab(i))) }
             if (if i == a.tab { a.page } else { a.tabs[i].page }) == .Request { rows.push(("Rename", .NameTab(i))) }
             rows.push(("Bring Back the Closed Tab", .Run(.Reopen)))
@@ -2998,7 +3072,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("", .Line))
             for i in 0..COPIES.len() { rows.push(("Copy Request$INSIDE${COPIES[i]}", .CopyAs(i))) }
         }
-        .Made | .Half(true) | .Pane(_) | .GridButton | .GridCheck(_) | .GridDrop(_) => for i in 0..COPIES.len() { rows.push(("Copy ${COPIES[i]}", .CopyAs(i))) },
+        .Made | .Half(true) | .Pane(_) | .GridButton | .GridCheck(_) | .GridDrop(_) | .GridSplit => for i in 0..COPIES.len() { rows.push(("Copy ${COPIES[i]}", .CopyAs(i))) },
         .Body | .Thumb => {
             if a.shown.is_empty() { return }
             a.focus(.Body)
@@ -3107,6 +3181,10 @@ pub fn App.picked(mut a: App, i: u64) {
             a.name_tab()
         }
         .CloseTab(n) => a.leave_tab(n),
+        .StayOpen(n) => {
+            a.turn_to(n)
+            a.stay()
+        }
         .CloseOthers(n) => a.close_others(n),
         .DiscardTab(n) => {
             a.turn_to(n)

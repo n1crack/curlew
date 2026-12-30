@@ -43,7 +43,7 @@ pub fn App.page_key(mut a: App, k: Key, m: Mods) {
     match k {
         .Up => a.setting = a.setting - std.num.min(a.setting, 1),
         .Down | .Tab => a.setting = (a.setting + 1) % all.len(),
-        .Left => if all[a.setting].on > 0 { a.choose_setting(a.setting, all[a.setting].on - 1) },
+        .Left => if all[a.setting].on > 0 && all[a.setting].choices.len() > 1 { a.choose_setting(a.setting, all[a.setting].on - 1) },
         .Right => if all[a.setting].on + 1 < all[a.setting].choices.len() { a.choose_setting(a.setting, all[a.setting].on + 1) },
         .Enter => a.choose_setting(a.setting, (all[a.setting].on + 1) % all[a.setting].choices.len()),
         _ => {}
@@ -61,12 +61,21 @@ pub fn App.settings(a: App) -> Vec<Setting> {
         Setting { name: "Requests", note: "Edit them in parts, or as the text of their file", choices: ["Parts", "Text"], on: on(a.grid) },
         Setting { name: "Long lines", note: "In an answer that is wider than the window", choices: ["Wrap", "Run on"], on: on(a.wrap) },
         Setting { name: "Redirects", note: "When an answer points to another address", choices: ["Follow", "Stop"], on: on(a.follow) },
-        Setting { name: "New versions", note: "This is ${curlew.VERSION}. Look for a newer one once a day", choices: ["Look", "Don't"], on: on(a.looks) },
+        Setting { name: "New versions", note: "Look for one once a day, and show a button here and below", choices: ["Look", "Don't"], on: on(a.looks) },
+        Setting { name: a.version_word().0, note: a.version_word().1, choices: [if a.newer.is_empty() { "Check now" } else { "Update" }], on: 1 },
         Setting { name: "Size", note: "Of everything in the window", choices: ["100%", "125%", "150%", "175%", "200%"], on: (a.zoom - 4).to_u64() },
     ]
     // A Mac already knows how sharp its screen is
     if !a.sizes() { let _ = out.pop() catch { std.NotFound { .. } => return out } }
     out
+}
+
+/// The version that runs, and what is known about newer ones.
+priv fn App.version_word(a: App) -> (str, str) {
+    let name = "Curlew ${curlew.VERSION}"
+    if a.updating { return (name, "Getting ${a.newer}…") }
+    if !a.newer.is_empty() { return (name, "Version ${a.newer} is out") }
+    (name, if a.curious { "Looking for a newer one…" } else if a.latest { "This is the newest version" } else { "Look for a newer one now" })
 }
 
 pub fn App.choose_setting(mut a: App, i: u64, to: u64) {
@@ -83,7 +92,8 @@ pub fn App.choose_setting(mut a: App, i: u64, to: u64) {
         a.looks = to == 0
         return a.effects.push(.Settings)
     }
-    if i == 5 {
+    if i == 5 { return a.update() }
+    if i == 6 {
         a.size = 4 + to.to_i64()
         return a.effects.push(.Settings)
     }
@@ -105,8 +115,11 @@ pub fn App.setting_rect(a: App, i: u64, choice: u64) -> Rect {
     let r = a.layout().card
     let w = std.num.min(r.w - 48, 620)
     let many = a.settings()[i].choices.len().to_i64()
-    rect(r.x + 24 + w - (many - choice.to_i64()) * 78, r.y + SETTINGS_TOP + i.to_i64() * SETTING_H + 14, 78, 30)
+    rect(r.x + 24 + w - (many - choice.to_i64()) * choice_w(many), r.y + SETTINGS_TOP + i.to_i64() * SETTING_H + 14, choice_w(many), 30)
 }
+
+/// A button of its own needs more room than one of several.
+priv fn choice_w(many: i64) -> i64 { if many == 1 { 96 } else { 78 } }
 
 pub fn App.settings_zone(a: App, x: i64, y: i64) -> Zone {
     let all = a.settings()

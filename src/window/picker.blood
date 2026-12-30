@@ -174,8 +174,7 @@ test "a selector is typed over the answer" {
     a.run(.Pick)
     assert a.part != .Pick
     a.answered(curlew.send.Answer { status: 200, url: "https://x.dev", headers: [("Content-Type", "text/html")], body: b"<ul><li>One<li>Two</ul><b>x</b>".to_vec() })
-    let r = a.answer_view(5)
-    a.pressed(r.x + 5, r.y + 5, 1, Mods {})
+    a.show_as(5)
     assert a.part == .Pick && a.list.is_none() && a.shown.is_empty() && a.pick_box().y > a.layout().status.y
     a.pasted("ul>li")
     assert a.shown == "One\nTwo" && a.picks() == "ul>li"

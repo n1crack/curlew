@@ -217,8 +217,7 @@ pub fn App.inks(a: App, from: u64, to: u64, t: Theme) -> Vec<Span> {
 test "a page can be read as text" {
     let a = App { w: 1200, h: 760 }
     a.answered(curlew.send.Answer { status: 200, url: "https://x.dev", headers: [("Content-Type", "text/html")], body: b"<h1>Hi</h1><p><a href=/b>b</a>".to_vec() })
-    let r = a.answer_view(3)
-    a.pressed(r.x + 5, r.y + 5, 1, Mods {})
+    a.show_as(3)
     assert a.shown == "# Hi\n\n[b](https://x.dev/b)" && a.marks.len() == 2 && a.view_now() == 3
     a.run(.Headers)
     assert a.view_now() == 1
@@ -226,12 +225,11 @@ test "a page can be read as text" {
     assert a.view_now() == 3
     a.run(.Readable)
     assert a.view_now() == 0 && a.shown.starts_with("<h1>")
-    let l = a.answer_view(4)
-    a.pressed(l.x + 5, l.y + 5, 1, Mods {})
+    a.show_as(4)
     assert a.view_now() == 4 && a.shown == "https://x.dev/b  b" && a.marks.len() == 1
     // Nothing else has such a view
     a.answered(curlew.send.Answer { status: 200, url: "https://x.dev", body: b"x".to_vec() })
-    assert a.answer_view(3).is_empty() && a.answer_view(0).w == 50
+    assert a.body_views().len() == 1 && a.body_view() == "Body"
 }
 
 test "every second column is marked" {

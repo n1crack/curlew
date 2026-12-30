@@ -344,7 +344,16 @@ priv fn App.grid_down(mut a: App) {
 pub fn App.grid_key(mut a: App, k: Key, m: Mods) {
     match k {
         .Tab => return a.grid_step(m.shift),
-        .Enter => return a.grid_step(false),
+        // In the empty row there is nothing to go on with
+        .Enter => return if a.cell_at == NEW { a.rest() } else { a.grid_step(false) },
+        // Before the start of a value is its name, and an empty row goes away
+        .Back if a.cell.text.is_empty() && a.cell_part != AUTH => {
+            if a.cell_value { a.grid_go(a.cell_part, a.cell_at, false) } else if a.row_here() > 0 {
+                let before = a.places()[a.row_here() - 1]
+                if a.cell_at < a.pairs.len() && a.pairs[a.cell_at].value.is_empty() || a.cell_at == NEW { a.grid_go(before.part, before.at, true) } else { return }
+            } else { return }
+            return a.cell.go(a.cell.text.len(), false)
+        }
         .Down => return a.grid_down(),
         .Up => {
             let all = a.places()
@@ -444,7 +453,7 @@ pub fn App.grid_cell(a: App, row: u64, in_value: bool) -> Rect {
     let g = a.seen().grid
     let x = g.x + 36
     let w = g.w - 36 - 34
-    let name = w * 38 / 100
+    let name = w * (if a.names_w > 0 { a.names_w } else { 38 }) / 100
     let y = g.y + GRID_TOP + (row.to_i64() - a.grid_top.to_i64()) * GRID_ROW
     if in_value { rect(x + name, y, w - name, GRID_ROW) } else { rect(x, y, name, GRID_ROW) }
 }
@@ -463,6 +472,7 @@ pub fn App.grid_zone(a: App, x: i64, y: i64) -> Zone {
     if i >= all.len() { return .None }
     let v = a.grid_cell(i, true)
     if a.pane == SIGN_IN { return .GridCell(i * 2 + 1) }
+    if all[i].at != NEW && x > v.x - 4 && x < v.x + 4 { return .GridSplit }
     if x < v.x { if x >= g.x + 36 || all[i].at == NEW { return .GridCell(i * 2) } else { return .GridCheck(i) } }
     if x < v.x + v.w || all[i].at == NEW { .GridCell(i * 2 + 1) } else { .GridDrop(i) }
 }
@@ -602,6 +612,28 @@ test "a request is made in the table" {
     assert a.request_text() == "Accept: text/html\nA: 1\nB: 2\n\n{}"
     a.run(.Grid)
     assert a.part == .Sheet
+}
+
+test "Backspace goes back through a table, and the line between names and values moves" {
+    let a = App { w: 1200, h: 760, grid: true }
+    a.line = Edit.of("x.dev")
+    a.put("A: 1\nB: 2")
+    a.open_pane(HEADERS)
+    a.grid_go(HEADS, 1, true)
+    for _ in 0..4 { a.key(.Back, Mods {}) }
+    // Value, name, and then the whole row
+    assert a.cell_at == 0 && a.cell_value && a.cell.text == "1" && a.request_text().trim() == "A: 1"
+    a.grid_go(HEADS, NEW, false)
+    a.key(.Enter, Mods {})
+    assert a.part == .None
+    let v = a.grid_cell(0, true)
+    assert a.zone(v.x, v.y + 9) == .GridSplit
+    a.pressed(v.x, v.y + 9, 1, Mods {})
+    a.moved(v.x + 60, v.y + 9)
+    a.released()
+    let to = a.grid_cell(0, true).x
+    a.moved(to, v.y + 9)
+    assert to > v.x + 50 && to < v.x + 64 && a.cursor() == .Sides
 }
 
 test "a click beside the table closes its box" {

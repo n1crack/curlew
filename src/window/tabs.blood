@@ -21,6 +21,7 @@ pub struct Tab {
     job: u64 = 0
     edited: bool = false
     changed: bool = false
+    passing: bool = false
     pane: u64 = 0
     half: Option<bool> = Option.None
     page: Page = Page.Request
@@ -53,7 +54,7 @@ priv fn App.stash(mut a: App) {
     let t = Tab {
         name: a.name.clone(), saved: a.saved.clone(), method: a.method.clone(), line: a.line.clone(), sheet: a.sheet.clone(), first: a.first.clone(),
         place: a.place.clone(), wish: a.wish.clone(), part: a.part, state: a.state.clone(), answer: a.answer.pack(), started: a.started, bare: a.bare, past: a.past.clone(),
-        top: a.top, sent: a.sent.clone(), job: a.job, edited: a.edited(), changed: a.changed(), pane: a.pane, half: a.half,
+        top: a.top, sent: a.sent.clone(), job: a.job, edited: a.edited(), changed: a.changed(), passing: a.passing, pane: a.pane, half: a.half,
         page: a.page, from_new: a.from_new,
     }
     if a.vars_open() { t.place = a.vars.name.clone() }
@@ -85,6 +86,7 @@ priv fn App.unstash(mut a: App, i: u64) {
     a.flows = t.state is .Sending && t.answer.is_events()
     a.slow = false
     a.bare = t.bare
+    a.passing = t.passing
     a.past = t.past.clone()
     a.sent = t.sent.clone()
     a.job = t.job
@@ -150,6 +152,37 @@ pub fn App.make_room(mut a: App) {
     a.job = 0
     a.vars = Panel {}
     a.page = .Request
+}
+
+/// The tab stays, and what is looked at next gets another one.
+pub fn App.stay(mut a: App) {
+    if !a.passing { return }
+    a.passing = false
+    a.touch(a.tab_strip())
+}
+
+/// A change is a reason to stay.
+pub fn App.note_change(mut a: App) { if a.passing && a.changed() { a.stay() } }
+
+/// Whether the next request that is looked at takes this tab: one that was only clicked in the list, or in the history.
+pub fn App.is_passing(a: App, i: u64) -> bool {
+    if i == a.tab || i >= a.tabs.len() { return a.page == .Request && !a.changed() && (a.passing || (a.name.is_empty() && !a.past.is_empty() && a.is_spare())) }
+    a.tabs[i].passing && !a.tabs[i].changed
+}
+
+/// Empties the tab of a request that was only looked at, for the next one.
+pub fn App.make_way(mut a: App) {
+    if !(a.passing && a.is_passing(a.tab)) {
+        let there = [i for i in 0..a.tabs.len() if i != a.tab && a.is_passing(i)]
+        if there.is_empty() || a.is_blank() { return }
+        a.turn_to(there[0])
+    }
+    a.name = ""
+    a.wish = ""
+    a.saved = ""
+    a.past = ""
+    a.job = 0
+    a.set("", "", "")
 }
 
 /// A page's own tab, right after the one on show or in the place of an empty new request.
@@ -402,6 +435,7 @@ pub fn App.drag_tab(mut a: App, x: i64) {
     if a.tabs.len() < 2 || a.is_blank() { return }
     let r = a.tab_rect(a.tab)
     if a.tab_x.is_none() && std.num.max(x - a.grip - r.x, r.x + a.grip - x) < 5 { return }
+    a.stay()
     let s = a.tab_strip()
     let to = std.num.max(s.x, std.num.min(x - a.grip, a.tab_plus().x - r.w))
     a.tab_x = .Some(to)
@@ -459,6 +493,39 @@ pub fn App.tab_label(a: App, i: u64) -> (str, str, bool) {
 }
 
 // ---------------------------------------------------------------- tests
+
+priv fn look(mut a: App, name: str) {
+    a.glance = true
+    a.show(name, curlew.request.Request { method: "GET", url: "x.dev/a" })
+}
+
+test "what is only looked at shares one tab, until it is changed, sent or asked to stay" {
+    let a = App { w: 1200, h: 760, names: [(n.clone(), "GET", "x.dev") for n in ["a", "b", "c"]] }
+    let get = curlew.request.Request { method: "GET", url: "x.dev/a" }
+    a.show("fixed", get)
+    look(mut a, "a")
+    assert a.tab_count() == 2 && a.is_passing(1) && !a.is_passing(0)
+    look(mut a, "b")
+    assert a.tab_count() == 2 && a.name == "b" && a.tab == 1 && a.closed.is_empty()
+    // From another tab it's still the same one
+    a.turn_to(0)
+    look(mut a, "c")
+    assert a.tab_count() == 2 && a.name == "c" && a.tab_label(0).1 == "fixed"
+    // A change keeps it, also when it is taken back
+    a.key(.Text("z"), Mods {})
+    assert !a.is_passing(1)
+    a.key(.Back, Mods {})
+    assert !a.edited() && !a.is_passing(1)
+    look(mut a, "a")
+    assert a.tab_count() == 3 && a.is_passing(2)
+    a.submit()
+    assert !a.is_passing(2)
+    look(mut a, "b")
+    assert a.tab_count() == 4
+    // Opened on purpose, it stays
+    a.show("b", get)
+    assert a.tab_count() == 4 && !a.is_passing(3)
+}
 
 test "every tab keeps its request, its answer and its changes" {
     let a = App { w: 1200, h: 760 }

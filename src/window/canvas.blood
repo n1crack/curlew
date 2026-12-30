@@ -83,6 +83,8 @@ pub struct Canvas {
     scale: i64
     /// Rows above 0, for what goes into the title bar. They count in `h`.
     up: i64 = 0
+    /// Text leans to the right, like italics.
+    slant: bool = false
     priv px: std.bytes.Bytes
     priv faces: Vec<Face>
 }
@@ -304,12 +306,35 @@ pub fn Canvas.text(mut c: Canvas, f: Font, left: i64, above: i64, s: str, color:
 priv fn Canvas.glyph(mut c: Canvas, f: Font, g: Glyph, x: i64, y: i64, color: u32) {
     let stride = (g.w + 1) / 2
     let clip = c.real(c.clip)
+    if c.slant { return c.leaning(f, g, x, y, color) }
     for gy in 0i64..g.h {
         if y + gy < clip.y || y + gy >= clip.y + clip.h { continue }
         for gx in 0i64..g.w {
             let pair = c.face_of(f).data[g.at + (gy * stride + gx / 2).to_u64()]
             let part = if gx % 2 == 0 { pair >> 4 } else { pair & 15 }
             if part > 0 { c.mix(x + gx, y + gy, color, part.to_u32()) }
+        }
+    }
+}
+
+/// A glyph whose rows lean over by a fifth of their height. The part of a pixel that a row moves is split between two.
+priv fn Canvas.leaning(mut c: Canvas, f: Font, g: Glyph, x: i64, y: i64, color: u32) {
+    let stride = (g.w + 1) / 2
+    // Rows are counted from the letters' foot, near four fifths of the line
+    let foot = c.face_of(f).line * 4 / 5 - g.top
+    for gy in 0i64..g.h {
+        let by = (foot - gy) * 16 / 5
+        let whole = by >> 4
+        let part = by - whole * 16
+        let before: i64 = 0
+        for gx in 0..g.w + 1 {
+            let now: i64 = if gx == g.w { 0 } else {
+                let pair = c.face_of(f).data[g.at + (gy * stride + gx / 2).to_u64()]
+                (if gx % 2 == 0 { pair >> 4 } else { pair & 15 }).to_i64()
+            }
+            let ink = (now * (16 - part) + before * part + 8) / 16
+            before = now
+            if ink > 0 { c.mix(x + gx + whole, y + gy, color, ink.to_u32()) }
         }
     }
 }
