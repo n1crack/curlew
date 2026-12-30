@@ -128,9 +128,22 @@ Server-sent events show up as they arrive, for as long as the server sends them.
 
 A server of your own may have a certificate that nobody signed. `-k` takes any certificate, for that one request.
 
+Cookies that a server sets go along the next time, as in a browser. `curlew cookies` lists them without their values, `--clear` forgets them, and `--no-cookies` leaves them out of one request.
+
 Redirects are followed with `-L`. `--fail` exits with 4 for a 4xx answer and 5 for a 5xx one, which is handy in scripts. `curlew --help` lists every option.
 
-### Web pages
+### Compare, repeat, copy as code
+
+```sh
+curlew diff users@dev users@prod              # one saved request in two environments
+curlew diff :3000/users :4000/users           # or any two addresses
+curlew :3000/users --repeat 200 --at-once 8   # how fast, and how evenly
+curlew run users/add --code python            # also js, go and php
+```
+
+`diff` puts the names in JSON in order first, so only values count. It exits with 1 when something is different. `--repeat` shows the fastest, the slowest, what half, 90% and 99% of the answers stay under, and a bar for every step between.
+
+### Data from JSON and web pages
 
 ```sh
 curlew example.com -m                                  # readable Markdown
@@ -138,7 +151,7 @@ curlew example.com --links                             # every link, once, with 
 curlew shop.test --pick 'article.card>(h2+.price+a@href)'
 ```
 
-`--pick` pulls data out of a page in the shorthand that Emmet and CSS share. The last line prints one row for every card, with tabs between the parts, ready for a spreadsheet:
+`--pick` pulls data out of a page or of JSON, in the shorthand that Emmet and CSS share. The last line prints one row for every card, with tabs between the parts, ready for a spreadsheet:
 
 ```
 Lamp	10	https://shop.test/lamp
@@ -153,6 +166,17 @@ Table	20	https://shop.test/table
 | `a[href^=https]` | also `[name]`, `[name=value]`, `*=` and `$=` |
 | `li{Sale}*5` | the first five that contain this text |
 | `article>(h2+.price)` | a row for each `article`, with the first match for each part |
+
+In JSON the names of fields stand where tags would:
+
+```sh
+curlew :3000/orders --pick 'items>name'                     # every name, one per line
+curlew :3000/orders --pick 'items>(id+name+owner.login)'    # a row for each item
+curlew :3000/orders --pick 'items[state=open]>id'           # only the open ones
+curlew :3000/orders --pick 'items>length'                   # how many
+```
+
+Lists on the way are looked through, `items>0` is the first one, and a name alone is found anywhere.
 
 It reads the HTML as the server sent it and doesn't run a page's scripts. A saved request keeps its `--pick`, as the line `# Pick: ul.menu>li`.
 
@@ -185,7 +209,12 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **Send a whole folder at once.** "Send all" shows a square for each answer, so you see at a glance which one failed.
 - **One history.** It also lists what your terminal and your agent sent, the moment they send it.
 - **Live answers.** Server-sent events appear one by one. `Esc` stops them and keeps what came.
-- **Pages as you need them.** For a web page the answer has Markdown, Links, Pick and HTML beside each other. `Alt X` picks data.
+- **Answers as you need them.** The name over an answer opens a list: a web page as Markdown, its links or its HTML, JSON as received, or only the data you pick. `Alt X` picks.
+- **What changed?** `Alt B` shows what is different from the last answer of the same request. Put an answer aside, and you can compare any other with it.
+- **How fast?** "Repeat this request" sends it 20, 100 or 500 times and draws how long the answers took.
+- **You keep your place.** History, variables, cookies and settings open over the tab you're in. `Esc` or "Back" brings you back to it.
+- **Variables where you need them.** Select a part of an address, a header or a body, right-click, and turn it into a variable of the environment you choose.
+- **Sign in with OAuth 2.** The Auth part has a button for it, and says how long the token lasts.
 - **WebSocket.** Type a `wss://` address and connect. What you send and what comes stand in one list.
 - **Dark or light.** It follows your system, or stays as you like it.
 - **Your editor is welcome.** Change a request's file there, and the window reads it again.
@@ -209,7 +238,9 @@ It draws itself on the CPU, without a browser engine, and only what changed. The
 | `Ctrl Shift C` | copy the request as cURL |
 | `Ctrl F`, `F3` | find in the answer, next one |
 | `Ctrl I`, `Ctrl R` | answer headers, answer as received |
-| `Ctrl Shift R`, `Alt X` | web page as Markdown, pick data from it |
+| `Ctrl Shift R` | web page as Markdown |
+| `Alt X`, `Alt B` | pick data from the answer, see what changed in it |
+| `Alt K`, `Alt O` | script of the request, cookies |
 | `Ctrl +`, `Ctrl -`, `Ctrl 0` | larger, smaller, as the screen has it (Linux and Windows) |
 | `Ctrl L` | go to the address |
 | `F6`, `Esc` | next part, cancel or close |
@@ -247,6 +278,56 @@ token = abc123
 A variable without a value stops the request; it is never sent empty.
 
 Curlew uses the nearest `.curlew` folder, starting in the current one and going up, so run `mkdir .curlew` once in your project. Without one, it uses `~/.config/curlew`. Add `.curlew/env/*.secret.env` to your `.gitignore`.
+
+### Link requests with a script
+
+One line does one thing. `# Before:` runs before the request, `# After:` when the answer is there:
+
+```
+GET {{host}}/me
+Authorization: Bearer {{token}}
+# Before: if expired(token): run login
+# After: name = body.user.name
+# After: expect status == 200 and time < 500
+# After: say "Hello " + name
+```
+
+`run login` sends the saved request `login` first, and its own script can say `# After: token = body.access_token`. A value that a script sets is kept for the next time, in the secret file of your environment.
+
+| Write | To |
+|---|---|
+| `name = body.items[0].id` | keep a value; also `status`, `time`, `header("etag")`, `request.body` |
+| `if status == 401: run login` | do something only then |
+| `header X-Sign = hmac(key, request.body)` | send a header that has to be worked out |
+| `expect body.total > 0` | check something; `curlew test` counts it |
+| `say body.message` | show it |
+
+There are functions such as `uuid()`, `now()`, `iso()`, `random(1, 6)`, `base64()`, `sha256()`, `hmac()`, `jwt(token)` and `expired(token)`. The window lists them as you type. A script can't read files, start programs or loop.
+
+### Sign in with OAuth 2
+
+```
+GET https://api.example.com/me
+# OAuth: browser
+# OAuth-Server: https://login.example.com
+# OAuth-Client: {{client_id}}
+# OAuth-Scope: openid profile
+```
+
+```sh
+curlew login me        # opens your browser once
+curlew run me          # from now on the token is there, and is renewed by itself
+curlew logout me
+```
+
+| `# OAuth:` | For |
+|---|---|
+| `browser` | a person who signs in, with PKCE |
+| `device` | a machine without a browser: you enter a short code on your phone |
+| `client` | a program with an ID and a secret; nobody has to sign in |
+| `password` | older services |
+
+Curlew asks the server where to sign in. If it doesn't say, name the addresses with `# OAuth-Authorize`, `# OAuth-Token` and `# OAuth-Device`. The service has to know the address that the browser comes back to: `http://127.0.0.1:8912/callback`, or your own in `# OAuth-Callback`. Requests with the same settings share one token.
 
 ### Send files
 
@@ -325,6 +406,7 @@ What this protects, and what it doesn't:
 - Curlew never tells the agent a variable's value. A server that echoes your key back in its answer still would.
 - Without `--write`, the agent can't change a saved request through Curlew. If it can edit files in your project some other way, it can still point a saved request at a different host.
 - An agent can run a saved request that sends files, but can't write one, or name a file itself. It can't turn off the check of a certificate either.
+- An agent's saved requests use your OAuth token, but it can't sign in for you or see the token. `send_request` neither sends nor keeps cookies.
 - `send_request` reaches any address your machine can, including your local network.
 
 ## Benchmarks
@@ -364,11 +446,12 @@ These are medians of version 0.3.0 on one of GitHub's Linux x86-64 machines, aga
 
 ## What it stores
 
-`~/.local/state/curlew/history.jsonl` (`%LOCALAPPDATA%\curlew` on Windows) holds the time, method, address, status, duration and size of each request. The query string, user name, headers and bodies are left out. A file named `window` beside it holds the window's settings and the names of the open tabs. `drafts` holds the requests you haven't saved, whole, with any key you typed into them; on Linux and a Mac only you can read it. It goes away when you save or discard them.
+`~/.local/state/curlew/history.jsonl` (`%LOCALAPPDATA%\curlew` on Windows) holds the time, method, address, status, duration and size of each request. The query string, user name, headers and bodies are left out. A file named `window` beside it holds the window's settings and the names of the open tabs. `drafts` holds the requests you haven't saved, whole, with any key you typed into them; on Linux and a Mac only you can read it. It goes away when you save or discard them. `cookies` and `tokens` hold what servers gave you to stay signed in, and `values.env` what scripts found without an environment; only you can read those too.
 
 ## Known limits
 
 - HTTPS works with TLS 1.3 and with the safe part of TLS 1.2: ECDHE with AES-GCM or ChaCha20. Older versions and ciphers are refused. `-k` always uses TLS 1.2.
+- For cookies, Curlew knows only the common shared endings such as `co.uk`, not the whole public list.
 - HTTP/2 is only used when you ask for it. There is no HTTP/3. Requests in a folder and in the window share connections, except over TLS 1.2.
 - Answers shown in a terminal or read with `--include` or `--follow` are held in memory, up to 64 MB. Piped ones are streamed.
 - A proxy that itself is reached over HTTPS isn't supported.
@@ -396,8 +479,11 @@ python3 bench/run.py ./curlew --quick
 | `src/items.blood` | `key=value` items |
 | `src/batch.blood` | Whole folders at once, `curlew test` and its report |
 | `src/checks.blood` | What a request expects of its answer |
+| `src/script.blood`, `src/flow.blood` | Scripts, and requests that run others first |
+| `src/oauth.blood`, `src/cookies.blood` | OAuth 2, cookies |
+| `src/compare.blood`, `src/repeat.blood` | `curlew diff`, `--repeat` |
 | `src/upload.blood` | Files in a request |
-| `src/curl.blood` | cURL import and export |
+| `src/curl.blood` | cURL import and export, requests as code |
 | `src/exchange.blood`, `src/openapi.blood`, `src/other.blood` | Postman collections in and out; OpenAPI, YAML and HAR in |
 | `src/send.blood` | Sending and timing |
 | `src/ws.blood`, `src/graphql.blood`, `src/proxy.blood` | WebSocket, GraphQL, proxies |

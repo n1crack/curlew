@@ -18,10 +18,20 @@ Curlew grows in short sprints. Each one ends with something you can use, and has
 - [x] **2. Window.** A desktop app for Linux with its own lightweight drawing: address bar, request editor, coloured answer, saved requests, history. It redraws only what changed.
 - [x] **2b. Window, finished.** Tabs, folders, tables for parameters and headers, authorization, history, variables, whole folders sent at once, redirects step by step. It follows the system's dark or light setting, and requests that weren't saved survive a restart.
 - [x] **3. Any server.** TLS 1.2, self-signed certificates, IPv6, connection reuse, file uploads, answers that arrive live.
-- [x] **4. Windows.** The same app and command line on Windows 10 and 11, with the system's own window, menus and file dialogs. Text fits screens at 125% and 150% too. Still to come: a signed program.
+- [x] **4. Windows.** The same app and command line on Windows 10 and 11, with the system's own window, menus and file dialogs. Text fits screens at 125% and 150% too.
 - [x] **5. Move in.** Postman collections in and out, OpenAPI in JSON and YAML, HAR recordings, cURL.
 - [x] **6. Checks.** Expected status and values in a saved request, and `curlew test` for CI.
 - [x] **7. macOS.** A real Mac window, on Apple chips with macOS 15 or newer.
 - [x] **8. More than JSON.** WebSocket, GraphQL, proxies and HTTP/2; web pages as Markdown, links or picked data.
+- [x] **9. Linked requests.** A small script language: sign in first when the token is over, keep a value from an answer, check it, sign a request.
+- [x] **10. Cookies.** Kept and sent as in a browser, with a page to see and remove them.
+- [x] **11. Data from JSON.** `--pick` and the window take the parts you name out of JSON too.
+- [x] **12. OAuth 2.** In the browser, with a code, for programs and with a password. Tokens are renewed by themselves.
+- [x] **13. Copy as code.** JavaScript, Python, Go and PHP.
+- [x] **14. Compare and repeat.** What changed between two answers, and how fast one request is over many tries.
+
+## Later
+
+- **Signed programs** for Windows and macOS. That needs a paid certificate, so for now both systems ask once whether you trust Curlew.
 
 The order can change with what people need.

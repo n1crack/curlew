@@ -160,16 +160,29 @@ Content-Type: application/json</span>
 <section id="pages"><div class="wrap two">
   <div>
     <h2>Pull out just the data you want</h2>
-    <p>Name the parts of a web page in the shorthand you know from Emmet and CSS. You get one row for each match, ready for a spreadsheet.</p>
+    <p>Name the parts of a web page or of JSON in the shorthand you know from Emmet and CSS. You get one row for each match, ready for a spreadsheet.</p>
     <p>You can also read the page as Markdown with <code>-m</code>, or list its links with <code>--links</code>. The window has the same views.</p>
-    <p><a href="https://github.com/n1crack/curlew#web-pages">What a selector can say</a></p>
+    <p><a href="https://github.com/n1crack/curlew#data-from-json-and-web-pages">What a selector can say</a></p>
   </div>
-<pre class="term" tabindex="0" aria-label="Example: data from a web page"><span class="p">$</span> curlew shop.test \
-    --pick 'article>(h2+.price+a@href)'
+<pre class="term" tabindex="0" aria-label="Example: data from JSON"><span class="p">$</span> curlew shop.test/items \
+    --pick 'items>(name+price+owner.login)'
 
-Lamp   <span class="n">10</span>  <span class="k">https://shop.test/lamp</span>
-Table  <span class="n">20</span>  <span class="k">https://shop.test/table</span></pre>
+Lamp   <span class="n">10</span>  <span class="k">ada</span>
+Table  <span class="n">20</span>  <span class="k">eve</span></pre>
 </div></section>
+<div class="sunk"><section id="scripts"><div class="wrap two flip">
+  <div>
+    <h2>Stay signed in</h2>
+    <p>Press "Sign in" for OAuth 2, and Curlew renews the token by itself. Cookies are kept as in a browser.</p>
+    <p>For any other login, one line in a request runs another one first and takes the token from its answer.</p>
+    <p><a href="https://github.com/n1crack/curlew#link-requests-with-a-script">What a script can do</a></p>
+  </div>
+<pre class="term" tabindex="0" aria-label="Example: a request that signs in first"><span class="p">GET</span> {{host}}/me
+<span class="k">Authorization</span>: Bearer {{token}}
+<span class="d"># Before:</span> if expired(token): run login
+<span class="d"># After:</span> name = body.user.name
+<span class="d"># After:</span> expect status == 200</pre>
+</div></section></div>
 <section id="files"><div class="wrap two">
   <div>
     <h2>Saved requests are text files</h2>
