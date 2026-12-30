@@ -1,8 +1,8 @@
 # Benchmarks
 
-Measured on 29 December 2026 with [`bench/run.py`](../bench/run.py). Every single run is in [`runs.csv`](../bench/results/2026-12-29/runs.csv), next to the [medians](../bench/results/2026-12-29/medians.json) and the [machine and versions](../bench/results/2026-12-29/machine.json).
+Measured on 30 December 2026 with [`bench/run.py`](../bench/run.py). Every single run is in [`runs.csv`](../bench/results/2026-12-30/runs.csv), next to the [medians](../bench/results/2026-12-30/medians.json) and the [machine and versions](../bench/results/2026-12-30/machine.json).
 
-The tables come from [one run](https://github.com/n1crack/curlew/actions/runs/52453428918) of the [Benchmark workflow](../.github/workflows/benchmark.yml) on GitHub's machines, chosen before it started. [Two](https://github.com/n1crack/curlew/actions/runs/52453461632) [more](https://github.com/n1crack/curlew/actions/runs/52455251860) on other processors gave other times and the same picture, except where the text says so.
+The tables come from [one run](https://github.com/n1crack/curlew/actions/runs/52778956431) of the [Benchmark workflow](../.github/workflows/benchmark.yml) on GitHub's machines, the only one of version 0.6.0. [Three](https://github.com/n1crack/curlew/actions/runs/52453428918) [of](https://github.com/n1crack/curlew/actions/runs/52453461632) [0.3.0](https://github.com/n1crack/curlew/actions/runs/52455251860) on other processors gave other times and the same picture.
 
 We made Curlew and we made this test, so don't take our word for it: [run it yourself](#run-it-yourself).
 
@@ -10,65 +10,65 @@ We made Curlew and we made this test, so don't take our word for it: [run it you
 
 | | Time | Peak memory | CPU time | Runs |
 |---|---:|---:|---:|---:|
-| **Curlew** | **1.5 ms** | **3.7 MB** | 1.2 ms | 60 |
-| wget | 3.2 ms | 4.8 MB | 2.8 ms | 60 |
-| curl | 6.0 ms | 10.8 MB | 5.7 ms | 60 |
-| xh | 7.8 ms | 6.7 MB | 7.6 ms | 60 |
-| curlie | 8.7 ms | 10.9 MB | 9.4 ms | 60 |
-| Restish | 29.4 ms | 27.8 MB | 35.8 ms | 60 |
-| HTTPie | 264 ms | 38.9 MB | 263 ms | 12 |
-| Newman (Postman) | 754 ms | 148 MB | 885 ms | 7 |
-| Bruno CLI | 1,339 ms | 232 MB | 1,916 ms | 7 |
+| **Curlew** | **1.4 ms** | **4.6 MB** | 1.1 ms | 60 |
+| wget | 3.0 ms | 5.0 MB | 2.6 ms | 60 |
+| curl | 5.3 ms | 10.9 MB | 5.0 ms | 60 |
+| xh | 6.8 ms | 6.7 MB | 6.6 ms | 60 |
+| curlie | 7.5 ms | 10.9 MB | 8.1 ms | 60 |
+| Restish | 25.0 ms | 28.4 MB | 30.0 ms | 60 |
+| HTTPie | 237 ms | 38.6 MB | 236 ms | 13 |
+| Newman (Postman) | 671 ms | 148 MB | 796 ms | 7 |
+| Bruno CLI | 1,176 ms | 232 MB | 1,677 ms | 7 |
 
 ### POST, small JSON
 
 | | Time | Peak memory | CPU time | Runs |
 |---|---:|---:|---:|---:|
-| **Curlew** | **1.5 ms** | **3.6 MB** | 1.1 ms | 60 |
-| wget | 3.2 ms | 4.8 MB | 2.8 ms | 60 |
-| curl | 5.9 ms | 10.9 MB | 5.6 ms | 60 |
-| xh | 7.8 ms | 6.6 MB | 7.5 ms | 60 |
-| curlie | 8.6 ms | 10.9 MB | 9.1 ms | 60 |
-| Restish | 28.2 ms | 28.1 MB | 35.1 ms | 60 |
-| HTTPie | 268 ms | 39.0 MB | 268 ms | 12 |
-| Newman (Postman) | 761 ms | 148 MB | 903 ms | 7 |
-| Bruno CLI | 1,348 ms | 232 MB | 1,912 ms | 7 |
+| **Curlew** | **1.4 ms** | **4.6 MB** | 1.2 ms | 60 |
+| wget | 2.9 ms | 5.0 MB | 2.6 ms | 60 |
+| curl | 5.4 ms | 10.9 MB | 5.1 ms | 60 |
+| xh | 6.9 ms | 6.6 MB | 6.7 ms | 60 |
+| curlie | 7.7 ms | 10.8 MB | 8.2 ms | 60 |
+| Restish | 24.2 ms | 28.4 MB | 29.7 ms | 60 |
+| HTTPie | 232 ms | 38.6 MB | 232 ms | 13 |
+| Newman (Postman) | 638 ms | 148 MB | 753 ms | 7 |
+| Bruno CLI | 1,139 ms | 232 MB | 1,611 ms | 7 |
 
 ### Start and exit (`--version`)
 
 | | Time | Peak memory | CPU time | Runs |
 |---|---:|---:|---:|---:|
-| **Curlew** | **0.5 ms** | **2.3 MB** | 0.4 ms | 60 |
-| xh | 1.2 ms | 3.9 MB | 1.2 ms | 60 |
-| curlie | 1.5 ms | 2.6 MB | 1.7 ms | 60 |
-| wget | 2.4 ms | 4.7 MB | 2.3 ms | 60 |
-| curl | 6.4 ms | 11.6 MB | 6.3 ms | 60 |
-| Restish | 26.3 ms | 26.7 MB | 33.4 ms | 60 |
-| HTTPie | 199 ms | 38.4 MB | 199 ms | 16 |
-| Newman (Postman) | 533 ms | 132 MB | 646 ms | 7 |
-| Bruno CLI | 1,188 ms | 215 MB | 1,718 ms | 7 |
+| **Curlew** | **0.5 ms** | **2.9 MB** | 0.4 ms | 60 |
+| xh | 1.2 ms | 3.9 MB | 1.1 ms | 60 |
+| curlie | 1.3 ms | 2.5 MB | 1.5 ms | 60 |
+| wget | 2.5 ms | 4.8 MB | 2.3 ms | 60 |
+| curl | 5.8 ms | 11.8 MB | 5.7 ms | 60 |
+| Restish | 22.1 ms | 26.6 MB | 27.9 ms | 60 |
+| HTTPie | 181 ms | 38.0 MB | 181 ms | 17 |
+| Newman (Postman) | 483 ms | 131 MB | 593 ms | 7 |
+| Bruno CLI | 1,088 ms | 216 MB | 1,569 ms | 7 |
 
 ### GET, 50 MB to a pipe
 
 | | Time | Peak memory | CPU time | Runs |
 |---|---:|---:|---:|---:|
-| **Curlew** | **16.3 ms** | **4.5 MB** | 15.6 ms | 9 |
-| curl | 18.6 ms | 10.9 MB | 16.2 ms | 9 |
-| wget | 20.7 ms | 4.9 MB | 17.5 ms | 9 |
-| curlie | 21.3 ms | 10.8 MB | 19.1 ms | 9 |
-| xh | 62.2 ms | 57.4 MB | 94.1 ms | 9 |
-| HTTPie | 277 ms | 39.0 MB | 275 ms | 9 |
-| Restish | 787 ms | 585 MB | 1,124 ms | 7 |
+| **Curlew** | **13.9 ms** | **5.3 MB** | 13.2 ms | 9 |
+| wget | 17.8 ms | 5.0 MB | 11.0 ms | 9 |
+| curl | 19.5 ms | 10.8 MB | 15.2 ms | 9 |
+| curlie | 21.0 ms | 10.9 MB | 18.3 ms | 9 |
+| xh | 53.9 ms | 57.3 MB | 79.2 ms | 9 |
+| HTTPie | 245 ms | 38.8 MB | 243 ms | 9 |
+| Restish | 924 ms | 563 MB | 1,069 ms | 7 |
 
 ### GET, 1 MB of JSON, formatted and coloured in a terminal
 
 | | Time | Peak memory | CPU time | Runs |
 |---|---:|---:|---:|---:|
-| **Curlew** | **102 ms** | **9.8 MB** | 102 ms | 15 |
-| curlie | 115 ms | 10.9 MB | 123 ms | 15 |
-| xh | 778 ms | 10.3 MB | 778 ms | 7 |
-| HTTPie | 1,241 ms | 66.7 MB | 1,240 ms | 7 |
-| Restish | 8,092 ms | 62.0 MB | 8,696 ms | 7 |
+| **Curlew** | **88.8 ms** | **11.2 MB** | 88.4 ms | 15 |
+| curlie | 99.3 ms | 10.9 MB | 105 ms | 15 |
+| xh | 641 ms | 10.3 MB | 642 ms | 7 |
+| HTTPie | 1,059 ms | 66.6 MB | 1,059 ms | 7 |
+| Restish | 6,653 ms | 62.4 MB | 7,160 ms | 7 |
 
 curl and wget don't format JSON, so they aren't in the last table. Newman and Bruno CLI are only in the ones their collections can express.
 
@@ -78,37 +78,37 @@ curl and wget don't format JSON, so they aren't in the last table. Newman and Br
 
 | | CPU time, GET | CPU time, 50 MB | Memory, GET | Memory, 50 MB |
 |---|---:|---:|---:|---:|
-| *nothing (`/bin/true`)* | 2.7 ms | 3.0 ms | 0.3 MB | 0.3 MB |
-| **Curlew** | **3.3 ms** | **21.5 ms** | **1.0 MB** | **2.9 MB** |
-| wget | 4.8 ms | 20.8 ms | 1.5 MB | 2.2 MB |
-| curl | 7.8 ms | 21.2 ms | 1.8 MB | 3.3 MB |
-| xh | 9.6 ms | 93.7 ms | 1.5 MB | 52.5 MB |
-| curlie | 11.3 ms | 22.8 ms | 3.3 MB | 4.7 MB |
-| Restish | 37.4 ms | 1,233 ms | 9.0 MB | 620 MB |
-| HTTPie | 301 ms | 313 ms | 44.6 MB | 41.6 MB |
-| Newman (Postman) | 896 ms | n/a | 102 MB | n/a |
-| Bruno CLI | 1,886 ms | n/a | 177 MB | n/a |
+| *nothing (`/bin/true`)* | 2.4 ms | 2.7 ms | 0.3 MB | 0.3 MB |
+| **Curlew** | **3.2 ms** | **18.9 ms** | **1.0 MB** | **2.8 MB** |
+| wget | 4.6 ms | 14.4 ms | 1.5 MB | 2.1 MB |
+| curl | 7.7 ms | 18.3 ms | 1.8 MB | 3.4 MB |
+| xh | 8.8 ms | 89.5 ms | 1.5 MB | 52.4 MB |
+| curlie | 10.5 ms | 21.7 ms | 3.3 MB | 4.7 MB |
+| Restish | 33.0 ms | 1,078 ms | 9.0 MB | 575 MB |
+| HTTPie | 274 ms | 285 ms | 47.9 MB | 47.9 MB |
+| Newman (Postman) | 763 ms | n/a | 102 MB | n/a |
+| Bruno CLI | 1,598 ms | n/a | 183 MB | n/a |
 
 - The first row is a program that does nothing. It shows what is part of every number here: a few milliseconds of CPU time, and more noise than in the tables above.
-- **For the 50 MB download, Curlew, curl and wget need about the same CPU time** here. In the table above Curlew was the first to finish.
+- **For the 50 MB download, wget needs the least CPU time** here, and Curlew about as much as curl. In the table above Curlew was the first to finish.
 - Memory is mostly lower than above, because BenchExec counts what a run adds. System libraries that are already in memory don't count. HTTPie and Restish come out higher in places; we haven't looked into why.
 - Its wall time isn't in the table. BenchExec spends about 8 ms around each run, which hides programs this short. The values are in `runs.csv`.
 
 ## Curlew's MCP server
 
-After 200 `send_request` calls it held 3.8 MB. The median call, including the HTTP request, took 0.44 ms.
+After 200 `send_request` calls it held 4.3 MB. The median call, including the HTTP request, took 0.39 ms.
 
 ## Curlew's window
 
 | | |
 |---|---:|
-| From starting the program to the first picture | 9.4 ms |
-| From a key press to its picture | 0.5 ms |
-| Memory at 1200x760, at rest | 8.1 MB |
-| Memory at 1600x900, at rest | 10.2 MB |
+| From starting the program to the first picture | 7.8 ms |
+| From a key press to its picture | 0.6 ms |
+| Memory at 1200x760, at rest | 9.4 MB |
+| Memory at 1600x900, at rest | 11.5 MB |
 | CPU while nothing happens | 0% |
 
-Medians of 15 starts and 100 keys with [`tools/window.py`](../tools/window.py), in the [third run](https://github.com/n1crack/curlew/actions/runs/52455251860), on the tests' pretend display (`tests/screen.py`). A real display adds its own time to put the picture on the screen. Other desktop clients haven't been measured yet.
+Medians of 15 starts and 100 keys with [`tools/window.py`](../tools/window.py), in the same run, on the tests' pretend display (`tests/screen.py`). A real display adds its own time to put the picture on the screen. Other desktop clients haven't been measured yet.
 
 On a Mac with a sharp screen the window takes about 45 MB, and 32 MB after ten seconds without work (`footprint`, 1200x760 on an M2 Max).
 
@@ -116,12 +116,12 @@ On a Mac with a sharp screen the window takes about 45 MB, and 32 MB after ten s
 
 Both programs on the same machine, in the same run. The window grew a lot; the command line stayed as fast and uses a little more memory.
 
-| | 0.1.0 | 0.3.0 |
+| | 0.1.0 | 0.6.0 |
 |---|---:|---:|
-| GET, small JSON | 1.4 ms, 3.1 MB | 1.5 ms, 3.7 MB |
-| GET, 50 MB | 16.2 ms, 3.8 MB | 16.3 ms, 4.5 MB |
-| 1 MB of JSON, coloured | 106 ms, 9.1 MB | 102 ms, 9.8 MB |
-| MCP server | 0.43 ms, 3.0 MB | 0.44 ms, 3.8 MB |
+| GET, small JSON | 1.4 ms, 3.1 MB | 1.4 ms, 4.6 MB |
+| GET, 50 MB | 15.7 ms, 3.8 MB | 13.9 ms, 5.3 MB |
+| 1 MB of JSON, coloured | 93.5 ms, 9.1 MB | 88.8 ms, 11.2 MB |
+| MCP server | 0.37 ms, 3.0 MB | 0.39 ms, 4.3 MB |
 
 The numbers in earlier copies of this page came from [another machine](../bench/results/2026-12-28/machine.json), a laptop processor under WSL2, so don't compare them with these.
 
@@ -129,7 +129,7 @@ The numbers in earlier copies of this page came from [another machine](../bench/
 
 | | Size | What it is |
 |---|---:|---|
-| **Curlew 0.3.0** | **4.2 MB** | the program, with its window |
+| **Curlew 0.6.0** | **5.8 MB** | the program, with its window |
 | curlie 1.8.2 | 2.5 MB | the program; it runs curl |
 | xh 0.26.3 | 11 MB | the program |
 | HTTPie 3.2.4 | 22 MB | Python packages; Python not included |
@@ -142,8 +142,8 @@ The last three are desktop apps that do much more than Curlew's window does toda
 
 ## Method
 
-- **Machine:** one of GitHub's shared runners (`ubuntu-24.04`): 4 threads of an AMD EPYC 7763, 16 GB, Linux 7.0.
-- **Versions:** Curlew 0.3.0, the program in the release (one you build yourself uses the system's C library: it starts a little slower and uses about 1.5 MB more), curl 8.5.0, wget 1.21.4, xh 0.26.3, curlie 1.8.2, HTTPie 3.2.4, Restish 2.3.0, Newman 6.2.3, Bruno CLI 4.4.0.
+- **Machine:** one of GitHub's shared runners (`ubuntu-24.04`): 4 threads of an AMD EPYC 9V74, 16 GB, Linux 7.0.
+- **Versions:** Curlew 0.6.0, the program in the release (one you build yourself uses the system's C library: it starts a little slower and uses about 1.5 MB more), curl 8.5.0, wget 1.21.4, xh 0.26.3, curlie 1.8.2, HTTPie 3.2.4, Restish 2.3.0, Newman 6.2.3, Bruno CLI 4.4.0.
 - **Server:** a small Python server inside the script, on the same machine, over plain HTTP. Its own time is part of every result and the same for all.
 - **Time:** from starting the program to its exit, median. The tools take turns, so a busy moment hits all of them. The first round is thrown away.
 - **Runs:** up to 60 for small requests, 9 for the download and 15 for the coloured JSON. A tool that has used 3 seconds in one test stops after at least 7 runs.
@@ -166,7 +166,7 @@ Different numbers? Please [open an issue](https://github.com/n1crack/curlew/issu
 
 ## What this doesn't show
 
-- GitHub's machines are shared, so expect the numbers to move. On the 50 MB download Curlew was first on two of the three machines; on the third, curl and wget were level with it.
+- GitHub's machines are shared, so expect the numbers to move. On the 50 MB download Curlew was first on three of the four machines; on the other, curl and wget were level with it.
 - Real servers are far away. Over the internet, a few milliseconds of start-up rarely matter, except in scripts that send many requests.
-- HTTPS, connection reuse and HTTP/2 weren't measured. curl has HTTP/2; Curlew 0.3.0, the version measured, doesn't.
+- HTTPS, connection reuse and HTTP/2 weren't measured. Curlew uses HTTP/2 only when you ask for it.
 - Hurl is missing: its release needs a system library that this Linux version no longer has.

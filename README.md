@@ -31,7 +31,8 @@ irm https://usecurlew.com/install.ps1 | iex         # Windows, in PowerShell
 - **Light.** One 6 MB file for the window, the command line and the MCP server. No browser engine, no runtime, nothing left running in the background.
 - **Quick.** The program starts in half a millisecond, the window opens in about 10 ms, and a small request took a quarter of curl's time in [our tests](#benchmarks).
 - **More than JSON.** WebSocket, GraphQL, live events, HTTP/2 and proxies work in the window and in the terminal.
-- **Web pages as data.** See a page as Markdown, list its links, or [pull out just the parts you want](#web-pages).
+- **Answers as data.** [Pull just the parts you want](#data-from-json-and-web-pages) out of JSON or a web page, or read the page as Markdown.
+- **Scripts in JavaScript.** Sign in first, keep a token, [check an answer](#link-requests-with-a-script). Scripts from Postman work, too.
 - **Your requests are text files.** They live in a `.curlew` folder, read well in a diff and go in Git with your code.
 - **Ready for AI agents.** A built-in MCP server lets an agent call your API [without being told your keys](#ai-agents-mcp).
 - **Easy to move in and out.** It reads Postman collections, OpenAPI files, HAR recordings and cURL commands, and writes Postman and cURL.
@@ -432,24 +433,24 @@ Nine command-line API clients, one machine, the same requests. Lower is better e
 
 | | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
 |---|---:|---:|---:|---:|---:|---:|
-| **Curlew** | **1.5 ms** | **1.5 ms** | **16.3 ms** | **102 ms** | **3.7 MB** | **4.5 MB** |
-| wget | 3.2 ms | 3.2 ms | 20.7 ms | n/a | 4.8 MB | 4.9 MB |
-| curl | 6.0 ms | 5.9 ms | 18.6 ms | n/a | 10.8 MB | 10.9 MB |
-| xh | 7.8 ms | 7.8 ms | 62.2 ms | 778 ms | 6.7 MB | 57.4 MB |
-| curlie | 8.7 ms | 8.6 ms | 21.3 ms | 115 ms | 10.9 MB | 10.8 MB |
-| Restish | 29.4 ms | 28.2 ms | 787 ms | 8,092 ms | 27.8 MB | 585 MB |
-| HTTPie | 264 ms | 268 ms | 277 ms | 1,241 ms | 38.9 MB | 39.0 MB |
-| Newman (Postman) | 754 ms | 761 ms | n/a | n/a | 148 MB | n/a |
-| Bruno CLI | 1,339 ms | 1,348 ms | n/a | n/a | 232 MB | n/a |
+| **Curlew** | **1.4 ms** | **1.4 ms** | **13.9 ms** | **88.8 ms** | **4.6 MB** | **5.3 MB** |
+| wget | 3.0 ms | 2.9 ms | 17.8 ms | n/a | 5.0 MB | 5.0 MB |
+| curl | 5.3 ms | 5.4 ms | 19.5 ms | n/a | 10.9 MB | 10.8 MB |
+| xh | 6.8 ms | 6.9 ms | 53.9 ms | 641 ms | 6.7 MB | 57.3 MB |
+| curlie | 7.5 ms | 7.7 ms | 21.0 ms | 99.3 ms | 10.9 MB | 10.9 MB |
+| Restish | 25.0 ms | 24.2 ms | 924 ms | 6,653 ms | 28.4 MB | 563 MB |
+| HTTPie | 237 ms | 232 ms | 245 ms | 1,059 ms | 38.6 MB | 38.8 MB |
+| Newman (Postman) | 671 ms | 638 ms | n/a | n/a | 148 MB | n/a |
+| Bruno CLI | 1,176 ms | 1,139 ms | n/a | n/a | 232 MB | n/a |
 
-- **A small GET takes 1.5 ms**, start to finish: about 4 times faster than curl, 170 times faster than HTTPie and 500 times faster than Newman.
-- **A 50 MB download needs 4.5 MB of memory**, because Curlew passes the data on as it arrives. Its time is close to curl's and wget's; on one of three machines they were level.
-- **1 MB of JSON is formatted and coloured in 0.1 seconds**, a little faster than curlie; HTTPie takes 1.2 seconds.
+- **A small GET takes 1.4 ms**, start to finish: about 4 times faster than curl, 170 times faster than HTTPie and almost 500 times faster than Newman.
+- **A 50 MB download needs 5.3 MB of memory**, because Curlew passes the data on as it arrives. Its time is close to curl's and wget's.
+- **1 MB of JSON is formatted and coloured in 0.09 seconds**, a little faster than curlie; HTTPie takes 1.1 seconds.
 - **The MCP server sits at 4 MB** and answers a tool call, request included, in 0.4 ms.
 
-These are medians of version 0.3.0 on one of GitHub's Linux x86-64 machines, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
+These are medians of version 0.6.0 on one of GitHub's Linux x86-64 machines, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
 
-[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2026-12-29/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
+[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2026-12-30/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
 
 ## What it stores
 
