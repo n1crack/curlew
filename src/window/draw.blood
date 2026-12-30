@@ -110,6 +110,14 @@ priv fn chevron(mut c: Canvas, x: i64, y: i64, ink: u32) {
     c.stroke(x + 4, y + 4, x + 8, y, ink)
 }
 
+/// One of several: an arrow up over an arrow down, around `y`.
+priv fn both_ways(mut c: Canvas, x: i64, y: i64, ink: u32) {
+    c.stroke(x, y - 3, x + 4, y - 7, ink)
+    c.stroke(x + 4, y - 7, x + 8, y - 3, ink)
+    c.stroke(x, y + 3, x + 4, y + 7, ink)
+    c.stroke(x + 4, y + 7, x + 8, y + 3, ink)
+}
+
 priv fn keycaps(mut c: Canvas, t: Theme, x: i64, y: i64, keys: str, border: u32) -> i64 {
     let at = x
     for k in key_names(keys).split(" ") {
@@ -204,7 +212,7 @@ priv fn App.draw_bar(a: App, mut c: Canvas, t: Theme, l: Layout) {
     c.round(pill, 5, if a.hover == .Method || open { t.select } else { t.side })
     let word = c.cut(.Mono, a.word(), pill.w - 32)
     let _ = c.text(.Mono, pill.x + 10, y, word, t.method(word))
-    chevron(mut c, pill.x + pill.w - 17, pill.y + 13, if a.hover == .Method || open { t.text } else { t.muted })
+    both_ways(mut c, pill.x + pill.w - 17, pill.y + pill.h / 2, t.method(word))
     let old = within(mut c, l.field.inset(3))
     a.draw_line(mut c, t, x, y, a.line, c.cut(.Mono, a.line_hint(), l.field.w - LINE_X - 14), cols, a.line_left(), a.part == .Line && a.list.is_none(), address_spans(a.line.text, t))
     c.clip = old

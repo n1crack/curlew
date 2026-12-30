@@ -48,7 +48,7 @@ pub fn App.pane_note(a: App, pane: u64) -> str {
     let pairs = read_pairs(a.address(), a.request_text())
     if pane == SIGN_IN { return if auth_of(pairs) == 0 { "" } else { a.auth_label().0 } }
     if pane == BODY { return if heads.1.trim().is_empty() { "" } else { type_name(heads.0, heads.1) } }
-    let n = [1u64 for p in pairs if p.on && (pane != SCRIPT || !p.value.is_empty()) && p.part == (if pane == PARAMS { QUERY } else if pane == SCRIPT { STEPS } else { HEADS })].len()
+    let n = [1u64 for p in pairs if p.on && (pane != SCRIPT || !(p.value.is_empty() || p.value.starts_with("#"))) && p.part == (if pane == PARAMS { QUERY } else if pane == SCRIPT { STEPS } else { HEADS })].len()
     if n == 0 { "" } else { "$n" }
 }
 
