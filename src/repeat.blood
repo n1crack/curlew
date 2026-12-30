@@ -70,7 +70,7 @@ pub fn Spread.text(s: Spread, took: u64, wide: u64) -> str {
 }
 
 /// Sends it `times` times, `wide` at once. What a script does before it happens once.
-pub fn run(s: curlew.store.Store, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options, times: u64, wide: u64) -> (Spread, u64) needs { http.Client, curlew.ws.Wire, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
+pub fn run(s: curlew.store.Store, r: curlew.request.Request, vars: curlew.request.Vars, o: curlew.send.Options, times: u64, wide: u64) -> (Spread, u64) needs { http.Client, curlew.ws.Wire, curlew.script.Engine, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { curlew.request.Problem } {
     let trip = curlew.flow.start(s, r, vars, o)?
     let ready = trip.ready(s, o)?
     if curlew.ws.is_socket(ready.url) { fail curlew.request.problem("A WebSocket is a conversation, and can't be repeated") }

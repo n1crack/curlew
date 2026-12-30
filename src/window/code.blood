@@ -13,6 +13,31 @@ const NUMBERS: i64 = 34
 /// Lines that a box has room for even when it's empty.
 const FEWEST: i64 = 3
 
+/// A line of what a script did: a check that failed or was good, something it said, or a variable it set.
+@derive(Copy, Eq)
+pub enum Ran { Bad, Said, Good, Set }
+
+/// What there is to tell of a request's scripts, with what went wrong first.
+pub fn ran_rows(t: curlew.flow.Trip) -> Vec<(Ran, str)> {
+    let out: Vec<(Ran, str)> = []
+    for c in t.checks { if !c.ok { out.push((Ran.Bad, if c.got.is_empty() { c.text.clone() } else { "${c.text}: ${c.got}" })) } }
+    for s in t.said { for line in s.split("\n") { out.push((Ran.Said, line.clone())) } }
+    for c in t.checks { if c.ok { out.push((Ran.Good, c.text.clone())) } }
+    if !t.sets.is_empty() { out.push((Ran.Set, "Kept ${std.text.join(["env.${one.0}" for one in t.sets], ", ")}")) }
+    out
+}
+
+const RAN_ROW: i64 = 20
+const MOST_RAN: u64 = 7
+
+/// Below the boxes: what the scripts did. Nothing when they did nothing, or when there's no room.
+pub fn App.ran_box(a: App) -> Rect {
+    let g = a.seen().grid
+    if a.ran.is_empty() || g.h < 340 { return Rect {} }
+    let h = LABEL + std.num.min(a.ran.len(), MOST_RAN).to_i64() * RAN_ROW
+    rect(g.x + 12, g.y + g.h - 8 - h, g.w - 24, h)
+}
+
 pub fn App.in_code(a: App) -> bool { a.part == .Grid && a.cell_part == STEPS && a.cell_at >= CODE && a.cell_at < NEW }
 
 /// Which of the two has the caret.
@@ -28,6 +53,7 @@ priv fn App.code_rows(a: App, which: u64) -> Vec<Row> { rows_of(a.code_text(whic
 /// The first box grows with its text, and leaves the second one its room.
 pub fn App.code_box(a: App, which: u64) -> Rect {
     let g = a.seen().grid
+    g.h -= a.ran_box().h
     let room = std.num.max((g.h - 2 * LABEL - 8 - 20) / ROW, 2)
     let needs = std.num.max(a.code_rows(1).len().to_i64() + 1, FEWEST)
     let first = std.num.max(std.num.min(std.num.max(a.code_rows(0).len().to_i64() + 1, FEWEST), std.num.max(room / 2, room - needs)), 1)
@@ -62,11 +88,23 @@ pub fn App.code_keep(mut a: App) {
     a.touch_all()
 }
 
+/// Reads the two scripts again when they changed, so that a mistake shows while it's typed.
+pub fn App.code_check(mut a: App) needs { curlew.script.Engine } {
+    if !a.grid || a.pane != SCRIPT || a.page != .Request { return }
+    for which in 0u64..2 {
+        let text = a.code_text(which)
+        if text == a.code_seen[which] { continue }
+        a.code_bad[which] = curlew.script.trouble(text)
+        a.code_seen[which] = text
+        a.touch(a.layout().grid)
+    }
+}
+
 /// Puts the lines of the box into the rows of the request. Empty lines at the end are nobody's.
 pub fn App.code_write(mut a: App) {
     let name = TIMES_OF[a.code_here()].clone()
     let text = std.text.trim_end(a.cell.text)
-    let new: Vec<Pair> = if text.is_empty() { [] } else { [Pair { part: STEPS, name: name.clone(), value: line.trim().clone() } for line in text.split("\n")] }
+    let new: Vec<Pair> = if text.is_empty() { [] } else { [Pair { part: STEPS, name: name.clone(), value: std.text.trim_end(line).clone() } for line in text.split("\n")] }
     let out: Vec<Pair> = []
     let put = false
     for p in a.pairs {
@@ -86,9 +124,31 @@ pub fn App.code_write(mut a: App) {
 pub fn App.code_key(mut a: App, k: Key, m: Mods) -> bool {
     let which = a.code_here()
     match k {
-        .Tab => if m.shift { if which == 1 { a.code_go(0) } else { a.focus(.Line) } } else if which == 0 { a.code_go(1) } else { a.cell.insert("  "); a.cell_changed() },
+        .Tab => {
+            let from = a.cell.line_start()
+            if !m.shift { a.cell.insert("  ") } else if a.cell.text[from..].starts_with("  ") {
+                let at = a.cell.caret
+                a.cell.go(from, false)
+                a.cell.go(from + 2, true)
+                a.cell.insert("")
+                a.cell.go(std.num.max(at, from + 2) - 2, false)
+            } else { return if which == 1 { a.code_go(0); true } else { a.focus(.Line); true } }
+            a.cell_changed()
+        }
         .Enter => {
-            a.cell.insert("\n")
+            // As far in as the line before, and further after a bracket
+            let line = a.cell.text[a.cell.line_start()..a.cell.span().0].clone()
+            let deep = line.len() - std.text.trim_start(line).len()
+            let more = line.trim().ends_with("{") || line.trim().ends_with("(") || line.trim().ends_with("[")
+            a.cell.insert("\n${line[..deep]}${if more { "  " } else { "" }}")
+            a.cell_changed()
+        }
+        // A closing bracket goes back to where its line started
+        .Text(t) if !m.ctrl && (t == "}" || t == ")" || t == "]") && a.cell.caret == a.cell.anchor => {
+            let line = a.cell.text[a.cell.line_start()..a.cell.caret].clone()
+            if !line.trim().is_empty() || !line.ends_with("  ") { return false }
+            a.cell.go(a.cell.caret - 2, true)
+            a.cell.insert(t)
             a.cell_changed()
         }
         .Up | .Down | .PageUp | .PageDown => {
@@ -121,14 +181,14 @@ pub fn App.code_go(mut a: App, which: u64) { a.grid_go(STEPS, CODE + which, true
 
 /// Which box a line of a file is for: 0, 1, or 2 when it doesn't say.
 priv fn named(line: str) -> u64 {
-    let low = curlew.request.lower(line)
+    let low = curlew.request.lower(line.trim())
     let bare = if low.starts_with("#") { low[1..].trim().clone() } else { low }
     if bare.starts_with("before:") { 0 } else if bare.starts_with("after:") { 1 } else { 2 }
 }
 
 /// Text from the clipboard. Lines as a file has them go to the box they name.
 pub fn App.code_pasted(mut a: App, text: str) {
-    let lines = [l.trim().clone() for l in std.text.trim_end(text).split("\n")]
+    let lines = [std.text.trim_end(l).clone() for l in std.text.trim_end(text).split("\n")]
     if lines.find_index({ l => named(l) < 2 }).is_none() {
         a.cell.insert(std.text.join(lines, "\n"))
         return a.cell_changed()
@@ -137,7 +197,7 @@ pub fn App.code_pasted(mut a: App, text: str) {
     for line in lines {
         let to = named(line)
         if to < 2 { which = to }
-        let value = if to < 2 { line[(line.find(":") ?? 0) + 1..].trim().clone() } else { line.clone() }
+        let value = if to < 2 { curlew.script.kept(line[(line.find(":") ?? 0) + 1..]) } else { line.clone() }
         if !value.is_empty() { a.pairs.push(Pair { part: STEPS, name: TIMES_OF[which].clone(), value }) }
     }
     a.write_grid()
@@ -168,11 +228,28 @@ pub fn App.code_wheel(mut a: App, y: i64, by: i64) {
 
 pub fn App.draw_code(a: App, mut c: Canvas, t: Theme) {
     let old = c.clip
+    let r = a.ran_box()
+    if !r.is_empty() {
+        let _ = c.text(.Small, r.x + 2, r.y + 6, "Last run", t.muted)
+        for i in 0..std.num.min(a.ran.len(), MOST_RAN) {
+            let y = r.y + LABEL + i.to_i64() * RAN_ROW
+            let more = i + 1 == MOST_RAN && a.ran.len() > MOST_RAN
+            let (kind, text) = if more { (Ran.Set, "and ${a.ran.len() - i} more") } else { (a.ran[i].0, a.ran[i].1.clone()) }
+            match kind {
+                .Good => tick(mut c, rect(r.x, y + 2, 16, 16), t.green),
+                .Bad => cross(mut c, r.x + 3, y + 4, t.red),
+                .Said => { let _ = c.text(.Mono, r.x + 3, y, ">", t.muted) }
+                .Set => {}
+            }
+            let _ = c.text(if kind == .Said { .Mono } else { .Small }, r.x + 20, y + (if kind == .Said { 0 } else { 2 }), c.cut(if kind == .Said { .Mono } else { .Small }, text, r.w - 22), match kind { .Bad => t.red, .Set => t.muted, _ => t.text })
+        }
+    }
     for which in 0u64..2 {
         let b = a.code_box(which)
         let here = a.in_code() && a.code_here() == which
         let x = c.text(.Small, b.x + 2, b.y - 20, if which == 0 { "Before it is sent" } else { "On its answer" }, if which == 0 { t.sky } else { t.green })
-        if which == 0 { let _ = c.text(.Small, x + 10, b.y - 20, c.cut(.Small, "a statement to a line", b.x + b.w - x - 10), t.muted) }
+        let wrong: u64 = if a.code_bad[which] is .Some(bad) { bad.0 } else { 0 }
+        if a.code_bad[which] is .Some(bad) { let _ = c.text(.Small, x + 10, b.y - 20, c.cut(.Small, "Line ${bad.0}: ${bad.1}", b.x + b.w - x - 10), t.red) } else if which == 0 { let _ = c.text(.Small, x + 10, b.y - 20, c.cut(.Small, "JavaScript", b.x + b.w - x - 10), t.muted) }
         c.round(b, 5, t.desk)
         c.outline(b, 5, 1, if here && a.list.is_none() { t.focus } else { t.line })
         c.clip = old.meet(b.inset(2))
@@ -181,7 +258,7 @@ pub fn App.draw_code(a: App, mut c: Canvas, t: Theme) {
         let top = std.num.min(a.code_top[which], rows.len() - 1)
         let (from, to) = a.cell.span()
         let caret = row_of(rows, a.cell.caret)
-        if text.is_empty() { let _ = c.text(.Mono, b.x + NUMBERS, b.y + 5, c.cut(.Mono, if which == 0 { "if expired(token): run login" } else { "token = body.token" }, b.w - NUMBERS - 8), t.muted) }
+        if text.is_empty() { let _ = c.text(.Mono, b.x + NUMBERS, b.y + 5, c.cut(.Mono, if which == 0 { "if (expired(env.token)) await run(\"login\")" } else { "env.token = response.json().token" }, b.w - NUMBERS - 8), t.muted) }
         for i in top..rows.len() {
             let row = rows[i]
             let y = b.y + 5 + (i - top).to_i64() * ROW
@@ -189,7 +266,7 @@ pub fn App.draw_code(a: App, mut c: Canvas, t: Theme) {
             let left = b.x + NUMBERS
             if row.first {
                 let n = "${row.number + 1}"
-                let _ = c.text(.Mono, left - 10 - n.len().to_i64() * CELL, y, n, t.muted)
+                let _ = c.text(.Mono, left - 10 - n.len().to_i64() * CELL, y, n, if row.number + 1 == wrong { t.red } else { t.muted })
             }
             if here && from < to && from <= row.to && to > row.from {
                 let a0 = std.num.max(from, row.from)

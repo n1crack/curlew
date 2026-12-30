@@ -95,36 +95,33 @@ pub fn var_spans(line: str, t: Theme) -> Vec<Span> {
     out
 }
 
-/// A line of a script: texts, numbers, what starts it, and functions.
+const KEYWORDS: str = " await async break case catch class const continue delete do else false finally for function if in instanceof let new null of return static switch this throw true try typeof undefined var while "
+
+/// A line of JavaScript: texts, numbers, its own words, functions and notes.
 pub fn script_spans(line: str, t: Theme) -> Vec<Span> {
     let out: Vec<Span> = []
     let i: u64 = 0
-    let start = true
-    if line.trim().starts_with("#") { return [Span { from: 0, to: line.len(), color: t.muted }] }
     while i < line.len() {
         let c = line.byte(i)
         let from = i
         i += 1
-        if c == '"' || c == '\'' {
+        if c == '/' && (line[i..].starts_with("/") || line[i..].starts_with("*")) {
+            let end = if line[i..].starts_with("/") { line.len() } else { std.num.min((line.find_from("*/", i + 1) ?? line.len()) + 2, line.len()) }
+            i = end
+            out.push(Span { from, to: i, color: t.muted })
+        } else if c == '"' || c == '\'' || c == '`' {
             while i < line.len() && line.byte(i) != c { i += if line.byte(i) == '\\' { 2 } else { 1 } }
             i = std.num.min(i + 1, line.len())
+            while !line.is_char_boundary(i) { i += 1 }
             out.push(Span { from, to: i, color: t.green })
-        } else if c == '{' && line[i..].starts_with("{") {
-            i = std.num.min((line.find_from("}}", from) ?? line.len()) + 2, line.len())
-            out.push(Span { from, to: i, color: t.accent_text })
         } else if c >= '0' && c <= '9' {
-            while i < line.len() && ((line.byte(i) >= '0' && line.byte(i) <= '9') || line.byte(i) == '.') { i += 1 }
+            while i < line.len() && ((line.byte(i) >= '0' && line.byte(i) <= '9') || line.byte(i) == '.' || line.byte(i) == '_') { i += 1 }
             out.push(Span { from, to: i, color: t.accent_text })
-        } else if curlew.script.is_word(if c < 0x80 { line[from..i] } else { "a" }) {
+        } else if c >= 0x80 || curlew.script.is_word(line[from..i]) {
             while i < line.len() && (line.byte(i) >= 0x80 || curlew.script.is_word("a${line[i..i + 1]}")) { i += 1 }
-            let word = line[from..i].clone()
             let after_dot = from > 0 && line.byte(from - 1) == '.'
-            let first = start && (word == "if" || word == "run" || word == "expect" || word == "say" || word == "header")
-            if first || (!after_dot && (word == "and" || word == "or" || word == "not" || word == "contains")) { out.push(Span { from, to: i, color: t.accent_text }) } else if i < line.len() && line.byte(i) == '(' { out.push(Span { from, to: i, color: t.sky }) }
-            start = false
-            // The rest is a name
-            if first && word == "run" { return out }
-        } else if c == ':' { start = true }
+            if !after_dot && KEYWORDS.contains(" ${line[from..i]} ") { out.push(Span { from, to: i, color: t.accent_text }) } else if i < line.len() && line.byte(i) == '(' { out.push(Span { from, to: i, color: t.sky }) }
+        }
     }
     out
 }

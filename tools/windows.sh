@@ -48,6 +48,7 @@ folder=$work/pack/curlew-windows-x86_64
 mkdir -p "$folder/licenses"
 cp "$work/curlew.exe" "$work/curlew-window.exe" LICENSE "$folder/"
 cp tools/fonts/*-OFL.txt "$folder/licenses/"
+cp src/js/quickjs/LICENSE "$folder/licenses/quickjs.txt"
 cp "$work/mingw/usr/share/doc/mingw-w64-common/copyright" "$folder/licenses/mingw-w64.txt"
 blood=$HOME/.blood/toolchains/v$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
 cp "$blood/LICENSE" "$folder/licenses/blood.txt"

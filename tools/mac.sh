@@ -15,6 +15,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses" "$work/Curlew.iconset"
 cp "$work/curlew" "$app/Contents/MacOS/curlew"
 cp LICENSE tools/fonts/*-OFL.txt "$app/Contents/Resources/licenses/"
+cp src/js/quickjs/LICENSE "$app/Contents/Resources/licenses/quickjs.txt"
 blood_home=$HOME/.blood/toolchains/v$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
 cp "$blood_home/LICENSE" "$app/Contents/Resources/licenses/blood.txt"
 cp "$blood_home/THIRD-PARTY-NOTICES.md" "$app/Contents/Resources/licenses/blood-third-party.md"

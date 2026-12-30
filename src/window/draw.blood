@@ -512,13 +512,14 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
     c.outline(r, 6, 1, if focus || (a.part == .Grid && a.list.is_none()) { t.focus } else { t.line })
     c.fill(rect(r.x + 2, r.y + 36, r.w - 4, 1), t.line)
     let tabs = a.pane_tabs()
-    let notes = a.pane_notes()
     for i in 0..PANES.len() {
         let b = tabs[i]
         if b.is_empty() { break }
         let on = a.pane == i
         let end = c.text(.Text, b.x + 9, r.y + 9, PANES[i], if on || a.hover == .Pane(i) { t.text } else { t.muted })
-        let _ = c.text(.Small, end + 5, r.y + 11, notes[i], t.muted)
+        let note = a.pane_note(i)
+        // Two of them are counted. Of the others it is enough to know that there is something
+        if i == PARAMS || i == HEADERS { let _ = c.text(.Small, end + 5, r.y + 11, if std.text.char_count(note) > 2 { "99" } else { note }, t.muted) } else if !note.is_empty() { c.round(rect(end + 5, r.y + 15, 6, 6), 3, t.green) }
         if on { c.fill(rect(b.x + 9, r.y + 35, end - b.x - 9, 2), t.bill) }
     }
     if !a.grid { let _ = c.text(.Text, r.x + 15, r.y + 9, "As text", t.text) }
@@ -620,7 +621,7 @@ priv fn App.draw_cell(a: App, mut c: Canvas, t: Theme, r: Rect, e: Edit, hint: s
     c.clip = old
 }
 
-priv fn tick(mut c: Canvas, r: Rect, ink: u32) {
+fn tick(mut c: Canvas, r: Rect, ink: u32) {
     c.stroke(r.x + 4, r.y + 8, r.x + 7, r.y + 11, ink)
     c.stroke(r.x + 7, r.y + 11, r.x + 12, r.y + 5, ink)
 }
@@ -1163,7 +1164,7 @@ priv fn App.draw_reading(a: App, mut c: Canvas, t: Theme, r: Rect) {
 
 // ---------------------------------------------------------------- variables
 
-priv fn cross(mut c: Canvas, x: i64, y: i64, ink: u32) {
+fn cross(mut c: Canvas, x: i64, y: i64, ink: u32) {
     c.stroke(x, y, x + 8, y + 8, ink)
     c.stroke(x + 8, y, x, y + 8, ink)
 }

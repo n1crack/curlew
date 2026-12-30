@@ -85,7 +85,7 @@ fn read_pairs(address: str, sheet: str) -> Vec<Pair> {
         let value = l[std.num.min(colon + 1, l.len())..].trim()
         let when = curlew.request.lower(name)
         if off && (when == "before" || when == "after") && colon < l.len() {
-            out.push(Pair { part: STEPS, name: if when == "before" { "Before" } else { "After" }, value: value.clone(), raw: line.clone() })
+            out.push(Pair { part: STEPS, name: if when == "before" { "Before" } else { "After" }, value: curlew.script.kept(l[colon + 1..]), raw: line.clone() })
         } else if off && colon < l.len() && (when == "oauth" || when.starts_with("oauth-")) {
             out.push(Pair { part: OAUTH, name: oauth_name(when), value: value.clone(), raw: line.clone() })
         } else if off && (name.is_empty() || name.contains(" ") || colon == l.len() || curlew.request.is_setting(name)) {
@@ -615,57 +615,83 @@ test "rows say what the text says, and leave the rest alone" {
 test "a script is text in two boxes" {
     let a = App { w: 1200, h: 760, grid: true }
     a.names.push(("auth/login", "POST", "x.dev"))
+    a.values = [("token", "t", false)]
     a.show("", curlew.request.Request { method: "GET", url: "x.dev/a", headers: [("# Expect-Status", "200")] })
     a.answer = curlew.send.Answer { status: 200, url: "", body: b"{\"data\":{\"token\":\"t\",\"n\":1}}".to_vec() }
     a.key(.Text("k"), Mods { alt: true })
-    assert a.pane == SCRIPT && a.cell_at == CODE + 1 && a.hints.len() == 5
-    for c in ["t", " ", "=", " ", "b", "o"] { a.key(.Text(c.clone()), Mods {}) }
-    assert a.hints[0].name == "body"
+    assert a.pane == SCRIPT && a.cell_at == CODE + 1 && a.hints.len() == 9
+    typed(mut a, "tok")
+    assert a.hints[0].name == "env.token"
     a.key(.Tab, Mods {})
-    for c in [".", "d"] { a.key(.Text(c.clone()), Mods {}) }
+    typed(mut a, " = resp")
+    assert a.hints[0].name == "response"
+    a.key(.Tab, Mods {})
+    typed(mut a, ".")
+    assert a.hints[0].name == "json()"
+    a.key(.Tab, Mods {})
+    typed(mut a, ".d")
     assert a.hints.len() == 1 && a.hints[0].name == "data"
     a.key(.Tab, Mods {})
-    for c in [".", "t"] { a.key(.Text(c.clone()), Mods {}) }
+    typed(mut a, ".to")
     a.key(.Tab, Mods {})
-    assert a.request_text() == "# Expect-Status: 200\n# After: t = body.data.token" && a.pane_note(SCRIPT) == "1"
+    assert a.request_text() == "# Expect-Status: 200\n# After: env.token = response.json().data.token" && a.pane_note(SCRIPT) == "1"
     // An empty line at the end isn't in the request yet
     a.key(.Enter, Mods {})
     assert a.request_text().ends_with("token") && a.cell.text.ends_with("\n")
-    a.key(.Text("r"), Mods {})
-    a.key(.Text("u"), Mods {})
-    assert a.hints.len() == 1 && a.hints[0].name == "run "
+    typed(mut a, "run")
+    assert a.hints[0].name == "await run(\""
     a.key(.Tab, Mods {})
-    assert a.cell.text.ends_with("\nrun ")
-    assert a.hints.len() == 1
-    a.key(.Text("l"), Mods {})
-    assert a.hints.len() == 1
+    assert a.cell.text.ends_with("\nawait run(\"") && a.hints[0].name == "auth/login"
+    typed(mut a, "log")
     a.key(.Tab, Mods {})
-    assert a.cell.text.ends_with("\nrun auth/login")
-    assert a.request_text().ends_with("token\n# After: run auth/login")
-    assert a.pane_note(SCRIPT) == "2"
-    // One line up, and an empty line between them stays
-    a.key(.Up, Mods {})
-    a.key(.End, Mods {})
+    assert a.request_text().ends_with("token\n# After: await run(\"auth/login\")") && a.pane_note(SCRIPT) == "2"
+    // A block goes in, and its end comes back out
     a.key(.Enter, Mods {})
-    assert a.request_text().ends_with("token\n# After:\n# After: run auth/login") && a.cell.text.ends_with("token\n\nrun auth/login")
+    typed(mut a, "if (x) {")
+    a.key(.Enter, Mods {})
+    typed(mut a, "y")
+    a.key(.Enter, Mods {})
+    typed(mut a, "}")
+    assert a.cell.text.ends_with("\nif (x) {\n  y\n}") && a.request_text().ends_with("\n# After: if (x) {\n# After:   y\n# After: }")
+    // What is in the file comes back as it was
+    let r = curlew.request.parse(a.file_text())?
+    assert curlew.script.code(r, curlew.script.AFTER) == a.code_kept(1)
     // The other box, by hand and by key
     let b = a.code_box(0)
     a.pressed(b.x + 60, b.y + 12, 1, Mods {})
     a.released()
     assert a.cell_at == CODE && a.cell.text.is_empty()
-    for c in ["a", "=", "1"] { a.key(.Text(c.clone()), Mods {}) }
-    assert a.request_text().starts_with("# Expect-Status: 200\n# Before: a=1\n# After: t")
+    typed(mut a, "a=1")
+    assert a.request_text().starts_with("# Expect-Status: 200\n# Before: a=1\n# After: env")
+    a.key(.Tab, Mods {})
+    assert a.cell.text == "a=1  "
     a.key(.Down, Mods {})
     assert a.cell_at == CODE + 1 && a.cell.caret == 0
-    a.pasted("# Before: b = 1\n# After: c = 2\nd = 3")
-    assert a.code_kept(0) == "a=1\nb = 1" && a.code_kept(1).ends_with("run auth/login\nc = 2\nd = 3")
+    a.pasted("# Before: b = 1\n# After: c = 2\n  d = 3")
+    assert a.code_kept(0) == "a=1\nb = 1" && a.code_kept(1).ends_with("}\nc = 2\n  d = 3")
+    a.key(.Tab, Mods { shift: true })
+    assert a.code_kept(1).ends_with("\nd = 3")
     // All of it can go at once, and come back
     a.key(.Text("a"), Mods { ctrl: true })
     a.key(.Back, Mods {})
     assert a.code_kept(1).is_empty() && a.code_kept(0) == "a=1\nb = 1"
     a.key(.Text("z"), Mods { ctrl: true })
     assert a.code_kept(1).ends_with("d = 3")
+    // A mistake is told with its line
+    a.key(.Text("a"), Mods { ctrl: true })
+    typed(mut a, "x = 1")
+    a.key(.Enter, Mods {})
+    typed(mut a, "y = = 2")
+    provide { curlew.script.Engine } { a.code_check() }
+    assert a.code_bad[1] is .Some(bad) && bad.0 == 2 && a.code_bad[0].is_none()
+    // What it did stands below, and the boxes make room for it
+    let high = a.code_box(1).h
+    let t = curlew.flow.Trip { request: curlew.request.Request {}, vars: curlew.request.Vars {}, sets: [("a", "1")], said: ["hi"], checks: [curlew.checks.Check { text: "one", ok: true }, curlew.checks.Check { text: "two", ok: false, got: "3" }] }
+    a.ran = ran_rows(t)
+    assert [r.1.clone() for r in a.ran] == ["two: 3", "hi", "one", "Kept env.a"] && a.code_box(1).h < high && a.code_box(1).y + a.code_box(1).h <= a.ran_box().y
 }
+
+priv fn typed(mut a: App, keys: str) { for i in 0..keys.len() { a.key(.Text(keys[i..i + 1].clone()), Mods {}) } }
 
 test "what is selected turns into a variable" {
     let a = App { w: 1200, h: 760, grid: true, env: "dev", envs: ["dev", "live"] }
@@ -802,12 +828,29 @@ test "Backspace goes back through a table, and the line between names and values
     assert to > v.x + 50 && to < v.x + 64 && a.cursor() == .Sides
 }
 
+test "the tabs of a request stand still" {
+    let a = App { w: 1200, h: 760, grid: true }
+    a.line = Edit.of("x.dev")
+    let old = [r.x for r in a.pane_tabs()]
+    a.put("Authorization: Bearer x\nX-A: 1\n# After: env.a = 1\n\n{\"a\": 1}")
+    assert [r.x for r in a.pane_tabs()] == old && !a.pane_note(BODY).is_empty() && !a.pane_note(SIGN_IN).is_empty()
+    // A click on a script puts the caret in it, as with a body
+    let tab = a.pane_tabs()[SCRIPT]
+    a.pressed(tab.x + 5, tab.y + 5, 1, Mods {})
+    a.released()
+    assert a.pane == SCRIPT && a.part == .Grid
+    a.w = 700
+    assert a.pane_tabs()[SCRIPT].x + a.pane_tabs()[SCRIPT].w <= a.view_button().x
+}
+
 test "a click beside the table closes its box" {
     let a = App { w: 1200, h: 760, grid: true }
     a.line = Edit.of("x.dev")
     a.put("X-A: 1")
     a.open_pane(HEADERS)
     let tab = a.pane_tabs()[HEADERS]
+    a.open_pane(SIGN_IN)
+    assert a.part == .None
     a.pressed(tab.x + 5, tab.y + 5, 1, Mods {})
     a.released()
     assert a.part == .None && a.pane == HEADERS

@@ -40,8 +40,6 @@ pub fn trouble_in(text: str, known: Vec<str>, env: str) -> Option<(u64, str)> {
             let colon = l.find(":") ?? l.len()
             let name = curlew.request.lower(line.trim().replace(" ", ""))
             if (name.starts_with("#before:") || name.starts_with("#after:")) && colon + 1 < l.len() {
-                let bad = curlew.script.trouble(l[colon + 1..].clone())
-                if !bad.is_empty() { return .Some((at, "$bad: ${l[colon + 1..].trim()}")) }
                 // What it sets, or what the request that it runs sets, has a value by then
                 if name.starts_with("#before:") { sets = true }
             }
@@ -212,7 +210,7 @@ test "what is wrong is found, and where" {
     assert trouble_in("hello", known, "") is .Some((0, _))
     assert trouble_in("GET x\nA: 1\nAccept", known, "") is .Some((11, _))
     assert trouble_in("GET x\nAccept:\n\nhi", known, "") is .Some((6, _))
-    assert trouble_in("GET x/{{m}}\n# Before: run a", known, "").is_none() && trouble_in("GET x\n# After: a =", known, "") is .Some((6, _))
+    assert trouble_in("GET x/{{m}}\n# Before: await run('a')", known, "").is_none()
     let .Some(bad) = trouble_in("POST x\n\n{\"a\": }", known, "") else { assert false; return }
     assert bad.0 == 14
     assert trouble_in("POST x\n\n{\"a\": 1", known, "").is_some()

@@ -18,7 +18,7 @@ pub fn names_in(names: Vec<str>, folder: str) -> Vec<str> { [n.clone() for n in 
 pub fn Shot.why(s: Shot) -> Vec<str> { if s.problem.is_empty() { curlew.checks.wrong(s.checks) } else { [s.problem.clone()] } }
 
 /// Sends one with the values so far, and adds those that its script sets.
-priv fn shoot(name: str, s: curlew.store.Store, r: curlew.request.Request, shared: std.sync.Mutex<curlew.flow.Trip>, o: curlew.send.Options) -> Shot needs { http.Client, curlew.ws.Wire, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn shoot(name: str, s: curlew.store.Store, r: curlew.request.Request, shared: std.sync.Mutex<curlew.flow.Trip>, o: curlew.send.Options) -> Shot needs { http.Client, curlew.ws.Wire, curlew.script.Engine, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     try {
         let vars = std.sync.Mutex.with(shared, { mut all => all.vars.clone() })
         let (t, a) = curlew.flow.whole(s, r, vars, o)?
@@ -82,7 +82,7 @@ priv fn junit(all: Vec<Shot>, ms: u64) -> str {
 /// Sends them all. True when each of them is good.
 ///
 /// Without `each`, a dot stands for a good one and an X for the others, in the order they come back.
-pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o: curlew.send.Options, told: Told) -> bool needs { http.Client, curlew.ws.Wire, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
+pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o: curlew.send.Options, told: Told) -> bool needs { http.Client, curlew.ws.Wire, curlew.script.Engine, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
     let all: Vec<(str, curlew.request.Request)> = []
     for n in names { all.push((n.clone(), s.load(n)?)) }
     // What one of them finds out, the next one can need: then they go one after the other, as the list has them

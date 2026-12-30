@@ -23,7 +23,7 @@ Curlew grows in short sprints. Each one ends with something you can use, and has
 - [x] **6. Checks.** Expected status and values in a saved request, and `curlew test` for CI.
 - [x] **7. macOS.** A real Mac window, on Apple chips with macOS 15 or newer.
 - [x] **8. More than JSON.** WebSocket, GraphQL, proxies and HTTP/2; web pages as Markdown, links or picked data.
-- [x] **9. Linked requests.** A small script language: sign in first when the token is over, keep a value from an answer, check it, sign a request.
+- [x] **9. Linked requests.** Scripts in JavaScript, with the usual names of Postman: sign in first when the token is over, keep a value from an answer, check it, sign a request.
 - [x] **10. Cookies.** Kept and sent as in a browser, with a page to see and remove them.
 - [x] **11. Data from JSON.** `--pick` and the window take the parts you name out of JSON too.
 - [x] **12. OAuth 2.** In the browser, with a code, for programs and with a password. Tokens are renewed by themselves.

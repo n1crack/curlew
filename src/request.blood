@@ -132,7 +132,9 @@ pub fn parse(text: str) -> Request fails { Problem } {
             let off = line[1..].trim()
             let colon = off.find(":") ?? 0
             let name = off[..colon].trim()
-            if seen && !name.is_empty() && !name.contains(" ") { r.headers.push(("# $name", off[colon + 1..].trim().clone())) }
+            let of = lower(name)
+            // The space before a line of a script belongs to it
+            if seen && !name.is_empty() && !name.contains(" ") { r.headers.push(("# $name", if of == "before" || of == "after" { curlew.script.kept(off[colon + 1..]) } else { off[colon + 1..].trim().clone() })) }
             continue
         }
         if !seen {

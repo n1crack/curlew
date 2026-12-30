@@ -1,0 +1,307 @@
+/// The part of the script engine that is written in JavaScript; engine.c runs it before every script.
+namespace curlew.script
+
+const PRELUDE: str = r##"// What a script can use, besides the language itself. The names are those of browsers where they have one, and `pm` has
+// the usual ones of Postman. engine.c calls this with `native` and the scene, and then the functions that it gives back.
+(function (native, scene) {
+  "use strict"
+  scene = JSON.parse(scene)
+  const sets = [], heads = [], checks = [], said = [], asked = [], waiting = []
+  // What only some scripts use; `prelude` in script.blood leaves it out for the others, to start sooner
+  const more = {}
+  const vars = Object.create(null)
+  for (const [k, v] of scene.vars) vars[k] = v
+  let state = "stuck", problem = "", wants = null
+
+  const text = v => v === undefined || v === null ? "" : typeof v === "string" ? v : typeof v === "object" && !(v instanceof Date) ? JSON.stringify(v) : String(v)
+  const show = v => {
+    if (typeof v === "string") return v
+    if (v instanceof Error) return `${v.name}: ${v.message}`
+    if (typeof v === "function" || v === undefined || typeof v === "symbol" || typeof v === "bigint") return String(v)
+    try { return JSON.stringify(v) } catch { return String(v) }
+  }
+  const quote = v => typeof v === "string" ? JSON.stringify(v) : show(v)
+  const fill = s => String(s).replace(/\{\{\s*([^{}]*?)\s*\}\}/g, (all, name) => name in vars ? vars[name] : all)
+
+  // ---------------------------------------------------------------- variables
+
+  const put = (name, value) => {
+    if (value === undefined) throw new Error(`${name} would be undefined`)
+    if (!/^[^\s:=\/{}#"'][^\s:=\/{}"']*$/.test(name)) throw new Error(`${quote(name)} can't be the name of a variable`)
+    vars[name] = text(value)
+    const at = sets.findIndex(s => s[0] === name)
+    if (at >= 0) sets.splice(at, 1)
+    sets.push([name, vars[name]])
+  }
+  const drop = name => {
+    if (!(name in vars)) return
+    put(name, "")
+    delete vars[name]
+  }
+  const env = new Proxy(vars, {
+    get: (_, name) => vars[name],
+    set: (_, name, value) => { put(name, value); return true },
+    deleteProperty: (_, name) => { drop(name); return true },
+    defineProperty: () => false,
+  })
+
+  // ---------------------------------------------------------------- the request and the answer
+
+  class Headers {
+    #list
+    #told
+    constructor(list, told) { this.#list = list; this.#told = told }
+    get(name) {
+      const own = this.#told ? fill : v => v
+      const all = this.#list.filter(h => h[0].toLowerCase() === String(name).toLowerCase())
+      return all.length ? all.map(h => own(h[1])).join(", ") : null
+    }
+    has(name) { return this.get(name) !== null }
+    set(name, value) {
+      if (!this.#told) throw new Error("the headers of an answer can't be changed")
+      name = String(name)
+      if (!name || /[\s:"]/.test(name)) throw new Error(`${quote(name)} can't be the name of a header`)
+      if (value === undefined || value === null) throw new Error(`the header ${name} would be ${value}`)
+      this.delete(name)
+      this.#list.push([name, text(value)])
+      this.#told.push([name, text(value)])
+    }
+    delete(name) {
+      if (!this.#told) throw new Error("the headers of an answer can't be changed")
+      const n = String(name).toLowerCase()
+      const at = this.#list.findIndex(h => h[0].toLowerCase() === n)
+      if (at < 0) return
+      this.#list.splice(at, 1)
+      this.#told.push([String(name), null])
+      this.delete(name)
+    }
+    forEach(f) { for (const [k, v] of this) f(v, k) }
+    entries() { return this[Symbol.iterator]() }
+    *[Symbol.iterator]() { for (const h of this.#list) yield [h[0].toLowerCase(), this.get(h[0])] }
+    toJSON() { return Object.fromEntries(this) }
+  }
+
+  const changed = {}
+  const part = name => ({ enumerable: true, get: () => fill(scene.request[name]), set: v => { scene.request[name] = changed[name] = text(v) } })
+  const request = Object.defineProperties({ headers: new Headers(scene.request.headers, heads) }, { method: part("method"), url: part("url"), body: part("body") })
+  Object.defineProperty(request, "name", { value: scene.name, enumerable: true })
+
+  const answer = (a, body) => {
+    let own, read
+    const all = () => own === undefined ? own = body() ?? "" : own
+    return {
+      status: a.status, ok: a.status >= 200 && a.status < 300, url: a.url, time: a.time, headers: new Headers(a.headers, null),
+      text: () => all(),
+      json() {
+        if (read === undefined) try { read = JSON.parse(all()) } catch { throw new Error(all() ? "the answer isn't JSON" : "the answer has no body") }
+        return read
+      },
+    }
+  }
+  let response = scene.response ? answer(scene.response, () => native("body", 0, 0)) : undefined
+  const early = new Proxy({}, { get: (_, name) => { if (typeof name === "symbol") return undefined; throw new Error("there is no answer before the request is sent; use this in the other script") } })
+
+  const next = () => { if (!wants && asked.length) wants = asked[0] }
+  const run = name => new Promise((yes, no) => {
+    if (typeof name !== "string" || !name.trim()) return no(new Error('run needs the name of a saved request, like run("login")'))
+    // Without `await` it's still sent before the script is over
+    let over
+    waiting.push(new Promise(f => { over = f }))
+    asked.push({ name: name.trim(), yes: v => { yes(v); over() }, no: e => { no(e); over() } })
+    next()
+  })
+
+  // ---------------------------------------------------------------- checks
+
+  //+ expect
+  const same = (a, b) => {
+    if (Object.is(a, b)) return true
+    if (typeof a !== "object" || typeof b !== "object" || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false
+    if (a instanceof Date && b instanceof Date) return +a === +b
+    const keys = Object.keys(a)
+    return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && same(a[k], b[k]))
+  }
+  const kind = v => v === null ? "null" : Array.isArray(v) ? "array" : v instanceof RegExp ? "regexp" : v instanceof Date ? "date" : typeof v
+  const size = v => v?.length ?? v?.size ?? Object.keys(v ?? {}).length
+  const inside = (v, one) => typeof v === "string" ? v.includes(String(one)) : Array.isArray(v) ? v.some(x => same(x, one)) : !!v && typeof v === "object" && Object.entries(one ?? {}).every(([k, x]) => same(v[k], x))
+  const step = (v, path) => String(path).replace(/\[(\d+)\]/g, ".$1").split(".").reduce((at, k) => at === undefined || at === null ? undefined : at[k], v)
+  const isAnswer = v => !!v && typeof v === "object" && typeof v.json === "function" && ("status" in v || "code" in v)
+  const codeOf = v => typeof v.code === "number" ? v.code : v.status
+
+  const expect = (value, note) => {
+    let not = false, about = value, length = false
+    const say = (ok, what) => { if (!!ok === not) throw new Error(`${note ? `${note}: ` : ""}expected ${isAnswer(value) ? "the answer" : quote(value)} ${not ? "not " : ""}${what}`); return chain }
+    const rules = {
+      equal: x => say(value === x, `to be ${quote(x)}`), eql: x => say(same(value, x), `to equal ${quote(x)}`),
+      include: x => say(inside(value, x), `to include ${quote(x)}`), match: x => say(new RegExp(x).test(value), `to match ${x}`),
+      above: x => say((length ? size(value) : value) > x, `to be above ${x}`), below: x => say((length ? size(value) : value) < x, `to be below ${x}`),
+      least: x => say((length ? size(value) : value) >= x, `to be at least ${x}`), most: x => say((length ? size(value) : value) <= x, `to be at most ${x}`),
+      within: (a, b) => say(value >= a && value <= b, `to be between ${a} and ${b}`), closeTo: (x, d) => say(Math.abs(value - x) <= d, `to be close to ${x}`),
+      lengthOf: x => say(size(value) === x, `to have a length of ${x}`), oneOf: list => say(list.some(x => same(x, value)), `to be one of ${quote(list)}`),
+      property(name, ...x) {
+        const it = value !== null && typeof value === "object" && Object.hasOwn(value, name) ? value[name] : step(value, name)
+        say(x.length ? same(it, x[0]) : it !== undefined, `to have ${name}${x.length ? ` as ${quote(x[0])}` : ""}`)
+        if (!not && !isAnswer(value)) value = it
+        return chain
+      },
+      keys(...x) { const k = x.flat(); return say(k.length === size(value) && k.every(n => Object.hasOwn(value ?? {}, n)), `to have the keys ${quote(k)}`) },
+      members: x => say(size(value) === x.length && x.every(one => inside(value, one)), `to have the members ${quote(x)}`),
+      a: x => say(kind(value) === String(x).toLowerCase(), `to be a ${x}`),
+      throw() { let threw = false; try { value() } catch { threw = true } return say(threw, "to throw") },
+      status: x => say(typeof x === "number" ? codeOf(value) === x : value.status === x || value.reason?.() === x, `to have the status ${x}, but it was ${codeOf(value)}`),
+      header: (name, ...x) => say(x.length ? value.headers.get(name) === x[0] : value.headers.has(name), `to have the header ${name}${x.length ? ` as ${quote(x[0])}` : ""}`),
+      body: (...x) => say(x.length ? value.text() === x[0] : value.text() !== "", "to have that body"),
+      jsonBody: (...x) => say(x.length === 0 ? !!value.json() : x.length === 1 && typeof x[0] !== "string" ? same(value.json(), x[0]) : x.length === 1 ? step(value.json(), x[0]) !== undefined : same(step(value.json(), x[0]), x[1]), `to have that JSON`),
+      toHaveProperty: (name, ...x) => rules.property(name, ...x), toHaveLength: x => rules.lengthOf(x), toBeOneOf: x => rules.oneOf(x),
+      toBeCloseTo: (x, digits = 2) => rules.closeTo(x, 10 ** -digits / 2), toBeTypeOf: x => rules.a(x),
+      toBeTruthy: () => say(value, "to be true or something like it"), toBeFalsy: () => say(!value, "to be false or something like it"),
+      toBeNull: () => say(value === null, "to be null"), toBeDefined: () => say(value !== undefined, "to be there"), toBeUndefined: () => say(value === undefined, "to be undefined"),
+    }
+    for (const [other, one] of Object.entries({
+      equals: "equal", eq: "equal", eqls: "eql", includes: "include", contain: "include", contains: "include", string: "include", greaterThan: "above", gt: "above", lessThan: "below", lt: "below", gte: "least", lte: "most", an: "a",
+      toBe: "equal", toEqual: "eql", toStrictEqual: "eql", toContain: "include", toMatch: "match", toBeGreaterThan: "above", toBeLessThan: "below", toBeGreaterThanOrEqual: "least", toBeLessThanOrEqual: "most", toThrow: "throw",
+    })) rules[other] = rules[one]
+    const facts = {
+      true: () => say(value === true, "to be true"), false: () => say(value === false, "to be false"), null: () => say(value === null, "to be null"), undefined: () => say(value === undefined, "to be undefined"),
+      ok: () => isAnswer(value) ? say(codeOf(value) >= 200 && codeOf(value) < 300, `to be fine, but the status was ${codeOf(value)}`) : say(value, "to be true or something like it"),
+      exist: () => say(value !== null && value !== undefined, "to be there"), empty: () => say(size(value) === 0, "to be empty"), json: () => { let ok = true; try { value.json() } catch { ok = false } return say(ok, "to be JSON") },
+      success: () => facts.ok(), error: () => say(codeOf(value) >= 400, "to be an error"),
+    }
+    // Postman's words for some codes
+    for (const [name, code] of Object.entries({ accepted: 202, badRequest: 400, unauthorized: 401, forbidden: 403, notFound: 404, rateLimited: 429 })) facts[name] = () => rules.status(code)
+    const chain = new Proxy(() => {}, {
+      get(_, name) {
+        if (typeof name === "symbol" || name === "then") return undefined
+        if (name === "not") { not = !not; return chain }
+        if (name === "length" || name === "lengthOf") { length = true; return new Proxy(rules.lengthOf, { get: (f, n) => n in rules ? rules[n] : chain[n] }) }
+        if (["to", "be", "been", "is", "that", "which", "and", "has", "have", "with", "at", "of", "same", "but", "does", "still", "also", "deep", "own", "nested", "all", "any", "resolves"].includes(name)) return name === "deep" ? new Proxy(chain, { get: (_, n) => ["equal", "equals", "eq"].includes(n) ? rules.eql : chain[n] }) : chain
+        if (Object.hasOwn(facts, name)) return facts[name]()
+        if (Object.hasOwn(rules, name)) return rules[name]
+        throw new Error(`expect doesn't know ${name}`)
+      },
+    })
+    return chain
+  }
+  more.expect = expect
+  //-
+
+  const test = (name, f) => {
+    if (typeof f !== "function") throw new Error('test needs a name and a function, like test("is fine", () => response.ok)')
+    const told = { text: String(name), ok: true, got: "" }
+    checks.push(told)
+    const end = v => { if (v === false) { told.ok = false; told.got = "false" } }
+    const fail = e => { told.ok = false; told.got = e instanceof Error ? e.message : show(e) }
+    try {
+      const v = f()
+      if (v && typeof v.then === "function") waiting.push(v.then(end, fail)); else end(v)
+    } catch (e) { fail(e) }
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  const btoa = s => {
+    let out = ""
+    s = String(s)
+    for (let i = 0; i < s.length; i += 3) {
+      const [a, b, c] = [s.charCodeAt(i), s.charCodeAt(i + 1), s.charCodeAt(i + 2)]
+      if (a > 255 || b > 255 || c > 255) throw new Error("btoa only takes Latin letters; base64() takes every text")
+      const n = a << 16 | b << 8 | c
+      out += letters[n >> 18] + letters[n >> 12 & 63] + (i + 1 < s.length ? letters[n >> 6 & 63] : "=") + (i + 2 < s.length ? letters[n & 63] : "=")
+    }
+    return out
+  }
+  const atob = s => {
+    let out = "", n = 0, bits = 0
+    for (const c of String(s).replace(/-/g, "+").replace(/_/g, "/").replace(/[\s=]/g, "")) {
+      const at = letters.indexOf(c)
+      if (at < 0) throw new Error("this isn't base64")
+      n = (n << 6 | at) & 0xffffff
+      bits += 6
+      if (bits >= 8) { bits -= 8; out += String.fromCharCode(n >> bits & 255) }
+    }
+    return out
+  }
+  const bytes = s => unescape(encodeURIComponent(s))
+  const letter = s => { try { return decodeURIComponent(escape(s)) } catch { return s } }
+  const base64 = v => btoa(bytes(text(v)))
+  const unbase64 = v => letter(atob(v))
+  const raw = hex => hex.replace(/../g, h => String.fromCharCode(parseInt(h, 16)))
+  const sha256 = v => native("sha256", text(v), 0)
+  const md5 = v => native("md5", text(v), 0)
+  const hmac = (key, v, how) => { const h = native("hmac", text(key), text(v)); return how === "base64" ? btoa(raw(h)) : h }
+  const jwt = token => { try { return JSON.parse(letter(atob(String(token).split(".")[1]))) } catch { return null } }
+  // Nothing at all, or a token whose time is over in ten seconds. One that doesn't say when it ends counts as good
+  const expired = token => {
+    if (!text(token).trim()) return true
+    const end = Number(jwt(token)?.exp)
+    return end > 0 && end <= Date.now() / 1000 + 10
+  }
+  const uuid = () => {
+    const h = native("random", 0, 0)
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${"89ab"[parseInt(h[16], 16) & 3]}${h.slice(17, 20)}-${h.slice(20, 32)}`
+  }
+  const random = (from, to) => {
+    if (!(to >= from)) throw new Error("random needs the least and the most, like random(1, 6)")
+    return from + Math.floor(parseInt(native("random", 0, 0).slice(0, 13), 16) / 2 ** 52 * (to - from + 1))
+  }
+  const crypto = { randomUUID: uuid }
+  const log = (...all) => { said.push(all.map(show).join(" ")) }
+  const console = { log, info: log, warn: log, error: log, debug: log }
+
+  // ---------------------------------------------------------------- Postman
+
+  //+ pm
+  const digest = hex => ({ toString: how => how === "base64" ? btoa(raw(hex)) : hex })
+  const CryptoJS = { SHA256: v => digest(sha256(v)), MD5: v => digest(md5(v)), HmacSHA256: (v, key) => digest(hmac(key, v)), enc: { Hex: "hex", Base64: "base64" } }
+  const names = { 200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 301: "Moved Permanently", 302: "Found", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 422: "Unprocessable Entity", 429: "Too Many Requests", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable" }
+  const store = { get: name => vars[name], set: put, unset: drop, has: name => name in vars, toObject: () => ({ ...vars }), replaceIn: fill, clear() { throw new Error("Curlew doesn't clear all variables at once") } }
+  const list = headers => ({
+    get: name => headers.get(name) ?? undefined, has: name => headers.has(name), each: f => headers.forEach((value, key) => f({ key, value })), toObject: () => Object.fromEntries(headers),
+    add: h => headers.set(h.key, h.value), upsert: h => headers.set(h.key, h.value), remove: name => headers.delete(name),
+  })
+  const pm = {
+    environment: store, globals: store, collectionVariables: store, variables: store, test, expect: more.expect,
+    info: { requestName: scene.name, eventName: scene.response ? "test" : "prerequest", iteration: 0, iterationCount: 1 },
+    request: {
+      headers: list(request.headers), get method() { return request.method }, set method(v) { request.method = v },
+      url: { toString: () => request.url, get raw() { return request.url } }, body: { get raw() { return request.body }, set raw(v) { request.body = v }, toString: () => request.body },
+    },
+    sendRequest() { throw new Error('pm.sendRequest isn\'t there; save that request and use await run("its name")') },
+    get response() {
+      if (!response) return early
+      const r = { code: response.status, status: names[response.status] ?? "", responseTime: response.time, responseSize: response.text().length, headers: list(response.headers), text: response.text, json: response.json, reason: () => names[response.status] ?? "" }
+      Object.defineProperty(r, "to", { get: () => more.expect(r) })
+      return r
+    },
+  }
+  Object.assign(more, { pm, CryptoJS })
+  //-
+
+  Object.assign(globalThis, { env, request, response: response ?? early, run, test, console, crypto, btoa, atob, base64, unbase64, sha256, md5, hmac, jwt, expired, uuid, random, ...more })
+
+  // ---------------------------------------------------------------- what engine.c calls
+
+  const failed = e => {
+    state = "failed"
+    const at = /script:(\d+)/.exec(e?.stack ?? "")
+    const what = e instanceof Error ? (e.name === "Error" ? e.message : `${e.name}: ${e.message}`) : show(e)
+    problem = at ? `line ${at[1]}: ${what}` : what
+  }
+  return {
+    failed,
+    follow(all) {
+      const end = async () => { for (let i = 0; i < waiting.length; i++) await waiting[i] }
+      all.then(end).then(() => { if (state === "stuck") state = "done" }, failed)
+    },
+    reply(told) {
+      told = JSON.parse(told)
+      for (const [k, v] of told.sets ?? []) { put(k, v) }
+      const one = asked.shift()
+      wants = null
+      next()
+      if (told.problem) one.no(new Error(told.problem)); else one.yes(answer(told, () => told.body))
+    },
+    report: () => JSON.stringify({ state: wants && state === "stuck" ? "run" : state, name: wants?.name, problem, sets, heads, changed, checks, said }),
+  }
+})"##

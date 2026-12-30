@@ -98,7 +98,13 @@ class Window:
         user.AttachThreadInput(me, self.thread, False)
 
     def type(self, text):
-        for unit in struct.unpack(f"<{len(text.encode('utf-16-le')) // 2}H", text.encode("utf-16-le")): self.send(0x102, unit, 1)
+        # Someone who works on this computer meanwhile can hold Ctrl, and what comes with Ctrl isn't text
+        me = kernel.GetCurrentThreadId()
+        user.AttachThreadInput(me, self.thread, True)
+        for unit in struct.unpack(f"<{len(text.encode('utf-16-le')) // 2}H", text.encode("utf-16-le")):
+            user.SetKeyboardState((c.c_ubyte * 256)())
+            self.send(0x102, unit, 1)
+        user.AttachThreadInput(me, self.thread, False)
 
     def click(self, x, y, button=1):
         at = y << 16 | x

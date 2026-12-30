@@ -195,6 +195,29 @@ priv fn request_from(c: std.json.Cursor, above: (str, str), mut lost: Vec<str>) 
     .Some(r)
 }
 
+/// The scripts of a request, a line at a time as its file has them.
+priv fn scripts_of(c: std.json.Cursor) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(list) = at(c, "event") else { return out }
+    while true {
+        let one = list.next_elem() catch { std.json.Bad { .. } => { break } }
+        let .Some(e) = one else { break }
+        let when = match word(e, "listen") { "prerequest" => "# Before", "test" => "# After", _ => { continue } }
+        let .Some(script) = at(e, "script") else { continue }
+        let text = if at(script, "exec") is .Some(exec) { plain(exec) } else { "" }
+        if text.is_empty() {
+            let .Some(exec) = at(script, "exec") else { continue }
+            while true {
+                let row = exec.next_elem() catch { std.json.Bad { .. } => { break } }
+                let .Some(line) = row else { break }
+                text.push("${plain(line)}\n")
+            }
+        }
+        if !text.trim().is_empty() { for line in std.text.trim_end(text).split("\n") { out.push((when.clone(), std.text.trim_end(line).clone())) } }
+    }
+    out
+}
+
 priv fn items_from(c: std.json.Cursor, prefix: str, depth: u64, above: (str, str), mut b: Bundle) {
     let .Some(list) = at(c, "item") else { return }
     let taken: Vec<str> = []
@@ -207,11 +230,13 @@ priv fn items_from(c: std.json.Cursor, prefix: str, depth: u64, above: (str, str
             // The store looks eight folders deep; what is below that goes into the last one
                         let lost: Vec<str> = []
             let auth = auth_of(it, mut lost) ?? above
+            if !scripts_of(it).is_empty() { lost.push("the script of the folder $name") }
             b.lost.append_move(lost)
             items_from(it, if depth < 6 { "$prefix$name/" } else { prefix }, depth + 1, auth, mut b)
         } else if at(it, "request") is .Some(q) {
             let lost: Vec<str> = []
             if request_from(q, above, mut lost) is .Some(r) {
+                r.headers.append_move(scripts_of(it))
                 taken.push(name.clone())
                 let full = free_name("$prefix$name", [p.0.clone() for p in b.requests])
                 b.requests.push((full, r))
@@ -246,6 +271,7 @@ pub fn read(text: str) -> Bundle fails { curlew.request.Problem } {
         b.name = part(if at(c, "info") is .Some(info) { word(info, "name") } else { "" })
         let lost: Vec<str> = []
         let auth = auth_of(c, mut lost) ?? ("", "")
+        if !scripts_of(c).is_empty() { lost.push("the script of the whole collection") }
         b.lost.append_move(lost)
         items_from(c, "", 0, auth, mut b)
         for p in pairs(c, "variable") { b.vars.push((p.0.clone(), one_line(p.1), false)) }
@@ -313,6 +339,8 @@ priv fn items_text(all: Vec<(str, curlew.request.Request)>, prefix: str) -> str 
                 auth = ", \"auth\": {\"type\": \"basic\", \"basic\": [{\"key\": \"username\", \"value\": ${std.json.encode(h.1[6..colon].clone())}, \"type\": \"string\"}, {\"key\": \"password\", \"value\": ${std.json.encode(h.1[colon + 1..].clone())}, \"type\": \"string\"}]}"
             } else { heads.push("{\"key\": ${std.json.encode(h.0)}, \"value\": ${std.json.encode(h.1)}}") }
         }
+        let scripts = ["{\"listen\": \"$listen\", \"script\": {\"type\": \"text/javascript\", \"exec\": [${std.text.join([std.json.encode(l.clone()) for l in curlew.script.code(r, when).split("\n")], ", ")}]}}" for (when, listen) in [(curlew.script.BEFORE, "prerequest"), (curlew.script.AFTER, "test")] if !curlew.script.code(r, when).is_empty()]
+        let events = if scripts.is_empty() { "" } else { ", \"event\": [${std.text.join(scripts, ", ")}]" }
         let json = if curlew.request.looks_like_json(r.body) { ", \"options\": {\"raw\": {\"language\": \"json\"}}" } else { "" }
         let files = curlew.upload.files_of(r)
         let body = if !files.is_empty() && r.body.is_empty() { ", \"body\": {\"mode\": \"file\", \"file\": {\"src\": ${std.json.encode(files[0])}}}" } else if curlew.upload.is_open_form(r.header("content-type") ?? "") {
@@ -322,7 +350,7 @@ priv fn items_text(all: Vec<(str, curlew.request.Request)>, prefix: str) -> str 
             let (query, vars) = curlew.graphql.parts(r.body)
             ", \"body\": {\"mode\": \"graphql\", \"graphql\": {\"query\": ${std.json.encode(query)}, \"variables\": ${std.json.encode(vars)}}}"
         } else { ", \"body\": {\"mode\": \"raw\", \"raw\": ${std.json.encode(r.body)}$json}" }
-        out.push("{\"name\": ${std.json.encode(rest)}, \"request\": {\"method\": ${std.json.encode(r.method)}, \"header\": [${std.text.join(heads, ", ")}], \"url\": ${std.json.encode(r.url)}$body$auth}}")
+        out.push("{\"name\": ${std.json.encode(rest)}, \"request\": {\"method\": ${std.json.encode(r.method)}, \"header\": [${std.text.join(heads, ", ")}], \"url\": ${std.json.encode(r.url)}$body$auth}$events}")
     }
     std.text.join(out, ", ")
 }
@@ -368,7 +396,7 @@ test "a Postman collection comes in with its folders, sign-in and bodies" {
 test "what goes out comes back the same, beside what was there" {
     provide { std.sys.MemFs } {
         let s = curlew.store.Store { root: "/p", state: "/s" }
-        s.save("users/admin/add", curlew.request.Request { method: "POST", url: "{{host}}/u", headers: [("Authorization", "Basic a:b:c"), ("X", "\"1\"")], body: "{\"n\": \"ş\"}" })?
+        s.save("users/admin/add", curlew.request.Request { method: "POST", url: "{{host}}/u", headers: [("Authorization", "Basic a:b:c"), ("X", "\"1\""), ("# Before", "if (a) {"), ("# Before", "  b()"), ("# Before", "}"), ("# After", "pm.test(\"ok\", () => {})")], body: "{\"n\": \"ş\"}" })?
         s.save("users/list", curlew.request.Request { url: "{{host}}/u" })?
         s.save("ping", curlew.request.Request { url: ":80" })?
         let text = write(s, "users", "users")?
@@ -376,6 +404,7 @@ test "what goes out comes back the same, beside what was there" {
         assert s.load("users 2/list")?.to_text() == s.load("users/list")?.to_text()
         let r = s.load("users 2/admin/add")?
         assert r.body == "{\"n\": \"ş\"}" && r.header("authorization") == Option.Some("Basic a:b:c") && r.header("x") == Option.Some("\"1\"")
+        assert curlew.script.code(r, curlew.script.BEFORE) == "if (a) {\n  b()\n}" && curlew.script.code(r, curlew.script.AFTER) == "pm.test(\"ok\", () => {})"
         assert (try write(s, "none", "none")).is_err()
         assert bring(s, "{\"name\": \"live\", \"values\": [{\"key\": \"a\", \"value\": \"1\", \"enabled\": true}, {\"key\": \"k\", \"value\": \"s\", \"type\": \"secret\"}]}")? == "Imported 2 variables in the environment live"
         assert s.env_text("live")? == "a = 1\n" && s.env_text("live.secret")? == "k = s\n"

@@ -105,7 +105,7 @@ priv fn App.keep_drafts(a: App, s: curlew.store.Store, last: str) -> str needs {
     text
 }
 
-pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { std.sys.Random, curlew.ws.Wire, std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Options) needs { std.sys.Random, curlew.ws.Wire, std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win, curlew.script.Engine } fails { curlew.request.Problem } {
     let home = curlew.store.home()
     let scale = std.sys.Env.var("CURLEW_SCALE") ?? ""
     let browser = std.sys.Env.var("BROWSER") ?? ""
@@ -185,7 +185,7 @@ pub fn open(s: curlew.store.Store, env: str, name: str, options: curlew.send.Opt
 priv fn start_again() needs { std.sys.Process, Win } { if std.os.target() is .Windows { Win.again() } else { curlew.update.start_again() } }
 
 /// Everything between the display's first word and its last.
-priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, desk: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool, browser: str) needs { std.sys.Random, curlew.ws.Wire, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os.Fd, desk: std.os.Fd, options: curlew.send.Options, source: curlew.update.Source, automatic: bool, browser: str) needs { std.sys.Random, curlew.ws.Wire, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win, curlew.script.Engine } fails { curlew.request.Problem } {
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move jobs)
     let done: std.sync.Channel<Done> = std.sync.Channel.new(0)
@@ -242,7 +242,7 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
 }
 
 /// Sends requests away from the window, so the window never waits.
-priv fn work(s: curlew.store.Store, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker, source: curlew.update.Source, browser: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, curlew.ws.Wire, http.Client, std.sys.Fs, std.sys.Clock } {
+priv fn work(s: curlew.store.Store, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker, source: curlew.update.Source, browser: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, curlew.ws.Wire, curlew.script.Engine, http.Client, std.sys.Fs, std.sys.Clock } {
     while true {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let id = job.id
@@ -294,7 +294,7 @@ priv fn work(s: curlew.store.Store, gone: std.sync.Mutex<Vec<u64>>, says: std.sy
                 } })?
                 if trip is .Some(t) {
                     let mine = t.clone()
-                    mine.finish(own, answer, job.options) catch { curlew.request.Problem { text } => mine.checks.push(curlew.checks.Check { text: "the script", ok: false, got: text.clone() }) }
+                    mine.finish(own, answer, job.options) catch { curlew.request.Problem { text } => mine.stopped(text) }
                     trip = .Some(mine)
                 }
                 Done { id, answer: .Some(answer) }
@@ -322,7 +322,7 @@ priv fn also(some: Vec<curlew.checks.Check>, more: Vec<curlew.checks.Check>) -> 
 /// Ten seconds.
 priv const NAP: u64 = 10_000_000_000
 
-priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, desk: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { std.sys.Process, http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win } fails { curlew.request.Problem } {
+priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, files: std.os.Fd, desk: std.os.Fd, mut poller: std.sys.Poller, gone: std.sync.Mutex<Vec<u64>>, says: std.sync.Mutex<Vec<(u64, str)>>, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, options: curlew.send.Options, automatic: bool) needs { std.sys.Process, http.ClientReactorCtrl, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc, Inotify, Mac, Win, curlew.script.Engine } fails { curlew.request.Problem } {
     let c = Canvas.blank(1, 1, 4)
     let news = std.bytes.Bytes.zeroed(4096)
     let events: Vec<std.sys.PollEvent> = []
@@ -422,6 +422,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 },
             }
         }
+        a.code_check()
         more = !a.effects.is_empty()
         while done.try_recv() is .Ok(r) {
             if r.id == LOOK_UP {
@@ -454,6 +455,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     if told.is_empty() { told = "${std.text.join([one.0.clone() for one in t.sets], ", ")} ${if t.sets.len() == 1 { "has" } else { "have" }} a new value" }
                 }
             }
+            let ran: Vec<(Ran, str)> = if trip is .Some(t) { ran_rows(t) } else if r.problem.starts_with("The script before") { [(Ran.Bad, r.problem.clone())] } else { [] }
             if is_sweep(r.id) {
                 let .Some(n) = a.sweep_place(r.id) else { continue }
                 let last = match move r.answer {
@@ -477,6 +479,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 continue
             }
             let here = i == a.tab
+            if here { a.ran = move ran } else { a.tabs[i].ran = move ran }
             let sent = if here { a.sent.clone() } else { a.tabs[i].sent.clone() }
             match move r.answer {
                 .Some(answer) => {

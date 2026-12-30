@@ -27,7 +27,7 @@ pub enum Zone { None, SignIn, Update, PageBack, Crumb(u64), CrumbDrop(u64), Crum
 
 /// What a suggestion at the caret puts in the text.
 @derive(Copy, Eq)
-pub enum Fill { Var, Define, Name, Value, Method, Address, Word }
+pub enum Fill { Var, Define, Name, Value, Method, Address, Word, Named }
 
 pub struct Hint { name: str, note: str = "", fill: Fill }
 
@@ -214,6 +214,11 @@ pub struct App {
     cell_part: u64 = 0
     /// The first row that shows in each of the script's two boxes.
     code_top: [u64; 2] = [0, 0]
+    /// What the scripts did the last time.
+    ran: Vec<(Ran, str)> = []
+    /// The two scripts as they were last read, and the first line in each that can't be, with the reason.
+    code_seen: [str; 2] = ["", ""]
+    code_bad: [Option<(u64, str)>; 2] = [Option.None, Option.None]
     cell_at: u64 = 0
     cell_value: bool = false
     /// The first line of the sheet, as it was when the line at the top last agreed with it.
@@ -1379,7 +1384,7 @@ priv fn fits(s: str, q: str) -> bool {
 
 priv const TYPES: [(str, str); 7] = [("JSON", "application/json"), ("GraphQL", "application/graphql"), ("Form", "application/x-www-form-urlencoded"), ("Files", "multipart/form-data"), ("Text", "text/plain"), ("XML", "application/xml"), ("No body", "")]
 
-priv const ADDS: [(str, str); 5] = [("Header", "Alt A"), ("Query parameter", "Alt P"), ("Variable", "Alt V"), ("Line of a script", "Alt K"), ("Format the body", "Alt J")]
+priv const ADDS: [(str, str); 5] = [("Header", "Alt A"), ("Query parameter", "Alt P"), ("Variable", "Alt V"), ("Script", "Alt K"), ("Format the body", "Alt J")]
 
 priv const MORE: [(str, str); 4] = [("Send all", "Alt S"), ("New folder", "Ctrl Shift N"), ("Import", "Ctrl O"), ("Export all", "Ctrl Shift O")]
 
@@ -2544,36 +2549,69 @@ pub fn App.suggest(mut a: App, all: bool) {
     a.touch_all()
 }
 
-/// What can come next in a line of a script, and where the word starts that it takes the place of.
+/// What can come next in a script, and where the word starts that it takes the place of. `before` is the line up to the caret.
 priv fn App.script_hints(a: App, before: str, all: bool) -> (u64, Vec<Hint>) {
     let out: Vec<Hint> = []
-    let start = if before.trim().starts_with("if ") && before.contains(":") { (before.rfind(":") ?? 0) + 1 } else { 0 }
-    let line = std.text.trim_start(before[start..]).clone()
-    if line.starts_with("run ") {
-        let typed = curlew.request.lower(line[4..])
-        for n in a.names { if hit(n.0, typed) && n.0 != line[4..] && n.0 != a.name && out.len() < 20 { out.push(Hint { name: n.0.clone(), note: n.1.clone(), fill: .Word }) } }
-        return (before.len() - (line.len() - 4), out)
-    }
-    let from = before.len()
-    while from > 0 && (before.byte(from - 1) == '.' || before.byte(from - 1) >= 0x80 || curlew.script.is_word("a${before[from - 1..from]}")) { from -= 1 }
-    let word = before[from..].clone()
-    // In a text there is nothing to offer
-    if std.text.count(before[..from], "\"") % 2 == 1 || (word.is_empty() && !all) { return (from, out) }
-    if (try word.rfind(".")) is .Ok(dot) {
-        let typed = curlew.request.lower(word[dot + 1..])
-        let known: Vec<(str, str)> = if word[..dot] == "request" { [("body", ""), ("url", ""), ("method", "")] } else if a.answer.body.len() > 1_048_576 { [] } else { curlew.script.below(a.answer, word[..dot]) }
-        for one in known { if hit(one.0, typed) && one.0 != word[dot + 1..] && out.len() < 40 { out.push(Hint { name: one.0.clone(), note: one.1.clone(), fill: .Word }) } }
-        return (from + dot + 1, out)
-    }
-    let low = curlew.request.lower(word)
-    if line.len() == word.len() {
-        for one in [("run ", "another saved request"), ("expect ", "what has to be so"), ("header ", "add one before it's sent"), ("say ", "show a value")] { if one.0.starts_with(low) { out.push(Hint { name: one.0.clone(), note: one.1.clone(), fill: .Word }) } }
-        if start == 0 && "if ".starts_with(low) { out.push(Hint { name: "if ", note: "only when something is so", fill: .Word }) }
+    let nothing: Vec<Hint> = []
+    let above = a.cell.text[..a.cell.line_start()].clone()
+    for open in ["run(\"", "run('", "run(`"] {
+        let at = before.rfind(open) catch { std.NotFound {} => { continue } }
+        let from = at + open.len()
+        if before[from..].contains(open[4..]) { continue }
+        let typed = curlew.request.lower(before[from..])
+        for n in a.names { if hit(n.0, typed) && n.0 != a.name && out.len() < 20 { out.push(Hint { name: n.0.clone(), note: n.1.clone(), fill: .Named }) } }
         return (from, out)
     }
-    for one in [("body", "of the answer"), ("status", "of the answer"), ("time", "of the answer, in ms"), ("request", "its body, url or method")] { if one.0.starts_with(low) && one.0 != word { out.push(Hint { name: one.0.clone(), note: one.1.clone(), fill: .Word }) } }
-    for v in a.values { if hit(v.0, low) && curlew.script.is_word(v.0) && v.0 != word && out.find_index({ row => row.name == v.0 }).is_none() { out.push(Hint { name: v.0.clone(), note: if v.2 { "secret" } else { v.1.clone() }, fill: .Word }) } }
-    for f in curlew.script.FUNCTIONS { if f.0.starts_with(low) { out.push(Hint { name: if f.1 == 0 { "${f.0}()" } else { "${f.0}(" }, note: f.2.clone(), fill: .Word }) } }
+    // In a text or a note there is nothing to offer
+    if before.contains("//") && !before.contains("://") { return (before.len(), nothing) }
+    for q in ["\"", "'", "`"] { if std.text.count(before, q) % 2 == 1 { return (before.len(), nothing) } }
+    let from = before.len()
+    while from > 0 {
+        let c = before.byte(from - 1)
+        if c == '.' || c == '?' || c >= 0x80 || curlew.script.is_word("a${before[from - 1..from]}") { from -= 1 } else if before[..from].ends_with("()") { from -= 2 } else if c == ']' {
+            let open = before[..from].rfind("[") catch { std.NotFound {} => { break } }
+            if (std.text.parse_i64(before[open + 1..from - 1]) ?? -1) < 0 { break }
+            from = open
+        } else { break }
+    }
+    let word = before[from..].clone()
+    if word.is_empty() && !all { return (from, nothing) }
+    let low = curlew.request.lower(word)
+    if (try word.rfind(".")) is .Ok(dot) {
+        let head = word[..if word[..dot].ends_with("?") { dot - 1 } else { dot }].clone()
+        let typed = curlew.request.lower(word[dot + 1..])
+        let known = if head == "env" { [(v.0.clone(), if v.2 { "secret" } else { v.1.clone() }) for v in a.values if curlew.script.is_word(v.0)] } else { curlew.script.members(head) }
+        if known.is_empty() && a.answer.body.len() <= 1_048_576 { known = curlew.script.below(a.answer, above, head) }
+        // What starts with it comes first
+        for early in [true, false] {
+            for one in known {
+                let name = curlew.request.lower(one.0)
+                if name.contains(typed) && name.starts_with(typed) == early && one.0 != word[dot + 1..] && out.len() < 40 && out.find_index({ row => row.name == one.0 }).is_none() { out.push(Hint { name: one.0.clone(), note: one.1.clone(), fill: .Word }) }
+            }
+        }
+        return (from + dot + 1, out)
+    }
+    let first = before[..from].trim().is_empty()
+    for l in above.split("\n") {
+        for w in ["const ", "let ", "var "] {
+            let line = l.trim()
+            let eq = if line.starts_with(w) { line.find("=") ?? 0 } else { 0 }
+            if eq == 0 { continue }
+            let name = line[w.len()..eq].trim().clone()
+            if !word.is_empty() && curlew.script.is_word(name) && curlew.request.lower(name).starts_with(low) && name != word { out.push(Hint { name, note: "from above", fill: .Word }) }
+        }
+    }
+    for one in curlew.script.WORDS {
+        // Statements only start a line
+        if (one.0 == "const " || one.0 == "if (" || one.0 == "console.log(") && !first { continue }
+        let name = curlew.request.lower(one.0)
+        if (name.starts_with(low) || name.starts_with("await $low")) && one.0 != word { out.push(Hint { name: one.0.clone(), note: one.1.clone(), fill: .Word }) }
+    }
+    if word.is_empty() {
+        out.truncate(9)
+        return (from, out)
+    }
+    for v in a.values { if curlew.script.is_word(v.0) && curlew.request.lower(v.0).starts_with(low) { out.push(Hint { name: "env.${v.0}", note: if v.2 { "secret" } else { v.1.clone() }, fill: .Word }) } }
     (from, out)
 }
 
@@ -2628,6 +2666,11 @@ priv fn App.take_hint(mut a: App, i: u64) {
         .Method => if !rest.starts_with(" ") { text.push(" ") },
         .Address => to += rest.find(" ") ?? rest.len(),
         .Word => {}
+        // The quote and the bracket after the name of a request
+        .Named => if !rest.starts_with("\"") && !rest.starts_with("'") && !rest.starts_with("`") {
+            text.push(if from > 0 { e.text[from - 1..from] } else { "\"" })
+            if !rest.starts_with(")") { text.push(")") }
+        }
     }
     e.go(from, false)
     e.go(to, true)
@@ -2640,7 +2683,7 @@ priv fn App.take_hint(mut a: App, i: u64) {
         a.cell = e
         a.cell_changed()
         if h.fill == .Name { a.grid_go(a.cell_part, a.cell_at, true) }
-        if h.fill == .Word && (h.name.ends_with(" ") && h.name != "say ") { a.suggest(true) }
+        if h.fill == .Word && h.name.ends_with("run(\"") { a.suggest(true) }
     } else if a.part == .Sheet { a.sheet = e } else { a.line = e }
     a.sync()
     if a.part == .Sheet { a.keep_caret() }
@@ -3160,7 +3203,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .Pane(i) => {
             a.open_pane(i)
             // What is there is only shown; a click on it edits it
-            if a.part == .Grid && !a.cell.text.is_empty() { a.rest() }
+            if a.part == .Grid && a.pane != SCRIPT && !a.cell.text.is_empty() { a.rest() }
         }
         .Made => a.made_pressed(y),
         .Half(asks) => a.turn_half(asks),
@@ -3391,7 +3434,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
                 let path = if a.raw || !curlew.request.looks_like_json(a.shown) { "" } else { path_at(a.shown, std.num.min(a.mark, a.mark_end)) }
                 if !path.is_empty() {
                     let name = if found is .Some(v) { v.0.clone() } else { "" }
-                    rows.push(("Take It from Every Answer", .Take(if curlew.script.is_word(name) && !curlew.script.is_taken(name) { name } else { "value" }, path.clone())))
+                    rows.push(("Take It from Every Answer", .Take(if curlew.script.is_word(name) { name } else { "value" }, path.clone())))
                     rows.push(("Copy Its Path", .Copy(path.clone())))
                 }
                 if !by_hand { rows.push(("Copy the Value", .Copy(value.clone()))) }
@@ -3505,7 +3548,7 @@ pub fn App.picked(mut a: App, i: u64) {
         .ImportText(text) => a.effects.push(.ImportText(text.clone())),
         .SendAll(folder) => a.open_sweep(folder),
         .Take(name, path) => {
-            a.add_step("After", "$name = $path")
+            a.add_step("After", "env.$name = $path")
             a.say("From now on, {{$name}} is taken from every answer to this request")
         }
         .AsVariable(name, value) => a.name_it(name, value, false),

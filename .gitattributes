@@ -1,2 +1,3 @@
 * text=auto eol=lf
 *.blood linguist-language=Rust
+src/js/quickjs/* linguist-vendored

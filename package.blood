@@ -1,13 +1,14 @@
 /// Curlew: a small, fast API client for the terminal, the desktop and AI agents.
 Package {
     name: "curlew"
-    version: "0.5.0"
+    version: "0.6.0"
     toolchain: "0.0.25"
     entry: "curlew.main"
     ffi: Ffi {
-        symbols: ["inotify_init1", "inotify_add_watch", "curlew_mac_*", "curlew_win_*"]
-        windows: Link { c_sources: ["src/win/window.c"], libs: ["user32", "gdi32", "shell32", "comdlg32", "dwmapi", "advapi32"] }
-        macos: Link { c_sources: ["src/mac/window.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "CoreServices", "IOSurface", "QuartzCore"] }
+        symbols: ["inotify_init1", "inotify_add_watch", "curlew_mac_*", "curlew_win_*", "curlew_js_*"]
+        linux: Link { c_sources: ["src/js/engine.c", "src/js/quickjs.c", "src/js/quickjs/libregexp.c", "src/js/quickjs/libunicode.c", "src/js/quickjs/cutils.c", "src/js/quickjs/dtoa.c"], c_flags: ["-Os", "-w"] }
+        windows: Link { c_sources: ["src/win/window.c", "src/js/engine.c", "src/js/quickjs.c", "src/js/quickjs/libregexp.c", "src/js/quickjs/libunicode.c", "src/js/quickjs/cutils.c", "src/js/quickjs/dtoa.c"], c_flags: ["-Os", "-w"], libs: ["user32", "gdi32", "shell32", "comdlg32", "dwmapi", "advapi32"] }
+        macos: Link { c_sources: ["src/mac/window.m", "src/js/engine.c", "src/js/quickjs.c", "src/js/quickjs/libregexp.c", "src/js/quickjs/libunicode.c", "src/js/quickjs/cutils.c", "src/js/quickjs/dtoa.c"], c_flags: ["-fobjc-arc", "-Os", "-w"], frameworks: ["AppKit", "CoreServices", "IOSurface", "QuartzCore"] }
     }
     windows: Windows { icon: "src/win/icon.ico", product: "Curlew", description: "Curlew", company: "Curlew", copyright: "MIT license" }
     deps: [

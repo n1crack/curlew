@@ -170,7 +170,7 @@ pub fn run(r: curlew.request.Request, vars: curlew.request.Vars, a: curlew.send.
 pub fn good(all: Vec<Check>) -> bool { all.find_index({ c => !c.ok }).is_none() }
 
 /// What went wrong, one line each.
-pub fn wrong(all: Vec<Check>) -> Vec<str> { ["${c.text}: got ${c.got}" for c in all if !c.ok] }
+pub fn wrong(all: Vec<Check>) -> Vec<str> { [if c.got.is_empty() { c.text.clone() } else { "${c.text}: got ${c.got}" } for c in all if !c.ok] }
 
 priv fn tried(lines: str, status: u64, body: str) -> Vec<Check> fails { curlew.request.Problem } {
     let vars = curlew.request.Vars {}

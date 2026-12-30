@@ -213,7 +213,7 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **What changed?** `Alt B` shows what is different from the last answer of the same request. Put an answer aside, and you can compare any other with it.
 - **How fast?** "Repeat this request" sends it 20, 100 or 500 times and draws how long the answers took.
 - **You keep your place.** History, variables, cookies and settings open over the tab you're in. `Esc` or "Back" brings you back to it.
-- **Scripts as text.** The Script part has a box for what runs before the request and one for what runs on its answer, with suggestions from the last answer.
+- **Scripts in JavaScript.** The Script part has a box for what runs before the request and one for what runs on its answer, with suggestions from the last answer.
 - **Variables where you need them.** Select a part of an address, a header or a body, right-click, and turn it into a variable of the environment you choose.
 - **Sign in with OAuth 2.** The Auth part has a button for it, and says how long the token lasts.
 - **WebSocket.** Type a `wss://` address and connect. What you send and what comes stand in one list.
@@ -282,30 +282,34 @@ Curlew uses the nearest `.curlew` folder, starting in the current one and going 
 
 ### Link requests with a script
 
-One line does one thing. `# Before:` runs before the request, `# After:` when the answer is there:
+Scripts are JavaScript. `# Before:` runs before the request, `# After:` on its answer. In the window each has a box; in the file every line starts with the word:
 
 ```
 GET {{host}}/me
 Authorization: Bearer {{token}}
-# Before: if expired(token): run login
-# After: name = body.user.name
-# After: expect status == 200 and time < 500
-# After: say "Hello " + name
+# Before: if (expired(env.token)) await run("login")
+# After: const user = response.json()
+# After: env.name = user.name
+# After: test("is fine", () => response.status === 200)
+# After: console.log("Hello", user.name)
 ```
 
-`run login` sends the saved request `login` first, and its own script can say `# After: token = body.access_token`. A value that a script sets is kept for the next time, in the secret file of your environment.
-
-A line that starts with `#` after the colon is a note to yourself.
+`run("login")` sends the saved request `login` first, and its own script can say `env.token = response.json().access_token`. A value that a script puts into `env` is kept for the next time, in the secret file of your environment.
 
 | Write | To |
 |---|---|
-| `name = body.items[0].id` | keep a value; also `status`, `time`, `header("etag")`, `request.body` |
-| `if status == 401: run login` | do something only then |
-| `header X-Sign = hmac(key, request.body)` | send a header that has to be worked out |
-| `expect body.total > 0` | check something; `curlew test` counts it |
-| `say body.message` | show it |
+| `env.name = value` | keep a value for `{{name}}`; `env.name` reads it, `delete env.name` empties it |
+| `response.json()`, `.status`, `.time`, `.headers.get("etag")` | look at the answer |
+| `await run("login")` | send a saved request and get its answer; it fails from status 400 on |
+| `request.headers.set("X-Sign", hmac(env.key, request.body))` | send a header that has to be worked out; `request.url`, `.body` and `.method` can be changed, too |
+| `test("name", () => ...)` | check something; `curlew test` counts it. `expect(x).toBe(1)` and `expect(x).to.equal(1)` both work in it |
+| `console.log(value)` | show it |
 
-There are functions such as `uuid()`, `now()`, `iso()`, `random(1, 6)`, `base64()`, `sha256()`, `hmac()`, `jwt(token)` and `expired(token)`. The window lists them as you type. A script can't read files, start programs or loop.
+There are `expired(token)`, `jwt(token)`, `uuid()`, `random(1, 6)`, `base64()`, `sha256()`, `md5()` and `hmac(key, text)`. The window lists them as you type, together with what is in the last answer, and tells you the line of a mistake. **[More examples](docs/SCRIPTS.md)**
+
+**From Postman?** `pm.environment`, `pm.response`, `pm.test`, `pm.expect` and `pm.request` work, and the scripts of a request come along when you import a collection.
+
+[QuickJS](https://bellard.org/quickjs/) runs the scripts. They can't read files, start programs or open connections of their own, and one that works for more than 5 seconds is stopped.
 
 ### Sign in with OAuth 2
 
@@ -377,7 +381,7 @@ curlew import recording.har           # what a browser recorded
 curlew export users > users.postman_collection.json
 ```
 
-The requests go into a folder of their own and their variables into an environment. Curlew names what it had to leave out, such as scripts. Keys and cookies in a recording become variables, so they don't end up in your Git history.
+The requests go into a folder of their own and their variables into an environment. Scripts of requests come along; those of folders and whole collections are named as left out. Keys and cookies in a recording become variables, so they don't end up in your Git history.
 
 ## From and to cURL
 
@@ -482,7 +486,7 @@ python3 bench/run.py ./curlew --quick
 | `src/items.blood` | `key=value` items |
 | `src/batch.blood` | Whole folders at once, `curlew test` and its report |
 | `src/checks.blood` | What a request expects of its answer |
-| `src/script.blood`, `src/flow.blood` | Scripts, and requests that run others first |
+| `src/script.blood`, `src/js`, `src/flow.blood` | Scripts with QuickJS, and requests that run others first |
 | `src/oauth.blood`, `src/cookies.blood` | OAuth 2, cookies |
 | `src/compare.blood`, `src/repeat.blood` | `curlew diff`, `--repeat` |
 | `src/upload.blood` | Files in a request |

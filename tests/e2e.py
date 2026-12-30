@@ -204,8 +204,8 @@ class Commands(Base):
         def put(name, text):
             os.makedirs(os.path.dirname(f"{self.home}/requests/{name}"), exist_ok=True)
             with open(f"{self.home}/requests/{name}.req", "w") as f: f.write(text)
-        put("auth/log in", f'POST {self.at}/login\n# After: token = body.data.token\n\n{{"user": "ada"}}\n')
-        put("me", f'GET {self.at}/echo\nAuthorization: Bearer {{{{token}}}}\n# Before: if expired(token): run auth/log in\n# Before: header X-Sign = hmac(token, "a")\n# After: expect body.headers["x-sign"] == hmac(token, "a")\n# After: say "hello " + body.method\n')
+        put("auth/log in", f'POST {self.at}/login\n# After: env.token = response.json().data.token\n\n{{"user": "ada"}}\n')
+        put("me", f'GET {self.at}/echo\nAuthorization: Bearer {{{{token}}}}\n# Before: if (expired(env.token)) {{\n# Before:   await run("auth/log in")\n# Before: }}\n# Before: request.headers.set("X-Sign", hmac(env.token, "a"))\n# After: const got = response.json()\n# After: test("is signed", () => expect(got.headers["x-sign"]).to.equal(hmac(env.token, "a")))\n# After: console.log("hello", got.method)\n')
         first = self.run_it("run", "me")
         token = json.loads(first.stdout)["headers"]["authorization"]
         self.assertRegex(token, "Bearer t[0-9]+")
@@ -218,12 +218,15 @@ class Commands(Base):
         self.assertNotEqual(self.echo("run", "me", "-e", "dev")["headers"]["authorization"], token)
         with open(self.home + "/env/dev.secret.env") as f: self.assertIn("token = t", f.read())
         # In a folder they go one after the other, in the order of the list
-        put("f/b", f"GET {self.at}/echo?made\n# After: made = body.path\n")
-        put("f/a", f"GET {self.at}/echo?a\n# After: expect made contains \"made\"\n")
+        put("f/b", f"GET {self.at}/echo?made\n# After: env.made = response.json().path\n")
+        put("f/a", f"GET {self.at}/echo?a\n# After: test(\"made\", () => env.made.includes(\"made\"))\n")
         with open(self.home + "/order", "w") as f: f.write("f/b\nf/a\n")
         self.assertIn(b"2 of 2 good", self.run_it("run", "f/").stdout)
-        self.assertIn(b"in the script line: x = body.none", self.run_it(*self.with_line(put, "x = body.none"), code=1).stderr)
-        self.assertIn(b"Not as expected: status == 201", self.run_it(*self.with_line(put, "expect status == 201"), code=1).stderr)
+        self.assertIn(b"the script stopped, line 1: x would be undefined", self.run_it(*self.with_line(put, "env.x = response.json().none"), code=1).stderr)
+        self.assertIn(b"Not as expected: is made", self.run_it(*self.with_line(put, 'test("is made", () => response.status === 201)'), code=1).stderr)
+        self.assertIn(b"ran for 5 seconds", self.run_it(*self.with_line(put, "while (true) {}"), code=1).stderr)
+        self.assertIn(b"memory", self.run_it(*self.with_line(put, "let a = []; while (true) a.push(new Array(1e6).fill(1))"), code=1).stderr)
+        self.run_it(*self.with_line(put, "const f = () => f(); f()"), code=1)
 
     def oauth(self, way, more=""):
         with open(self.home + "/requests/me.req", "w") as f: f.write(f"GET http://127.0.0.1{self.at}/echo\n# OAuth: {way}\n# OAuth-Server: http://127.0.0.1{self.at}/id\n# OAuth-Client: me\n# OAuth-Scope: a b\n{more}")
@@ -914,15 +917,17 @@ class Window(Base):
         s = self.window()
         s.type(f"127.0.0.1{self.at}/echo")
         s.press("Alt", "k")
-        s.type("who = body.path\n")
+        s.type("env.who = response.json().path\n")
         s.press("Alt", "k")
-        s.type("run lo")
+        s.type("run")
+        s.press("Tab")
+        s.type("lo")
         s.press("Tab")
         s.press("Ctrl", "Enter")
         self.wait_for(lambda: "who = /echo" in open(self.home + "/values.env").read(), "the value in the file")
         s.press("Ctrl", "Shift", "s")
         s.type("made\n")
-        self.wait_for(lambda: self.saved("made") == f"GET 127.0.0.1{self.at}/echo\n# After: who = body.path\n# After: run login\n", "the script in the file")
+        self.wait_for(lambda: self.saved("made") == f"GET 127.0.0.1{self.at}/echo\n# After: env.who = response.json().path\n# After: await run(\"login\")\n", "the script in the file")
 
     def test_window_makes_an_environment_and_uses_it(self):
         s = self.window()

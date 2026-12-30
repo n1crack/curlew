@@ -26,6 +26,7 @@ pub struct Tab {
     half: Option<bool> = Option.None
     /// How far its text and its table are scrolled.
     sheet_top: u64 = 0, grid_top: u64 = 0,
+    ran: Vec<(Ran, str)> = [],
 }
 
 priv const STRIP: i64 = 36
@@ -53,7 +54,7 @@ priv fn App.stash(mut a: App) {
     let t = Tab {
         name: a.name.clone(), saved: a.saved.clone(), method: a.method.clone(), line: a.line.clone(), sheet: a.sheet.clone(), first: a.first.clone(),
         place: a.place.clone(), wish: a.wish.clone(), part: a.part, state: a.state.clone(), answer: a.answer.pack(), started: a.started, bare: a.bare, past: a.past.clone(),
-        top: a.top, sent: a.sent.clone(), job: a.job, edited: a.edited(), changed: a.changed(), passing: a.passing, pane: a.pane, half: a.half, sheet_top: a.sheet_top, grid_top: a.grid_top,
+        top: a.top, sent: a.sent.clone(), job: a.job, edited: a.edited(), changed: a.changed(), passing: a.passing, pane: a.pane, half: a.half, sheet_top: a.sheet_top, grid_top: a.grid_top, ran: a.ran.clone(),
     }
     if a.tabs.is_empty() { a.tabs.push(t) } else { a.tabs[a.tab] = t }
 }
@@ -90,6 +91,7 @@ priv fn App.unstash(mut a: App, i: u64) {
     a.leaving = false
     a.no_hints()
     a.sheet_top = t.sheet_top
+    a.ran = t.ran.clone()
     a.part = .Line
     a.fresh()
     a.grid_top = std.num.min(t.grid_top, a.places().len() - std.num.min(a.places().len(), a.grid_room()))

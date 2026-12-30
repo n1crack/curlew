@@ -31,7 +31,8 @@ pub fn App.open_pane(mut a: App, pane: u64) {
     if pane == BODY { return a.focus(.Sheet) }
     if pane == SCRIPT { return a.code_go(if a.code_kept(0).is_empty() || !a.code_kept(1).is_empty() { 1 } else { 0 }) }
     let all = a.places()
-    if all.is_empty() { return a.focus(.Line) }
+    // Without a sign-in there is nothing to type in
+    if all.is_empty() { return a.rest() }
     a.grid_go(all[0].part, all[0].at, pane == SIGN_IN)
 }
 
@@ -48,35 +49,21 @@ pub fn App.pane_note(a: App, pane: u64) -> str {
     let pairs = read_pairs(a.address(), a.request_text())
     if pane == SIGN_IN { return if auth_of(pairs) == 0 { "" } else { a.auth_label().0 } }
     if pane == BODY { return if heads.1.trim().is_empty() { "" } else { type_name(heads.0, heads.1) } }
-    let n = [1u64 for p in pairs if p.on && (pane != SCRIPT || !(p.value.is_empty() || p.value.starts_with("#"))) && p.part == (if pane == PARAMS { QUERY } else if pane == SCRIPT { STEPS } else { HEADS })].len()
+    let n = [1u64 for p in pairs if p.on && (pane != SCRIPT || !(p.value.trim().is_empty() || p.value.trim().starts_with("//"))) && p.part == (if pane == PARAMS { QUERY } else if pane == SCRIPT { STEPS } else { HEADS })].len()
     if n == 0 { "" } else { "$n" }
 }
 
-/// The notes of the parts. Where they would reach the button for the text, the last ones are left out first.
-pub fn App.pane_notes(a: App) -> Vec<str> {
-    let all = [a.pane_note(i) for i in 0..PANES.len()]
-    let room = a.view_button().x - a.seen().card.x - 327
-    for i in 0..all.len() {
-        if all[i].is_empty() { continue }
-        room -= 5 + std.text.char_count(all[i]).to_i64() * 7
-        if room < 0 { all[i] = "" }
-    }
-    all
-}
-
-/// The tabs over the parts, each as wide as its word and its note.
+/// The tabs over the parts. What is in them never moves them: a note stands in the space before the next word.
 pub fn App.pane_tabs(a: App) -> Vec<Rect> {
     let r = a.seen().card
     let words: [i64; 5] = [51, 57, 32, 35, 38]
     if !a.grid || r.is_empty() || a.page != .Request { return [Rect {}, Rect {}, Rect {}, Rect {}, Rect {}] }
+    let more = std.num.clamp((a.view_button().x - r.x - 327) / 5, 0, 6)
     let x = r.x + 6
     let out: Vec<Rect> = []
-    let notes = a.pane_notes()
-    for i in 0..words.len() {
-        let note = std.text.char_count(notes[i]).to_i64()
-        let w = words[i] + 20 + if note > 0 { 5 + note * 7 } else { 0 }
-        out.push(rect(x, r.y + 1, w, 35))
-        x += w
+    for word in words {
+        out.push(rect(x, r.y + 1, word + 20 + more, 35))
+        x += word + 20 + more
     }
     out
 }

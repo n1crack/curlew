@@ -1,7 +1,7 @@
 /// The program: picks the command and runs it.
 namespace curlew
 
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.6.0"
 
 /// The body that `-d` gives. A file that isn't text stays a file, and is only named.
 priv fn read_data(mut r: curlew.request.Request, s: curlew.store.Store, d: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { curlew.request.Problem } {
@@ -122,7 +122,7 @@ priv fn wrap_up(s: curlew.store.Store, l: curlew.cli.Line, t: curlew.flow.Trip) 
 }
 
 /// Sends the request, or saves or prints it when the options say so.
-priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request) -> u8 needs { curlew.ws.Wire, std.sys.Random, std.tasks.Tasks, std.sys.Process, http.Client, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { curlew.request.Problem, std.sys.IoError } {
+priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request) -> u8 needs { curlew.ws.Wire, curlew.script.Engine, std.sys.Random, std.tasks.Tasks, std.sys.Process, http.Client, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { curlew.request.Problem, std.sys.IoError } {
     if !l.save.is_empty() {
         s.save(l.save, r)?
         std.sys.Stdio.eprintln("Saved ${l.save}")
@@ -151,7 +151,7 @@ priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request)
     let tty = std.sys.Stdio.is_tty(1)
     let picks = r.header(curlew.pick.LINE).is_some() && !l.readable && !l.links && !l.include
     // Redirects and the status line need the whole answer first; a plain pipe doesn't
-    let scripted = !curlew.script.lines(r, curlew.script.AFTER).is_empty()
+    let scripted = !curlew.script.code(r, curlew.script.AFTER).is_empty()
     let streams = !scripted && !l.follow && !l.include && !tty && !l.readable && !l.links && !picks
     let view = curlew.output.View { tty, head: l.include || (tty && !l.body), readable: l.readable, links: l.links }
     let o = curlew.send.Options { live: true, ..options_of(l) }
@@ -162,7 +162,7 @@ priv fn go(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request)
     } } })? }
     if trouble is .Some(e) { fail e.clone() }
     let trouble: Option<curlew.request.Problem> = Option.None
-    trip.finish(s, a, options_of(l)) catch { e => trouble = .Some(e.clone()) }
+    trip.finish(s, a, options_of(l)) catch { curlew.request.Problem { text } => trouble = .Some(curlew.request.problem("the script stopped, $text")) }
     let fine = wrap_up(s, l, trip)?
     if picks && a.status < 400 && curlew.pick.of(r, trip.vars, a)? is .Some(data) {
         if data.is_empty() { std.sys.Stdio.eprintln("curlew: Nothing in the answer is like ${r.header(curlew.pick.LINE) ?? ""}") } else {
@@ -197,7 +197,7 @@ priv fn listen(said: std.sync.Channel<str>) needs { std.sys.Stdio } {
 }
 
 /// A conversation over a WebSocket: what is typed goes out, and what comes in is written.
-priv fn chat(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request, ready: curlew.request.Request) -> u8 needs { curlew.ws.Wire, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn chat(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Request, ready: curlew.request.Request) -> u8 needs { curlew.ws.Wire, curlew.script.Engine, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let (tty, typed) = (std.sys.Stdio.is_tty(1), std.sys.Stdio.is_tty(0))
     let said: std.sync.Channel<str> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move said)
@@ -248,7 +248,7 @@ priv fn chat(s: curlew.store.Store, l: curlew.cli.Line, r: curlew.request.Reques
 }
 
 /// One of the two that are compared: an address, or a saved request that can name its environment after an `@`.
-priv fn one_side(s: curlew.store.Store, l: curlew.cli.Line, word: str) -> curlew.send.Answer needs { curlew.ws.Wire, std.sys.Random, http.Client, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { curlew.request.Problem } {
+priv fn one_side(s: curlew.store.Store, l: curlew.cli.Line, word: str) -> curlew.send.Answer needs { curlew.ws.Wire, curlew.script.Engine, std.sys.Random, http.Client, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { curlew.request.Problem } {
     let line = curlew.cli.Line { words: [word.clone()], ..l.clone() }
     let names = s.names()
     let at = word.rfind("@") ?? word.len()
@@ -264,7 +264,7 @@ priv fn one_side(s: curlew.store.Store, l: curlew.cli.Line, word: str) -> curlew
     a
 }
 
-fn act(l: curlew.cli.Line) -> u8 needs { curlew.ws.Wire, std.sys.Random, std.tasks.Tasks, std.sys.Process, http.Client, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { curlew.request.Problem, std.sys.IoError } {
+fn act(l: curlew.cli.Line) -> u8 needs { curlew.ws.Wire, curlew.script.Engine, std.sys.Random, std.tasks.Tasks, std.sys.Process, http.Client, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { curlew.request.Problem, std.sys.IoError } {
     if l.version {
         std.sys.Stdio.write_out("curlew $VERSION\n")?
         return 0
@@ -338,7 +338,7 @@ fn act(l: curlew.cli.Line) -> u8 needs { curlew.ws.Wire, std.sys.Random, std.tas
 }
 
 /// The window needs a display and tasks, which no other command does.
-fn start(l: curlew.cli.Line) -> u8 needs { curlew.ws.Wire, std.sys.Random, std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, curlew.window.Inotify, curlew.window.Mac, curlew.window.Win } fails { curlew.request.Problem, std.sys.IoError } {
+fn start(l: curlew.cli.Line) -> u8 needs { curlew.ws.Wire, curlew.script.Engine, std.sys.Random, std.sys.Process, http.Client, http.ClientReactorCtrl, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc, curlew.window.Inotify, curlew.window.Mac, curlew.window.Win } fails { curlew.request.Problem, std.sys.IoError } {
     if l.words.is_empty() && curlew.window.from_desktop() {
         curlew.window.open(curlew.store.open(), "", "", options_of(l))?
         return 0
@@ -393,6 +393,7 @@ pub fn main() -> u8 {
         std.sys.Host,
         std.os.Libc,
         curlew.window.Inotify,
+        curlew.script.Engine,
         curlew.window.Mac,
         curlew.window.Win,
         std.tasks.PoolTasks,
@@ -417,14 +418,14 @@ pub fn main() -> u8 {
 
 // ---------------------------------------------------------------- tests
 
-priv fn ran(args: Vec<str>) -> str needs { curlew.ws.Wire, std.sys.Random, std.tasks.Tasks, std.sys.Process, http.Client, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { curlew.request.Problem, std.sys.IoError, std.Malformed } {
+priv fn ran(args: Vec<str>) -> str needs { curlew.ws.Wire, curlew.script.Engine, std.sys.Random, std.tasks.Tasks, std.sys.Process, http.Client, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { curlew.request.Problem, std.sys.IoError, std.Malformed } {
     std.sys.Stdio.Capture.clear_stdout()
     let _ = act(curlew.cli.read(args)?)?
     std.sys.Stdio.Capture.stdout_text()?
 }
 
 test "save, list, run and history work together" {
-    provide { curlew.ws.Echo, std.sys.Random.Live, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, curlew.script.Engine, std.sys.Random.Live, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
         std.sys.Env.Test.set("CURLEW_HOME", "/c")
         http.ClientStubCtrl.on_post("/users", 201, "{\"ok\":true}")
         let _ = ran(["{{host}}/users", "name=Ada", "--save", "users/add"])?
@@ -437,7 +438,7 @@ test "save, list, run and history work together" {
 }
 
 test "the method follows the body unless it's given" {
-    provide { curlew.ws.Echo, std.sys.Random.Live, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, curlew.script.Engine, std.sys.Random.Live, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
         std.sys.Env.Test.set("CURLEW_HOME", "/c")
         assert !ran(["x.dev", "--curl"])?.contains("-X")
         assert ran(["put", "x.dev", "a=1", "--curl"])?.contains("-X PUT")
@@ -447,7 +448,7 @@ test "the method follows the body unless it's given" {
 }
 
 test "a body can come from a file or stdin" {
-    provide { curlew.ws.Echo, std.sys.Random.Live, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, curlew.script.Engine, std.sys.Random.Live, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
         std.sys.Env.Test.set("CURLEW_HOME", "/c")
         std.sys.Fs.write_atomic("/b.json", std.bytes.of_str("{\"from\":\"file\"}"))?
         assert ran(["x.dev", "-d", "@/b.json", "--curl"])?.contains("\"file\"")
@@ -459,7 +460,7 @@ test "a body can come from a file or stdin" {
 }
 
 test "commands say what's missing" {
-    provide { curlew.ws.Echo, std.sys.Random.Live, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
+    provide { curlew.ws.Echo, curlew.script.Engine, std.sys.Random.Live, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Env.Test, http.Client.Stub(.empty()) } {
         std.sys.Env.Test.set("CURLEW_HOME", "/c")
         assert ran(["list"])?.contains("Nothing saved yet")
         assert ran([])?.contains("Usage")

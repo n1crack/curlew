@@ -208,7 +208,7 @@ pub fn value_at(text: str, at: u64) -> Option<(str, str)> {
     .Some((name, value))
 }
 
-/// How a script gets to the value at `at` in a JSON text: `body.items[0].id`. Nothing when it's not JSON there.
+/// How a script gets to the value at `at` in a JSON text: `response.json().items[0].id`. Nothing when it's not JSON there.
 pub fn path_at(text: str, at: u64) -> str {
     // Each level is the name or the place that was read last, and whether it's a list
     let names: Vec<str> = []
@@ -240,7 +240,7 @@ pub fn path_at(text: str, at: u64) -> str {
         i += 1
     }
     if names.is_empty() { return "" }
-    let out = "body"
+    let out = "response.json()"
     for n in 0..names.len() {
         if names[n].is_empty() { continue }
         out.push(if lists[n] { "[${names[n]}]" } else if curlew.script.is_word(names[n]) { ".${names[n]}" } else { "[${std.json.encode(names[n])}]" })
@@ -250,7 +250,7 @@ pub fn path_at(text: str, at: u64) -> str {
 
 test "a value knows how a script gets to it" {
     let text = tidy("{\"a\":[1,{\"b c\":\"x, y\",\"d\":[[2,3]]}],\"e\":{\"f\":true},\"g\":0}")
-    for (what, path) in [("1,", "body.a[0]"), ("x, y", "body.a[1][\"b c\"]"), ("3", "body.a[1].d[0][1]"), ("true", "body.e.f"), ("g", "body.g"), ("0", "body.g")] {
+    for (what, path) in [("1,", "response.json().a[0]"), ("x, y", "response.json().a[1][\"b c\"]"), ("3", "response.json().a[1].d[0][1]"), ("true", "response.json().e.f"), ("g", "response.json().g"), ("0", "response.json().g")] {
         assert path_at(text, text.find(what)?) == path
     }
     assert path_at("hello", 2).is_empty()

@@ -44,6 +44,7 @@ pack() {
     cp "$work/curlew-$1" "$folder/curlew"
     cp LICENSE docs/assets/icon.svg "$folder/"
     cp tools/fonts/*-OFL.txt "$folder/licenses/"
+    cp src/js/quickjs/LICENSE "$folder/licenses/quickjs.txt"
     cp "$work/x86_64/usr/share/doc/musl-dev/copyright" "$folder/licenses/musl.txt"
     blood=$HOME/.blood/toolchains/v$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
     cp "$blood/LICENSE" "$folder/licenses/blood.txt"
