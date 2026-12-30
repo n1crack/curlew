@@ -135,7 +135,8 @@ pub fn App.shot_done(mut a: App, i: u64, status: u64, ms: u64, problem: str, che
     a.feed_sweep()
     let last = a.sweep.count == a.sweep.shots.len()
     if last { a.sweep.ended = std.num.max(a.now, a.sweep.started) }
-    a.touch_all()
+    // Only the box changes, and it never gets smaller
+    a.touch(a.sweep_box())
     last
 }
 

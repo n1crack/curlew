@@ -429,7 +429,7 @@ priv fn App.draw_tabs(a: App, mut c: Canvas, t: Theme) {
         let room = r.x + r.w - (if edited || over || here { 28 } else { 9 }) - x
         // Slanted while it only passes
         c.slant = a.is_passing(i)
-        let _ = c.text(.Text, x, r.y + 5, if name.contains("/") { c.cut_front(.Text, name, room) } else { c.cut(.Text, name, room) }, if here { t.text } else { t.muted })
+        let _ = c.text(.Text, x, r.y + 5, if name.contains("/") && !name.contains("?") { c.cut_front(.Text, name, room) } else { c.cut(.Text, name, room) }, if here { t.text } else { t.muted })
         c.slant = false
         let b = rect(r.x + r.w - 25, r.y + 4, 22, 22)
         // The dot is where the cross comes when the pointer does
@@ -659,7 +659,7 @@ priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
             }
             let text = if p.at == NEW { "" } else { c.cut(.Mono, if in_value { if p.part == OAUTH && (a.pairs[p.at].name == "Secret" || a.pairs[p.at].name == "Password") && !a.pairs[p.at].value.contains("{{") { dots(a.pairs[p.at].value) } else { a.pairs[p.at].value } } else if p.part == OAUTH { oauth_label(a.pairs, a.pairs[p.at].name).0 } else { a.pairs[p.at].name }, at.w - 14) }
             if text.is_empty() {
-                if !in_value || p.at != NEW || here { let _ = c.text(.Mono, at.x + 10, at.y + 8, c.cut(.Mono, hint, at.w - 14), t.muted) }
+                if !in_value || p.at != NEW || here { let _ = c.text(.Mono, at.x + 10, at.y + 8, c.cut(.Mono, hint, (if p.at == NEW && !here && !in_value { r.w + v.w } else { at.w }) - 14), t.muted) }
                 continue
             }
             let on = a.pairs[p.at].on
@@ -667,8 +667,16 @@ priv fn App.draw_grid(a: App, mut c: Canvas, t: Theme, l: Layout) {
         }
     }
     if a.pane == SIGN_IN { a.draw_sign_note(mut c, t, g.y + GRID_TOP + (all.len() - a.grid_top).to_i64() * GRID_ROW) }
+    scroll_mark(mut c, t, rect(g.x, g.y + GRID_TOP, g.w - 2, g.h - GRID_TOP), a.grid_top, a.grid_room(), all.len())
     c.clip = old
     a.draw_sign(mut c, t)
+}
+
+/// How far a table is scrolled, at its right edge, when not all of it shows.
+pub fn scroll_mark(mut c: Canvas, t: Theme, r: Rect, from: u64, room: u64, all: u64) {
+    if all <= room || r.h < 24 { return }
+    let size = std.num.max(r.h * room.to_i64() / all.to_i64(), 16)
+    c.round(rect(r.x + r.w - 7, r.y + (r.h - size) * std.num.min(from, all - room).to_i64() / (all - room).to_i64(), 3, size), 1, t.muted)
 }
 
 priv fn dots(s: str) -> str { "•".repeat(std.num.min(s.len(), 12)) }
@@ -815,13 +823,15 @@ priv fn App.draw_body(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let cols = a.body_cols()
     let from = std.num.min(a.mark, a.mark_end)
     let to = std.num.max(a.mark, a.mark_end)
+    // Its lines are neither those of one answer nor of the other
+    let changes = a.view_now() == 6
     for i in a.top..a.starts.len() {
         let y = b.y + 8 + (i - a.top).to_i64() * ROW
         if y + ROW > b.y + b.h { break }
         let (start, end) = a.row(i)
         let number = a.number(i)
         let is_head = number < a.head_rows
-        if !is_head && a.is_first(i) {
+        if !is_head && !changes && a.is_first(i) {
             let n = "${number - a.head_rows + 1}"
             let _ = c.text(.Mono, b.x + g - 14 - n.len().to_i64() * CELL, y, n, t.muted)
         }
@@ -1028,7 +1038,7 @@ priv fn App.draw_list(a: App, mut c: Canvas, t: Theme) {
         let go = a.box_button(true)
         let ready = !l.query.text.trim().is_empty()
         c.round(go, 4, if !ready { t.select } else if a.hover == .Accept { t.bright } else { t.accent })
-        let word = if l.ask == .NewVar { "Save" } else if l.ask == .NewMethod { "Use" } else { "Create" }
+        let word = if l.ask == .NewVar { if a.var_env == a.env && a.values.find_index({ v => v.0 == l.query.text.trim() }).is_some() { "Replace" } else { "Save" } } else if l.ask == .NewMethod { "Use" } else { "Create" }
         let _ = c.text(.Text, go.x + (go.w - c.width(.Text, word)) / 2, go.y + 3, word, if ready { t.ink } else { t.muted })
         return
     }
@@ -1213,6 +1223,8 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
     let over = s.ended > 0
     let title = if s.same.is_some() { if s.started == 0 { "Repeat ${s.folder}" } else if over && bad.is_empty() { "$total answers in ${quick((s.ended - s.started) / 1_000_000)}" } else if over { "${bad.len()} of $total went wrong" } else { "Repeating" } } else if s.started == 0 { "Send ${if s.folder.is_empty() { "everything" } else { "all in ${s.folder}" }}" } else if !over { "Sending" } else { "${total - bad.len()} of $total good in ${quick((s.ended - s.started) / 1_000_000)}" }
     let note = if s.started == 0 && s.same.is_some() { if a.env.is_empty() { "no environment" } else { "with ${a.env}" } } else if s.started == 0 { "$total requests, ${if a.env.is_empty() { "no environment" } else { "with ${a.env}" }}" } else { "${s.count * 100 / total}%" }
+    // Full says nothing once it is over
+    if over { note = "" }
     let nw = c.width(.Mono, note)
     let _ = c.text(.Bold, b.x + 16, b.y + 13, c.cut(.Bold, title, b.w - nw - 48), if over && !bad.is_empty() { t.red } else { t.text })
     let _ = c.text(.Mono, b.x + b.w - 16 - nw, b.y + 12, note, t.muted)
@@ -1252,7 +1264,7 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
             let on = a.hover == .Sweep(SWEEP_TIMES + i)
             // Only what changes nothing invites
             let safe = is_safe(one.method)
-            button(mut c, t, r, if s.started == 0 { "${TIMES[i]} times" } else { "${TIMES[i]} more" }, false, on, false)
+            button(mut c, t, r, if s.started == 0 { "${TIMES[i]} times" } else { "${TIMES[i]} again" }, false, on, false)
             if safe && i == 1 && s.started == 0 { c.outline(r, 4, 1, t.accent) }
         }
     }
@@ -1267,7 +1279,7 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
     }
     if a.hover is .Sweep(n) && n >= SWEEP_CELL && n - SWEEP_CELL < total {
         let one = curlew.batch.Shot { ..s.shots[n - SWEEP_CELL].clone() }
-        let _ = c.text(.Small, b.x + 98, b.y + b.h - 34, c.cut(.Small, "${one.name}${if one.status > 0 { "  ${one.status}  ${quick(one.ms)}" } else { "" }}", b.w - 98 - if go.is_empty() { 16 } else { 134 } - safe.w), t.muted)
+        let _ = c.text(.Small, b.x + 98, b.y + b.h - 34, c.cut(.Small, "${one.name}${if one.status > 0 { "  ${one.status}  ${quick(one.ms)}" } else { "" }}", (if !a.sweep_button(SWEEP_TIMES).is_empty() { a.sweep_button(SWEEP_TIMES).x - 12 } else if !go.is_empty() { go.x - 12 } else { b.x + b.w - 16 }) - safe.w - b.x - 98), t.muted)
     }
 }
 

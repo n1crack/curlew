@@ -50,12 +50,6 @@ priv fn App.oauth_plan(a: App) -> curlew.oauth.Plan fails { curlew.request.Probl
     curlew.oauth.plan(request_of(a.method, a.address(), a.request_text())?, vars)?
 }
 
-priv fn App.oauth_token(a: App) -> Option<curlew.oauth.Token> {
-    let p = a.oauth_plan() catch { curlew.request.Problem { .. } => return .None }
-    let key = p.key()
-    if a.tokens.find_index({ t => t.key == key }) is .Some(i) { .Some(a.tokens[i].clone()) } else { .None }
-}
-
 /// The button beside the way, and what it says.
 pub fn App.sign_button(a: App) -> Rect {
     let r = a.seen().card
@@ -63,32 +57,42 @@ pub fn App.sign_button(a: App) -> Rect {
     rect(r.x + r.w - 98, r.y + 41, 86, 24)
 }
 
-priv fn App.sign_word(a: App) -> str {
+/// Whether somebody signs in for this request now, and the token it has.
+priv fn App.sign_now(a: App) -> (bool, Option<curlew.oauth.Token>) {
+    let p = a.oauth_plan() catch { curlew.request.Problem { .. } => return (false, .None) }
+    let key = p.key()
+    (a.signing && a.sign_for == key, if a.tokens.find_index({ t => t.key == key }) is .Some(i) { .Some(a.tokens[i].clone()) } else { .None })
+}
+
+priv fn App.sign_word(a: App, now: (bool, Option<curlew.oauth.Token>)) -> str {
     let alone = oauth_kind(a.pairs) >= OAUTHS + 2
-    if a.signing { "Cancel" } else if a.oauth_token().is_some() { if alone { "Forget it" } else { "Sign out" } } else if alone { "Get a token" } else { "Sign in" }
+    if now.0 { "Cancel" } else if now.1.is_some() { if alone { "Forget it" } else { "Sign out" } } else if alone { "Get a token" } else { "Sign in" }
 }
 
 /// How the token is, in a few words.
-priv fn App.token_state(a: App) -> str {
-    if a.signing { return "Waiting…" }
-    let .Some(t) = a.oauth_token() else { return if oauth_kind(a.pairs) >= OAUTHS + 2 { "Comes by itself" } else { "Not signed in" } }
+priv fn App.token_state(a: App, now: (bool, Option<curlew.oauth.Token>)) -> str {
+    if now.0 { return "Waiting…" }
+    let .Some(t) = now.1 else { return if oauth_kind(a.pairs) >= OAUTHS + 2 { "Comes by itself" } else { "Not signed in" } }
     let left = t.until - a.wall / 1_000_000_000
-    if t.until == 0 { "Signed in" } else if left <= 30 { if t.refresh.is_empty() && oauth_kind(a.pairs) < OAUTHS + 2 { "It's over" } else { "Renews by itself" } } else if left < 3600 { "${std.num.max(left / 60, 1)} min left" } else if left < 172_800 { "${left / 3600} h left" } else { "${left / 86_400} days left" }
+    if t.until == 0 { "Signed in" } else if left <= 30 { if t.refresh.is_empty() && oauth_kind(a.pairs) < OAUTHS + 2 { "It's over" } else { "Renews by itself" } } else if left < 3600 { "${std.num.max(left / 60, 1)} min left" } else if left < 172_800 { "${(left + 1800) / 3600} h left" } else { "${left / 86_400} days left" }
 }
 
 /// Signs in, gives up, or signs out again: what the button says.
 pub fn App.sign(mut a: App) {
+    let here = a.sign_now().0
     if a.signing {
         a.signing = false
         a.sign_note = ""
         a.effects.push(.StopSignIn)
+        if !here { a.say("Another sign-in was still open, and is stopped. Press again to sign in here") }
         return a.touch_all()
     }
     if a.grid { a.sync() }
     let p = a.oauth_plan() catch { curlew.request.Problem { text } => return a.say(text) }
-    if a.oauth_token().is_some() { a.effects.push(.SignOut(p)) } else {
+    if a.sign_now().1.is_some() { a.effects.push(.SignOut(p)) } else {
         a.signing = true
         a.sign_note = ""
+        a.sign_for = p.key()
         a.effects.push(.SignIn(p))
     }
     a.touch_all()
@@ -117,11 +121,12 @@ pub fn App.to_sign_in(mut a: App, problem: str) {
 pub fn App.draw_sign(a: App, mut c: Canvas, t: Theme) {
     let b = a.sign_button()
     if b.is_empty() { return }
-    let main = !a.signing && a.oauth_token().is_none()
+    let now = a.sign_now()
+    let main = !now.0 && now.1.is_none()
     c.round(b, 5, if main { if a.hover == .SignIn { t.focus } else { t.accent } } else if a.hover == .SignIn { t.select } else { t.side })
-    let word = a.sign_word()
+    let word = a.sign_word(now)
     let _ = c.text(.Small, b.x + (b.w - c.width(.Small, word)) / 2, b.y + 4, word, if main { t.ink } else { t.text })
-    let state = a.token_state()
+    let state = a.token_state(now)
     let w = c.width(.Small, state)
     if b.x - 12 - w > a.seen().card.x + 126 { let _ = c.text(.Small, b.x - 12 - w, b.y + 4, state, t.muted) }
 }
@@ -130,9 +135,13 @@ pub fn App.draw_sign(a: App, mut c: Canvas, t: Theme) {
 pub fn App.draw_sign_note(a: App, mut c: Canvas, t: Theme, below: i64) {
     if a.sign_note.is_empty() || a.sign_button().is_empty() { return }
     let g = a.layout().grid
-    let y = below + 12
-    for line in wrap(c, .Text, a.sign_note, g.w - 40) {
-        if y + 20 > g.y + g.h { return }
+    if (try a.oauth_plan()) is .Ok(p) && p.key() != a.sign_for { return }
+    let lines = wrap(c, .Text, a.sign_note, g.w - 40)
+    let high = lines.len().to_i64() * 21
+    // It lies over the last rows when there is no room below them
+    let y = std.num.max(std.num.min(below + 12, g.y + g.h - high - 6), g.y)
+    if y < below { c.fill(rect(g.x + 2, y - 6, g.w - 4, g.y + g.h - y + 6), t.paper) }
+    for line in lines {
         let _ = c.text(.Text, g.x + 20, y, c.cut(.Text, line, g.w - 40), t.text)
         y += 21
     }
@@ -154,15 +163,19 @@ test "the ways to sign in with OAuth 2 are rows, and only what is said is writte
     a.put("# OAuth: client\n# OAuth-Server: https://id.x.dev\n# OAuth-Client: {{me}}\n# OAuth-Authorize: https://id.x.dev/a\nAccept: b")
     a.values = [("me", "7", true)]
     a.fresh()
-    assert a.token_state() == "Comes by itself" && a.sign_word() == "Get a token"
+    assert a.token_state(a.sign_now()) == "Comes by itself" && a.sign_word(a.sign_now()) == "Get a token"
     let b = a.sign_button()
     assert a.zone(b.x + 4, b.y + 4) == .SignIn
     a.effects.clear()
     a.pressed(b.x + 4, b.y + 4, 1, Mods {})
     assert a.signing && a.effects.find_index({ e => e is .SignIn(p) && p.client == "7" }).is_some()
+    // Another request doesn't wait
+    assert a.sign_word(a.sign_now()) == "Cancel"
+    a.sign_for = "another"
+    assert a.sign_word(a.sign_now()) == "Get a token"
     a.signed("")
     a.tokens = [curlew.oauth.Token { key: a.oauth_plan()?.key(), access: "t", until: a.wall / 1_000_000_000 + 600 }]
-    assert a.sign_word() == "Forget it" && a.token_state().ends_with("min left")
+    assert a.sign_word(a.sign_now()) == "Forget it" && a.token_state(a.sign_now()).ends_with("min left")
     a.effects.clear()
     a.sign()
     assert a.effects[0] is .SignOut(_)

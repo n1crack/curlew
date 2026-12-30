@@ -7,6 +7,7 @@ pub enum Page { Request, Variables, Settings, History, Cookies }
 /// One setting: its name, what it does, what can be chosen and which of those is on.
 pub struct Setting { name: str, note: str, choices: Vec<str>, on: u64 }
 
+/// The height of a row when there is room.
 priv const SETTING_H: i64 = 58
 priv const SETTINGS_TOP: i64 = 14
 
@@ -34,6 +35,7 @@ pub fn App.leave_page(mut a: App) {
     a.vars = Panel {}
     a.page = .Request
     a.drag = .None
+    if a.body_cols() != a.laid { a.lay_out() }
     a.touch_all()
 }
 
@@ -76,12 +78,14 @@ pub fn App.page_key(mut a: App, k: Key, m: Mods) {
     if k == .Escape { return a.leave_page() }
     if a.page != .Settings { return }
     let all = a.settings()
+    // The third one of the cookies leads to another page
+    let many = if a.setting == 6 { 2 } else { all[a.setting].choices.len() }
     match k {
         .Up => a.setting = a.setting - std.num.min(a.setting, 1),
         .Down | .Tab => a.setting = (a.setting + 1) % all.len(),
         .Left => if all[a.setting].on > 0 && all[a.setting].choices.len() > 1 { a.choose_setting(a.setting, all[a.setting].on - 1) },
-        .Right => if all[a.setting].on + 1 < all[a.setting].choices.len() { a.choose_setting(a.setting, all[a.setting].on + 1) },
-        .Enter => a.choose_setting(a.setting, (all[a.setting].on + 1) % (if a.setting == 6 { 2 } else { all[a.setting].choices.len() })),
+        .Right => if all[a.setting].on + 1 < many { a.choose_setting(a.setting, all[a.setting].on + 1) },
+        .Enter => a.choose_setting(a.setting, (all[a.setting].on + 1) % many),
         _ => {}
     }
     a.touch_all()
@@ -156,9 +160,14 @@ pub fn App.outside(mut a: App, dark: bool) {
 pub fn App.setting_rect(a: App, i: u64, choice: u64) -> Rect {
     let r = a.layout().card
     let w = std.num.min(r.w - 48, 620)
-    let many = a.settings()[i].choices.len().to_i64()
-    rect(r.x + 24 + w - (many - choice.to_i64()) * choice_w(many), r.y + SETTINGS_TOP + i.to_i64() * SETTING_H + 14, choice_w(many), 30)
+    let all = a.settings()
+    let many = all[i].choices.len().to_i64()
+    let row = a.setting_h()
+    rect(r.x + 24 + w - (many - choice.to_i64()) * choice_w(many), r.y + SETTINGS_TOP + i.to_i64() * row + (row - 30) / 2, choice_w(many), std.num.min(30, row - 2))
 }
+
+/// Rows get lower in a window that isn't high, so that none is out of reach.
+priv fn App.setting_h(a: App) -> i64 { std.num.max(std.num.min(SETTING_H, (a.layout().card.h - SETTINGS_TOP - 6) / a.settings().len().to_i64()), 20) }
 
 /// A button of its own needs more room than one of several.
 priv fn choice_w(many: i64) -> i64 { if many == 1 { 96 } else { 78 } }
@@ -175,14 +184,18 @@ pub fn App.draw_settings(a: App, mut c: Canvas, t: Theme) {
     c.round(r, 6, t.paper)
     c.outline(r, 6, 1, t.line)
     let all = a.settings()
+    let row = a.setting_h()
+    let old = within(mut c, r)
     for i in 0..all.len() {
         let s = a.setting_rect(i, 0)
         let end = a.setting_rect(i, all[i].choices.len() - 1)
         let whole = rect(s.x, s.y, end.x + end.w - s.x, s.h)
-        let y = s.y - 6
+        // Without room for two lines the name stands alone
+        let two = row >= 46
+        let y = if two { s.y - 6 } else { s.y + 5 }
         let _ = c.text(.Bold, r.x + 24, y, all[i].name, t.text)
-        let _ = c.text(.Small, r.x + 24, y + 22, c.cut(.Small, all[i].note, s.x - r.x - 40), t.muted)
-        if i > 0 { c.fill(rect(r.x + 24, s.y - 14, whole.x + whole.w - r.x - 24, 1), t.line) }
+        if two { let _ = c.text(.Small, r.x + 24, y + 22, c.cut(.Small, all[i].note, s.x - r.x - 40), t.muted) }
+        if i > 0 { c.fill(rect(r.x + 24, s.y - (row - 30) / 2, whole.x + whole.w - r.x - 24, 1), t.line) }
         for n in 0..all[i].choices.len() {
             let b = a.setting_rect(i, n)
             let on = all[i].on == n
@@ -192,6 +205,7 @@ pub fn App.draw_settings(a: App, mut c: Canvas, t: Theme) {
         }
         c.outline(whole, 6, 1, if a.setting == i { t.focus } else { t.line })
     }
+    c.clip = old
 }
 
 test "pages lie over the tab, and the way back is always there" {
@@ -254,4 +268,27 @@ test "pages lie over the tab, and the way back is always there" {
     a.run(.Settings)
     a.key(.Escape, Mods {})
     assert a.tab_count() == 3 && a.is_blank()
+}
+
+test "an answer under a page stays as it was, and every setting is in reach" {
+    let a = App { w: 1200, h: 760 }
+    a.shown = std.text.join(["a line of words that is long enough to be broken when there is little room, number $i" for i in 0..200], "\n")
+    a.lay_out()
+    let rows = a.starts.len()
+    a.run(.Settings)
+    // The size of the letters changes, and the window with it
+    a.w = 1180
+    a.lay_out()
+    a.wheel(600, 400, 6)
+    assert a.top == 0
+    for h in [760i64, 500, 320] {
+        a.h = h
+        let last = a.setting_rect(a.settings().len() - 1, 0)
+        let card = a.layout().card
+        assert last.y + last.h <= card.y + card.h
+    }
+    a.h = 760
+    a.w = 1200
+    a.leave_page()
+    assert a.starts.len() == rows && a.top == 0
 }

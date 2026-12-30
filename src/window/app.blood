@@ -157,6 +157,10 @@ pub struct App {
     tokens: Vec<curlew.oauth.Token> = []
     signing: bool = false
     sign_note: str = ""
+    /// The key of the plan that both are about; other requests have nothing to do with them.
+    sign_for: str = ""
+    /// Characters in a row of the answer when its rows were made, or 0 for under a page.
+    laid: u64 = 0
     /// Windows: the title bar has the window's three buttons at its right, and Curlew draws them.
     win: bool = false
     hot: i64 = 0
@@ -1017,6 +1021,7 @@ pub fn App.lay_out(mut a: App) {
     let kept = if a.top < a.starts.len() { a.starts[a.top].to_u64() } else { 0 }
     a.starts.clear()
     a.numbers.clear()
+    a.laid = if a.page == .Request { a.body_cols() } else { 0 }
     if a.shown.is_empty() { return }
     let bytes = std.bytes.of_str(a.shown)
     let from: u64 = 0
@@ -1065,7 +1070,11 @@ priv fn break_near(text: str, from: u64, to: u64) -> u64 {
 }
 
 /// Characters of the answer that fit in one row.
-pub fn App.body_cols(a: App) -> u64 { std.num.max(((if a.answer_off { a.seen() } else { a.layout() }).body.w - a.gutter() - 18) / CELL, 8).to_u64() }
+pub fn App.body_cols(a: App) -> u64 {
+    // It is out of sight under a page, and gets its rows again on the way back
+    if a.page != .Request { return 80 }
+    std.num.max(((if a.answer_off { a.seen() } else { a.layout() }).body.w - a.gutter() - 18) / CELL, 8).to_u64()
+}
 
 /// The line a row belongs to, counted from 0.
 pub fn App.number(a: App, i: u64) -> u64 { if a.numbers.is_empty() { i } else { a.numbers[i].to_u64() } }
@@ -1117,7 +1126,7 @@ pub fn App.tick(mut a: App, now: u64) {
 /// How long the loop may sleep, or `None` for until something happens.
 priv const MINUTE: u64 = 60_000_000_000
 
-priv fn App.shows_ages(a: App) -> bool { a.page == .History && !a.history.is_empty() }
+priv fn App.shows_ages(a: App) -> bool { (a.page == .History && !a.history.is_empty()) || (a.page == .Cookies && !a.cookies.is_empty()) || !a.sign_button().is_empty() }
 
 /// How long ago something was sent, as short as it goes; after a week the date.
 pub fn age(at: str, wall: i64) -> str {
@@ -1403,7 +1412,7 @@ priv fn App.refill(mut a: App) {
             }
         }
         .View => for v in a.body_views() { rows.push(Choice { name: v.1.clone(), note: v.2.clone(), at: v.0 }) },
-        .Forget => for one in ["Keep it", "Clear the history"] { rows.push(Choice { name: one.clone() }) },
+        .Forget => for one in (if a.page == .Cookies { ["Keep them", "Clear ${cookies(a.crumb_rows().len())}"] } else { ["Keep it", "Clear the history"] }) { rows.push(Choice { name: one.clone() }) },
         .Type => for i in 0..TYPES.len() { if hit(TYPES[i].0, q) { rows.push(Choice { name: TYPES[i].0.clone(), note: TYPES[i].1.clone(), at: i }) } },
         .Auth => for i in 0..AUTHS.len() { if hit(AUTHS[i].0, q) { rows.push(Choice { name: AUTHS[i].0.clone(), note: AUTHS[i].1.clone(), at: i }) } },
         .Add => for i in 0..ADDS.len() { if hit(ADDS[i].0, q) { rows.push(Choice { name: ADDS[i].0.clone(), note: ADDS[i].1.clone(), at: i }) } },
@@ -1668,7 +1677,7 @@ priv fn App.choose(mut a: App, send: bool) {
             }
             _ => a.run(commands()[row.at].2),
         },
-        .Forget => if at == 1 {
+        .Forget => if at == 1 && a.page == .Cookies { a.drop_crumbs() } else if at == 1 {
             a.kept.clear()
             a.past = ""
             a.effects.push(.Forget)
@@ -1936,7 +1945,11 @@ pub fn App.key(mut a: App, k: Key, m: Mods) {
     if a.leave.open { return a.leave_key(k) }
     if a.sweep.open {
         if k == .Escape { return a.close_sweep() }
-        if k == .Enter && a.sweep.started == 0 { return a.start_sweep(false) }
+        if k == .Enter && a.sweep.started == 0 {
+            // What isn't only looked at takes a press
+            let calm = a.sweep.same is .Some(r) && is_safe(r.method)
+            return if calm { a.start_repeat(TIMES[1]) } else { a.start_sweep(false) }
+        }
         if k is .Text(t) && m.ctrl && t == "q" { return a.run(.Quit) }
         return
     }
@@ -2680,7 +2693,7 @@ pub fn App.list_box(a: App) -> Rect {
         let (x, y) = if a.vars_open() && list.ask == .NewEnv && a.side_rect(0).w > 0 { (a.side_rect(a.sides().len()).x + 8, a.side_rect(a.sides().len()).y) } else { match list.ask {
             .Method | .NewMethod => (at.method.x, l.y),
             .Tabs => (std.num.min(a.tab_more().x, a.w - w - 12), a.tab_more().y + 32),
-            .Forget => (a.past_clear().x + a.past_clear().w - w, a.past_clear().y + 30),
+            .Forget => (a.page_clear().x + a.page_clear().w - w, a.page_clear().y + 30),
             .View => (std.num.min(a.answer_views().x, a.w - w - 12), a.answer_views().y + 30),
             .NewVar if a.turns => {
                 let r = if a.part == .Grid { a.grid_cell(a.row_here(), true) } else if a.part == .Sheet { rect(at.sheet.x + 44, at.sheet.y + 8, 0, ((std.num.max(row_of(a.sheet_rows(a.sheet_cols()), a.sheet.caret).to_i64() - a.sheet_top.to_i64(), 0) + 1) * ROW)) } else { rect(at.field.x + LINE_X, l.y - 4, 0, 0) }
@@ -2892,7 +2905,11 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .RailButton => l.rail_button,
         .Trouble => l.card,
         .Tab(_) | .TabClose(_) | .NewTab | .MoreTabs => a.tab_strip(),
-        .Dock(_) => rect(0, a.side_y(), a.w, a.h - a.side_y()),
+        .Dock(n) => {
+            // Its name shows beside it
+            let r = a.dock_icon(n)
+            rect(0, r.y - 4, DOCK + 300, r.h + 8)
+        }
         .New | .AddFolder | .Folder(_) | .Saved(_) => l.rail,
         .Forget | .Past(_) => l.card,
         .GridCell(_) | .GridCheck(_) | .GridDrop(_) | .GridSplit => l.grid,
@@ -2943,6 +2960,8 @@ pub fn App.wheel(mut a: App, x: i64, y: i64, by: i64) {
     }
     if a.page == .History { return a.past_wheel(by) }
     if a.page == .Cookies { return a.crumb_wheel(by) }
+    // What lies under a page stays where it was
+    if a.page != .Request { return }
     let made = a.layout().made
     if made.has(x, y) {
         let rows = a.made_rows().len()
@@ -3056,7 +3075,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
         .SignIn => a.sign(),
         .Crumb(i) => a.effects.push(.Clip(a.cookies[i].value.clone())),
         .CrumbDrop(i) => a.drop_crumb(i),
-        .CrumbsOut => a.drop_crumbs(),
+        .CrumbsOut => if was != .Some(.Forget) { a.ask(.Forget) },
         .DiscardButton => a.run(.Discard),
         .Dock(n) => a.dock_pressed(n),
         .Saved(i) => {

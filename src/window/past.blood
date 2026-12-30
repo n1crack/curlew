@@ -126,6 +126,7 @@ pub fn App.draw_past(a: App, mut c: Canvas, t: Theme) {
     let top = r.y + PAST_TOP
     if rows.is_empty() { let _ = c.text(.Text, r.x + 24, top + 6, if a.history.is_empty() { "Nothing sent yet" } else { "Nothing matches" }, t.muted) }
     let from = a.past_from(rows.len())
+    scroll_mark(mut c, t, rect(r.x, top, r.w, r.h - PAST_TOP - 6), from, a.past_room(), rows.len())
     // A narrow window leaves out the size and the time it took
     let wide = r.w >= 640
     let right = r.x + r.w - 24

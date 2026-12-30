@@ -518,10 +518,12 @@ pub fn App.point_grid(mut a: App, x: i64, select: bool) {
 
 pub fn App.grid_cell(a: App, row: u64, in_value: bool) -> Rect {
     let g = a.seen().grid
-    let left: i64 = if a.pane == SCRIPT { 8 } else { 36 }
+    let left: i64 = if a.pane == SCRIPT || a.pane == SIGN_IN { 8 } else { 36 }
     let x = g.x + left
     let w = g.w - left - 34
     let name = if a.pane == SCRIPT { 74 } else { w * (if a.names_w > 0 { a.names_w } else { 38 }) / 100 }
+    // The names of the rows for OAuth 2 are fixed, and stay whole
+    if a.pane == SIGN_IN { name = std.num.max(name, std.num.min(15 * CELL + 24, w / 2)) }
     let y = g.y + GRID_TOP + (row.to_i64() - a.grid_top.to_i64()) * GRID_ROW
     if in_value { rect(x + name, y, w - name, GRID_ROW) } else { rect(x, y, name, GRID_ROW) }
 }
