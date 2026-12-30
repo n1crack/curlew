@@ -1,6 +1,6 @@
 # Scripts
 
-A script is JavaScript that runs before a request, or on its answer. In the window, open the **Script** part (`Alt K`). In a request's file, each line starts with `# Before:` or `# After:`.
+A script is JavaScript that runs before a request, or on its answer. In the window, open the **Script** part (`Alt K`, on a Mac `Cmd Option K`). In a request's file, each line starts with `# Before:` or `# After:`.
 
 Below, only the script is shown.
 

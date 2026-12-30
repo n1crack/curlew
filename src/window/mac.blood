@@ -123,11 +123,9 @@ fn Display.mac_next(mut d: Display) -> Option<Event> {
 /// Keys as this computer's keyboard has them. Everything else in Curlew calls them Ctrl and Alt.
 pub fn key_names(text: str) -> str {
     if !(std.os.target() is .MacOs) { return text.clone() }
+    // Option alone types letters
+    if text.starts_with("Alt ") { return text.replace("Alt", "Alt Cmd") }
     match text {
-        "Alt M" | "Alt V" | "Alt A" | "Alt P" | "Alt T" | "Alt C" | "Alt L" | "Alt R" | "Alt G" | "Alt U" | "Alt J" | "Alt S" => text.replace("Alt", "Alt Cmd"),
-        "Alt Z" => "Alt Cmd Z",
-        "Alt Up" => "Alt Cmd Up",
-        "Alt Down" => "Alt Cmd Down",
         "Ctrl Tab" => "Shift Cmd ]",
         "Ctrl Shift Tab" => "Shift Cmd [",
         "F3" => "Cmd G",
@@ -136,6 +134,14 @@ pub fn key_names(text: str) -> str {
         "Ctrl H" => "Shift Cmd H",
         _ => std.text.replace(std.text.replace(text, "Ctrl Shift", "Shift Cmd"), "Ctrl", "Cmd"),
     }
+}
+
+test "the Mac's names of the keys" {
+    if !(std.os.target() is .MacOs) { return }
+    assert key_names("Alt K") == "Alt Cmd K"
+    assert key_names("Alt Down") == "Alt Cmd Down"
+    assert key_names("Ctrl Shift D") == "Shift Cmd D"
+    assert key_names("Esc") == "Esc"
 }
 
 priv fn message(kind: u32, numbers: Vec<u32>, text: str) -> std.bytes.Bytes {

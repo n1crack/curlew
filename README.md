@@ -246,7 +246,7 @@ It draws itself on the CPU, without a browser engine, and only what changed. The
 | `Ctrl L` | go to the address |
 | `F6`, `Esc` | next part, cancel or close |
 
-On a Mac, `Ctrl` is `Cmd` and `Alt` is `Option`; only `Ctrl Tab` stays the same.
+On a Mac, `Ctrl` is `Cmd` and `Alt` is `Cmd Option`; only `Ctrl Tab` stays the same.
 
 ## Save requests
 
