@@ -57,5 +57,6 @@ if [ -n "${CURLEW_NOTARY:-}" ]; then
     xcrun stapler staple "$app"
     spctl --assess --type execute --verbose "$app"
 fi
-ditto -c -k --keepParent "$app" "$out/curlew-macos-arm64.zip"
+# Without extended attributes: `unzip` would make ._ files of them inside the app, and those break its signature
+ditto -c -k --norsrc --noextattr --keepParent "$app" "$out/curlew-macos-arm64.zip"
 (cd "$out" && shasum -a 256 curlew-macos-arm64.zip)

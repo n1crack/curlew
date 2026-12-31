@@ -32,6 +32,6 @@ Curlew grows in short sprints. Each one ends with something you can use, and has
 
 ## Later
 
-- **Signed programs** for Windows and macOS. That needs a paid certificate, so for now both systems ask once whether you trust Curlew.
+- **A signed program** for Windows. That needs a paid certificate, so for now Windows may ask once whether you trust Curlew. The Mac app is signed and checked by Apple.
 
 The order can change with what people need.
