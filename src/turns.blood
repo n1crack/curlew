@@ -47,6 +47,8 @@ priv fn scripted(mut u: Uses, code: str) {
                     _ => u.open = true,
                 }
             }
+            // It can become one that changes something
+            "method" => if sign_of(if rest.starts_with("\"]") || rest.starts_with("']") { rest[2..].clone() } else { rest.clone() }) != .Read { u.open = true },
             "env" => if member(rest) is .Some(m) {
                 let before = std.text.trim_end(code[..from])
                 while before.ends_with("(") { before = std.text.trim_end(before[..before.len() - 1]) }
@@ -131,17 +133,10 @@ priv fn sign_of(after: str) -> Sign {
 /// The requests of a folder, by their places in the list, in turns: those of one are on their way together, and the next one
 /// starts when they are all back.
 ///
-/// Only what reads a value waits for what sets it. When values are handed on like this, the folder is a story (make one,
-/// look at it, delete it), and then what changes something on the server goes alone, in its place. Who sets a value last in
-/// the list has the last word, which `settled` sees to.
+/// What can change something on the server goes alone, in its place. Of the others, only what reads a value waits for what
+/// sets it. Who sets a value last in the list has the last word, which `settled` sees to.
 pub fn of(all: Vec<curlew.request.Request>) -> Vec<Vec<u64>> {
     let each = [uses(r) for r in all]
-    // Who sets a variable; `all.len()` when it's more than one
-    let setter: std.Map<str, u64> = std.Map.new()
-    for i in 0..each.len() { for n in each[i].sets { let _ = setter.insert(n.clone(), if (setter.get(n) ?? i) == i { i } else { all.len() }) } }
-    let story = false
-    for i in 0..each.len() { if each[i].open || each[i].reads.find_index({ n => (setter.get(n) ?? i) != i }).is_some() { story = true } }
-
     let turns: Vec<Vec<u64>> = []
     let signed: Vec<str> = []
     // The first turn after the last one that set a variable, or read it
@@ -150,7 +145,7 @@ pub fn of(all: Vec<curlew.request.Request>) -> Vec<Vec<u64>> {
     let floor: u64 = 0
     for i in 0..each.len() {
         let (r, u) = (all[i].clone(), Uses { reads: each[i].reads.clone(), sets: each[i].sets.clone(), open: each[i].open })
-        let alone = u.open || (story && !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS"))
+        let alone = u.open || !is_safe(r.method)
         if curlew.oauth.is_on(r) {
             // The first one gets the token that the others share
             let way = std.text.join(["${h.0}:${h.1}" for h in r.headers if curlew.request.lower(h.0).starts_with("# oauth")], "\n")
@@ -173,6 +168,18 @@ pub fn of(all: Vec<curlew.request.Request>) -> Vec<Vec<u64>> {
     turns
 }
 
+/// Whether a request with it only looks.
+pub fn is_safe(method: str) -> bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
+
+/// What a script did that `uses` didn't see, so another request may have gone too early. That must not pass in silence.
+pub fn surprise(r: curlew.request.Request, t: curlew.flow.Trip) -> Vec<curlew.checks.Check> {
+    let u = uses(r)
+    if u.open || !is_safe(r.method) { return [] }
+    let out = [curlew.checks.Check { text: "the script sets ${one.0} in a way that can't be told before it runs; write env.${one.0} = ...", ok: false } for one in t.sets if !u.sets.contains(one.0)]
+    if !is_safe(t.request.method) { out.push(curlew.checks.Check { text: "the script turns ${r.method} into ${t.request.method}; save the request as ${t.request.method}", ok: false }) }
+    out
+}
+
 /// Of what the request at `place` set, the values that none further down the list has set already. `last` remembers who did.
 pub fn settled(mut last: std.Map<str, u64>, place: u64, sets: Vec<(str, str)>) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
@@ -190,7 +197,7 @@ test "what a script does with variables" {
         // Ways around
         ("[env.a] = [1]", "a|a"), ("[env.a, env.b] = pair", "a,b|a,b"), ("({ x: env.a, y: [env.b] } = it)", "a,b|a,b"), ("[env.a, x = ')'] = pair", "a|a"), ("(env.a) = 1", "a|a"), ("((env.a))++", "a|a"), ("delete (env.a)", "a|a"), ("++(env.a)", "a|a"), ("for (env.a of [1]) x()", "a|a"),
         ("pm.environment.set('a', 1)", "|a"), ("pm.globals.unset(\"a\")", "|a"), ("pm.environment.set( 'a', 1)", "|a"), ("pm.environment.set('a' + i, 1)", "|!"), ("pm.environment.set(a, 1)", "|!"), ("const e = pm.environment", "|!"),
-        ("Object.assign(env, {})", "|!"), ("for (const k in env) k", "|!"), ("await run('a')", "|!"), ("env[name] = 1", "|!"), ("env['a' + b] = 1", "|!"), ("const { env: e } = x", "|!"),
+        ("Object.assign(env, {})", "|!"), ("for (const k in env) k", "|!"), ("await run('a')", "|!"), ("request.method = 'DELETE'", "|!"), ("request['method'] = 'DELETE'", "|!"), ("return request.method === 'GET'", "|"), ("env[name] = 1", "|!"), ("env['a' + b] = 1", "|!"), ("const { env: e } = x", "|!"),
         // Not set at all, but too much like it; that only costs time
         ("const s = `$${env.a}=1`", "a|a"),
         // Only reading
@@ -205,10 +212,11 @@ test "what a script does with variables" {
 priv fn turns_of(texts: Vec<str>) -> Vec<Vec<u64>> { of([curlew.request.parse(text) ?? curlew.request.Request {} for text in texts]) }
 
 test "only what reads a value waits for it" {
-    // A story keeps its order
+    // What changes something keeps its place
+    assert turns_of(["GET a", "GET a", "POST a", "GET a", "GET a", "DELETE a", "PUT a"]) == [[0, 1], [2], [3, 4], [5], [6]]
     assert turns_of(["GET a", "GET a\n# After: env.a = 1", "GET a/{{a}}", "GET a\n# After: return env.a == 1", "DELETE a", "GET a", "GET a"]) == [[0, 1], [2, 3], [4], [5, 6]]
     // Nobody else reads it
-    assert turns_of(["GET a\n# After: env.a = 1", "POST a\n# After: env.a = 2", "POST a\n# After: env.b = 3; return env.b == 3"]) == [[0, 1, 2]]
+    assert turns_of(["GET a\n# After: env.a = 1", "GET a\n# After: env.a = 2", "GET a\n# After: env.b = 3; return env.b == 3"]) == [[0, 1, 2]]
     // Pairs don't wait for other pairs
     assert turns_of(["GET a\n# After: env.a = 1", "GET {{a}}", "GET a\n# After: env.b = 1", "GET {{b}}"]) == [[0, 2], [1, 3]]
     // A new value doesn't come before the old one is read
@@ -222,4 +230,13 @@ test "only what reads a value waits for it" {
 test "the last in the list has the last word" {
     let last: std.Map<str, u64> = std.Map.new()
     assert settled(mut last, 4, [("a", "4")]) == [("a", "4")] && settled(mut last, 2, [("a", "2"), ("b", "2")]) == [("b", "2")]
+}
+
+test "what a script does in a hidden way is told" {
+    let r = curlew.request.Request { method: "GET", headers: [("# After", "env.a = 1")] }
+    let t = curlew.flow.Trip { request: r.clone(), vars: curlew.request.Vars {}, sets: [("a", "1")] }
+    assert surprise(r, t).is_empty()
+    t.sets.push(("b", "2"))
+    t.request.method = "DELETE"
+    assert surprise(r, t).len() == 2
 }

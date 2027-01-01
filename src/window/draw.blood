@@ -1332,7 +1332,7 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
             if r.is_empty() { continue }
             let on = a.hover == .Sweep(SWEEP_TIMES + i)
             // Only what changes nothing invites
-            let safe = is_safe(one.method)
+            let safe = curlew.turns.is_safe(one.method)
             button(mut c, t, r, if s.started == 0 { "${TIMES[i]} times" } else { "${TIMES[i]} again" }, false, on, false)
             if safe && i == 1 && s.started == 0 { c.outline(r, 4, 1, t.accent) }
         }

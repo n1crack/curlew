@@ -8,7 +8,7 @@ pub struct Shot { name: str, method: str, status: u64 = 0, ms: u64 = 0, us: u64 
 pub struct Told { from: str = "", each: bool = false, junit: str = "", env: str = "" }
 
 /// What the scripts found out so far, and who set each value last.
-priv struct Found { vars: curlew.request.Vars, sets: Vec<(str, str)> = [], last: std.Map<str, u64> = std.Map.new() }
+priv struct Found { vars: curlew.request.Vars, sets: Vec<(str, str)> = [], last: std.Map<str, u64> = std.Map.new(), again: Vec<(u64, Shot)> = [] }
 
 /// Requests on their way at once.
 priv const WIDE: u64 = 32
@@ -19,6 +19,12 @@ pub fn names_in(names: Vec<str>, folder: str) -> Vec<str> { [n.clone() for n in 
 
 /// Why it isn't good, a line for each reason.
 pub fn Shot.why(s: Shot) -> Vec<str> { if s.problem.is_empty() { curlew.checks.wrong(s.checks) } else { [s.problem.clone()] } }
+
+/// Whether the server had too many at once. Then it gets a second chance, if it only looks.
+pub fn Shot.was_too_much(s: Shot) -> bool { !s.ok && (s.status == 429 || s.status == 503 || s.not_reached()) && curlew.turns.is_safe(s.method) }
+
+/// There wasn't even a connection. Windows refuses one when a small server has a few waiting.
+pub fn Shot.not_reached(s: Shot) -> bool { s.status == 0 && s.problem.contains(": connect: ") }
 
 /// Sends the one at `place` of the list with the values so far, and adds those that its script sets.
 priv fn shoot(name: str, place: u64, s: curlew.store.Store, r: curlew.request.Request, shared: std.sync.Mutex<Found>, o: curlew.send.Options) -> Shot needs { http.Client, curlew.ws.Wire, curlew.script.Engine, std.sys.Fs, std.sys.Clock, std.sys.Random } {
@@ -32,6 +38,7 @@ priv fn shoot(name: str, place: u64, s: curlew.store.Store, r: curlew.request.Re
             all.sets.push((one.0.clone(), one.1.clone()))
         } }) }
         let checks = curlew.checks.run(r, t.vars, a)
+        checks.append_move(curlew.turns.surprise(r, t))
         for c in t.checks { checks.push(curlew.checks.Check { text: c.text.clone(), ok: c.ok, got: c.got.clone() }) }
         Shot { name: name.clone(), method: r.method.clone(), status: a.status, ms: a.ms, ok: curlew.checks.good(checks), checks }
     } catch { curlew.request.Problem { text } => Shot { name: name.clone(), method: r.method.clone(), problem: text.clone() } }
@@ -105,10 +112,23 @@ pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o:
     let shots: Vec<Shot> = []
     let ended = scope {
         let sending = fork {
-            for turn in turns { std.tasks.for_n_bounded(turn.len(), WIDE, { n => {
-                let i = turn[n]
-                let _ = done.try_send(shoot(all[i].0, i, s, all[i].1, shared, o))
-            } }) }
+            let wide = WIDE
+            for turn in turns {
+                std.tasks.for_n_bounded(turn.len(), wide, { n => {
+                    let i = turn[n]
+                    let shot = shoot(all[i].0, i, s, all[i].1, shared, o)
+                    if turn.len() > 1 && shot.was_too_much() { std.sync.Mutex.with(shared, { mut f => f.again.push((i, shot.clone())) }) } else { let _ = done.try_send(move shot) }
+                } })
+                // From here on one by one; but when nobody is there at all, asking once is enough
+                let gone = false
+                for (i, was) in std.sync.Mutex.with(shared, { mut f => std.mem.take(mut f.again) }) {
+                    wide = 1
+                    let shot = if gone { was.clone() } else { shoot(all[i].0, i, s, all[i].1, shared, o) }
+                    gone = gone || shot.not_reached()
+                    let _ = done.try_send(move shot)
+                }
+                if gone { wide = WIDE }
+            }
         }
         let ended = try {
             for i in 1..total + 1 {

@@ -19,6 +19,8 @@ BIG = bytes(range(256)) * 4096 * 20  # 20 MB
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    paths = []
+
     def log_message(self, *_): pass
 
     def reply(self, status, body=b"", **headers):
@@ -35,6 +37,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def answer(self):
         sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        Handler.paths.append(self.path)
         path = self.path.split("?")[0].replace("http://a.test", "")
         if path == "/ws":
             self.wfile.write(b"HTTP/1.1 101 Go\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + sockets.accept(self.headers["Sec-WebSocket-Key"]).encode() + b"\r\n\r\n")
@@ -226,6 +229,40 @@ class Commands(Base):
         put("51", f"GET 127.0.0.1{self.at}/echo?{{{{first}}}}\n# After: return response.json().path === '/echo?two'\n")
         self.assertIn("42 of 42 good", self.run_it("test", "story").stdout.decode())
 
+    def test_what_changes_something_goes_alone(self):
+        now, most, seen = [0, 0], [0, 0], []
+        lock = threading.Lock()
+        class Place(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self):
+                k = self.command == "POST"
+                with lock:
+                    now[k] += 1; most[k] = max(most[k], now[k]); seen.append(self.path)
+                    busy = self.path.startswith("/few") and now[0] > 2
+                    mixed = k and now[0]
+                time.sleep(0.02)
+                with lock: now[k] -= 1
+                self.send_response(429 if busy else 500 if mixed else 200); self.send_header("Content-Length", "0"); self.end_headers()
+            do_POST = do_GET
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Place); server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        for folder, count in ("story", 30), ("few", 20):
+            os.makedirs(f"{self.home}/requests/{folder}")
+            for i in range(count): pathlib.Path(f"{self.home}/requests/{folder}/{i:02}.req").write_text(f"{'POST' if folder == 'story' and i % 10 == 9 else 'GET'} 127.0.0.1:{server.server_port}/{folder}/{i:02}\n")
+        self.assertIn("30 of 30 good", self.run_it("test", "story").stdout.decode())
+        self.assertEqual(most[1], 1)
+        self.assertGreater(most[0], 1)
+        for i in 9, 19, 29: self.assertEqual(seen[i], f"/story/{i:02}")
+        # Too many at once for this one; each of them is fine alone
+        self.assertIn("20 of 20 good", self.run_it("test", "few").stdout.decode())
+        # A way to set a variable that can't be seen in the script
+        os.makedirs(self.home + "/requests/hidden")
+        pathlib.Path(self.home + "/requests/hidden/a.req").write_text(f"GET 127.0.0.1{self.at}/echo\n# After: this['en' + 'v'].sly = 1\n")
+        done = subprocess.run([PROGRAM, "test", "hidden"], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("sets sly in a way", done.stdout)
+
     def test_the_last_in_the_list_has_the_last_word(self):
         os.makedirs(self.home + "/requests/words")
         for i in range(60): pathlib.Path(f"{self.home}/requests/words/{i:02}.req").write_text(f"GET 127.0.0.1{self.at}/echo\n# After: env.word = '{i}'\n# After: env.own{i} = 'x'\n")
@@ -263,6 +300,7 @@ class Commands(Base):
     def oauth(self, way, more=""):
         with open(self.home + "/requests/me.req", "w") as f: f.write(f"GET http://127.0.0.1{self.at}/echo\n# OAuth: {way}\n# OAuth-Server: http://127.0.0.1{self.at}/id\n# OAuth-Client: me\n# OAuth-Scope: a b\n{more}")
 
+    @unittest.skipIf(os.name == "nt", "the browser here is a shell script")
     def test_oauth_signs_in_and_renews(self):
         os.makedirs(self.home + "/requests", exist_ok=True)
         ASKED.clear()
@@ -867,6 +905,17 @@ class Window(Base):
         s.press("Ctrl", "a")
         s.type(f"{self.home}/out.json\n")
         self.wait_for(lambda: self.saved("curlew/users/b") == self.saved("users/b"), "the imported requests")
+
+    def test_window_sends_what_was_just_pasted(self):
+        s = self.window()
+        s.type(f"127.0.0.1{self.at}/echo?old")
+        s.clipboard = f"127.0.0.1{self.at}/echo?pasted"
+        s.key("a", 4)
+        # The clipboard's text comes a moment later than the next keys
+        s.key("v", 4)
+        for key in "x", "y", "Enter": s.key(key)
+        self.wait_for(lambda: any("pastedxy" in a for a in Handler.paths), "the pasted address at the server")
+        self.assertFalse(any("old" in a for a in Handler.paths))
 
     def test_window_collections_are_remembered(self):
         for name in ("a", "shop/b", "team/c"): self.run_it("import", name, f"curl http://127.0.0.1{self.at}/{name}")

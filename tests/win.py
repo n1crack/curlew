@@ -182,8 +182,8 @@ class Windows(unittest.TestCase):
         self.addCleanup(self.w.close)
         return self.w
 
-    def wait_for(self, check, what):
-        limit = time.time() + 5
+    def wait_for(self, check, what, seconds=5):
+        limit = time.time() + seconds
         while time.time() < limit:
             got = check()
             if got: return got
@@ -325,12 +325,14 @@ class Windows(unittest.TestCase):
         self.w = s
         s.type("example.com/kept")
         wide, high = s.size()
+        # Beside the button for the commands, however large the screen shows things
+        large = user.GetDpiForWindow(w.HWND(s.at)) / 96
         self.wait_for(lambda: "looked = " in open(self.home + "/window").read() if os.path.exists(self.home + "/window") else False, "the daily look")
         time.sleep(0.5)
-        s.click(wide - 150, high - 15)
-        self.wait_for(lambda: os.path.exists(mine + ".old") and not os.path.exists(os.path.join(place, "new.exe")), "the installer")
+        s.click(wide - int(150 * large), high - int(15 * large))
+        self.wait_for(lambda: os.path.exists(mine + ".old") and not os.path.exists(os.path.join(place, "new.exe")), "the installer", 30)  # PowerShell can take its time
         time.sleep(1)
-        s.click(wide - 150, high - 15)
+        s.click(wide - int(150 * large), high - int(15 * large))
         self.assertEqual(s.program.wait(5), 0)
         ours = lambda: [h for h in tops() if h not in had]
         got = self.wait_for(ours, "the new window")

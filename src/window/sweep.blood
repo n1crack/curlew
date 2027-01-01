@@ -16,6 +16,8 @@ pub struct Sweep {
     count: u64 = 0
     /// How many go at once.
     wide: u64 = 0
+    /// Those that the server had no time for at first.
+    again: Vec<u64> = []
     /// Which of them set a variable last.
     last: std.Map<str, u64> = std.Map.new()
     /// Answers for an older round are for nobody.
@@ -98,12 +100,11 @@ pub fn App.close_sweep(mut a: App) {
     a.touch_all()
 }
 
-fn is_safe(method: str) -> bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
 
-pub fn App.safe_shots(a: App) -> u64 { [1u64 for s in a.sweep.shots if is_safe(s.method)].len() }
+pub fn App.safe_shots(a: App) -> u64 { [1u64 for s in a.sweep.shots if curlew.turns.is_safe(s.method)].len() }
 
 pub fn App.start_sweep(mut a: App, only_safe: bool) {
-    let shots = [curlew.batch.Shot { name: s.name.clone(), method: s.method.clone() } for s in a.sweep.shots if !only_safe || is_safe(s.method)]
+    let shots = [curlew.batch.Shot { name: s.name.clone(), method: s.method.clone() } for s in a.sweep.shots if !only_safe || curlew.turns.is_safe(s.method)]
     if shots.is_empty() { return }
     let n = shots.len()
     a.sweep = Sweep { open: true, folder: a.sweep.folder.clone(), shots, asked: [curlew.request.Request {} for _ in 0..n], done: [false for _ in 0..n], round: a.sweep.round + 1, started: std.num.max(a.now, 1) }
@@ -139,6 +140,17 @@ pub fn is_sweep(job: u64) -> bool { job >= FIRST_JOB }
 pub fn App.shot_done(mut a: App, i: u64, status: u64, ms: u64, problem: str, checks: Vec<curlew.checks.Check>, us: u64 = 0) -> bool {
     if i >= a.sweep.done.len() || a.sweep.done[i] { return false }
     let s = curlew.batch.Shot { name: a.sweep.shots[i].name.clone(), method: a.sweep.shots[i].method.clone(), status, ms, us, problem: problem.clone(), ok: status > 0 && (a.sweep.same.is_none() || status < 400) && curlew.checks.good(checks), checks: checks.clone() }
+    if a.sweep.same.is_none() && s.was_too_much() && a.sweep.turn < a.sweep.turns.len() && a.sweep.turns[a.sweep.turn].len() > 1 && !a.sweep.again.contains(i) {
+        // Once more at the end of its turn, and from here on one by one
+        a.sweep.again.push(i)
+        a.sweep.turns[a.sweep.turn].push(i)
+        a.sweep.wide = 1
+        a.sweep.out -= std.num.min(a.sweep.out, 1)
+        a.feed_sweep()
+        return false
+    }
+    // Nobody is there at all, so the others needn't wait for each other
+    if a.sweep.again.contains(i) && s.not_reached() { a.sweep.wide = SENDERS - 1 }
     a.sweep.shots[i] = s
     a.sweep.done[i] = true
     a.sweep.count += 1
@@ -292,4 +304,27 @@ test "an answer is compared with the one before it, or with one that was put asi
     a.answered(curlew.send.Answer { status: 404, url: "y.dev", body: b"z".to_vec() })
     a.run(.Versus)
     assert a.shown.contains("put aside") && a.shown.contains("- 200\n+ 404")
+}
+
+test "a server that has too many at once gets them one by one" {
+    let a = App { w: 1200, h: 760, now: 1 }
+    for i in 0..4 { a.names.push(("f/$i", "GET", "x.dev")) }
+    a.open_sweep("f")
+    a.start_sweep(false)
+    a.effects.clear()
+    a.charted([[0, 1, 2, 3]])
+    let busy: Vec<curlew.checks.Check> = [curlew.checks.Check { text: "status below 400", ok: false }]
+    assert a.effects.len() == 4 && !a.shot_done(0, 200, 1, "", []) && !a.shot_done(1, 429, 1, "", busy) && !a.shot_done(2, 429, 1, "", busy)
+    assert a.effects.len() == 4 && a.sweep.count == 1
+    assert !a.shot_done(3, 200, 1, "", []) && a.effects.len() == 5
+    assert !a.shot_done(1, 200, 1, "", []) && a.effects.len() == 6
+    // A second no is an answer
+    assert a.shot_done(2, 429, 1, "", busy) && a.bad_shots() == [2]
+    // When nobody is there, one more try is enough to know
+    a.start_sweep(false)
+    a.effects.clear()
+    a.charted([[0, 1, 2, 3]])
+    let gone = "GET http://x.dev/: connect: Connection refused"
+    for i in 0..4 { assert !a.shot_done(i, 0, 1, gone, []) }
+    assert a.effects.len() == 5 && !a.shot_done(0, 0, 1, gone, []) && a.effects.len() == 8
 }

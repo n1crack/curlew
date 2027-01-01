@@ -2007,7 +2007,7 @@ pub fn App.key(mut a: App, k: Key, m: Mods) {
         if k == .Escape { return a.close_sweep() }
         if k == .Enter && a.sweep.started == 0 {
             // What isn't only looked at takes a press
-            let calm = a.sweep.same is .Some(r) && is_safe(r.method)
+            let calm = a.sweep.same is .Some(r) && curlew.turns.is_safe(r.method)
             return if calm { a.start_repeat(TIMES[1]) } else { a.start_sweep(false) }
         }
         if k is .Text(t) && m.ctrl && t == "q" { return a.run(.Quit) }

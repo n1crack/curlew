@@ -305,6 +305,9 @@ priv fn also(some: Vec<curlew.checks.Check>, more: Vec<curlew.checks.Check>) -> 
     out
 }
 
+/// A third of a second; without a text in the clipboard nothing comes.
+priv const PASTE_WAIT: u64 = 300_000_000
+
 /// Ten seconds.
 priv const NAP: u64 = 10_000_000_000
 
@@ -316,6 +319,10 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
     let drafts = std.text.join(["${std.json.encode(one)}\n" for one in drafts_in(s.drafts()) if one.root == s.root], "")
     let greeted = false
     let more = false
+    // Until when what is pasted can still come; what someone does meanwhile waits in `held`, or Enter would send the old address
+    let paste_by: u64 = 0
+    let held: Vec<Event> = []
+    let held_at: u64 = 0
     let id: u64 = 0
     let title = title_of(a)
     let cursor = Cursor.Arrow
@@ -326,9 +333,9 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
         events.clear()
         // The picture's memory goes after a while in which nothing happens
         let nap = c.w > 1 && !c.asleep() && a.wait().is_none()
-        let _ = std.sys.Poll.wait(mut poller, mut events, if more { .Some(0) } else if nap { .Some(NAP) } else { a.wait() }) catch { e => fail lost(e) }
+        let _ = std.sys.Poll.wait(mut poller, mut events, if more || (paste_by == 0 && !held.is_empty()) { .Some(0) } else if paste_by > 0 { .Some(PASTE_WAIT) } else if nap { .Some(NAP) } else { a.wait() }) catch { e => fail lost(e) }
         d.hear(mut news)
-        if nap && !more && events.is_empty() && d.inbox.is_empty() {
+        if nap && !more && paste_by == 0 && held.is_empty() && events.is_empty() && d.inbox.is_empty() {
             c.sleep(d.native)
             if d.native { d.mac_rest() }
             continue
@@ -364,7 +371,22 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
         if automatic { a.daily() }
         // What a key set off comes before the next key: a request that opens gets what is typed after it
         while a.effects.is_empty() {
-            let .Some(e) = d.next() else { break }
+            if paste_by > 0 && std.sys.Clock.now() >= paste_by { paste_by = 0 }
+            if held_at == held.len() {
+                held.clear()
+                held_at = 0
+            }
+            let e = if paste_by == 0 && !held.is_empty() {
+                held_at += 1
+                held[held_at - 1].clone()
+            } else {
+                let .Some(new) = d.next() else { break }
+                new
+            }
+            if e is .Paste(_) { paste_by = 0 } else if paste_by > 0 && (e is .Key { .. } || e is .Press { .. } || e is .Release { .. } || e is .Move { .. }) {
+                held.push(move e)
+                continue
+            }
             if e is .Key { .. } || e is .Press { .. } || e is .Paste(_) { a.stir() }
             match e {
                 .Dark(dark) => a.turned(dark),
@@ -436,6 +458,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             let told = ""
             if trip is .Some(t) {
                 judged = t.checks.clone()
+                if a.sweep.same.is_none() && a.sweep_place(r.id) is .Some(n) { judged.append_move(curlew.turns.surprise(a.sweep.asked[n], t)) }
                 told = std.text.join(t.said, " · ")
                 if r.env == a.env && a.sweep_place(r.id) is .Some(n) { found.append_move(curlew.turns.settled(mut a.sweep.last, n, t.sets)) } else if !t.sets.is_empty() {
                     s.keep_values(r.env, t.sets) catch { curlew.request.Problem { text } => told = text.clone() }
@@ -555,7 +578,10 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                         if !a.others_wait() && !(a.state is .Sending) { http.ClientReactorCtrl.cancel_all() }
                     }
                     .Clip(text) => a.say(if d.offer(text) { "Copied" } else { "That's too much for the clipboard" }),
-                    .Paste => d.paste(),
+                    .Paste => {
+                        d.paste()
+                        paste_by = std.sys.Clock.now() + PASTE_WAIT
+                    }
                     .Forget => {
                         s.forget() catch { std.sys.IoError { path, kind } => {
                             a.say("Not cleared. $path: ${kind.message()}")
@@ -732,7 +758,8 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     .Cookies => s.save_cookies(a.cookies) catch { curlew.request.Problem { text } => a.say(text) },
                     .Chart => {
                         let all: Vec<curlew.request.Request> = []
-                        for one in a.sweep.shots { all.push(if a.sweep.same is .Some(r) { r.clone() } else { s.load(one.name) ?? curlew.request.Request {} }) }
+                        // One request again and again is there to see what the server can take, whatever it does
+                        for one in a.sweep.shots { all.push(if a.sweep.same is .Some(r) { curlew.request.Request { method: "GET", ..r.clone() } } else { s.load(one.name) ?? curlew.request.Request {} }) }
                         a.charted(curlew.turns.of(all))
                     }
                     .Shoot(n) => {
