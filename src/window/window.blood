@@ -436,7 +436,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 judged = t.checks.clone()
                 told = std.text.join(t.said, " · ")
                 if !t.sets.is_empty() {
-                    s.keep_values(r.env, t.sets) catch { curlew.request.Problem { text } => told = text.clone() }
+                    s.keep_values(r.env, if is_sweep(r.id) && a.sweep_place(r.id) is .Some(n) { curlew.flow.settled(mut a.sweep.last, n, t.sets) } else { t.sets.clone() }) catch { curlew.request.Problem { text } => told = text.clone() }
                     a.read_values(s)
                     if told.is_empty() { told = "${std.text.join([one.0.clone() for one in t.sets], ", ")} ${if t.sets.len() == 1 { "has" } else { "have" }} a new value" }
                 }

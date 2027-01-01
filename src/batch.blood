@@ -18,12 +18,12 @@ pub fn names_in(names: Vec<str>, folder: str) -> Vec<str> { [n.clone() for n in 
 pub fn Shot.why(s: Shot) -> Vec<str> { if s.problem.is_empty() { curlew.checks.wrong(s.checks) } else { [s.problem.clone()] } }
 
 /// Sends one with the values so far, and adds those that its script sets.
-priv fn shoot(name: str, s: curlew.store.Store, r: curlew.request.Request, shared: std.sync.Mutex<curlew.flow.Trip>, o: curlew.send.Options) -> Shot needs { http.Client, curlew.ws.Wire, curlew.script.Engine, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn shoot(name: str, place: u64, last: std.sync.Mutex<std.Map<str, u64>>, s: curlew.store.Store, r: curlew.request.Request, shared: std.sync.Mutex<curlew.flow.Trip>, o: curlew.send.Options) -> Shot needs { http.Client, curlew.ws.Wire, curlew.script.Engine, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     try {
         let vars = std.sync.Mutex.with(shared, { mut all => all.vars.clone() })
         let (t, a) = curlew.flow.whole(s, r, vars, o)?
         if !a.baked.is_empty() { std.sync.Mutex.with(shared, { mut _ => s.bake(r, a) }) }
-        if !t.sets.is_empty() { std.sync.Mutex.with(shared, { mut all => for one in t.sets {
+        if !t.sets.is_empty() { std.sync.Mutex.with(shared, { mut all => for one in std.sync.Mutex.with(last, { mut seen => curlew.flow.settled(mut seen, place, t.sets) }) {
             all.vars.set(one.0, one.1)
             all.sets.retain { old => old.0 != one.0 }
             all.sets.push((one.0.clone(), one.1.clone()))
@@ -91,10 +91,12 @@ pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o:
     for i in 0..turn.len() { let _ = place.insert(turn[i].clone(), i) }
     all.sort_by_key({ one => place.get(one.0) ?? 0 })
     let steps = curlew.flow.steps([one.1.clone() for one in all])
+    let line = curlew.flow.line_up(steps)
     // One of them renews a token for all that share it. Why it fails is told by the request itself
     for one in all { if curlew.oauth.is_on(one.1) && (try curlew.oauth.plan(one.1, vars)) is .Ok(p) { let _ = (try curlew.oauth.token(s, p, o)).is_ok() } }
     if all.is_empty() { fail curlew.request.problem(if told.from.is_empty() { "Nothing is saved yet" } else { "There are no requests in \"${told.from}\"" }) }
     let shared: std.sync.Mutex<curlew.flow.Trip> = std.sync.Mutex.new(curlew.flow.Trip { request: curlew.request.Request {}, vars: vars.clone() })
+    let last: std.sync.Mutex<std.Map<str, u64>> = std.sync.Mutex.new(std.Map.new())
     let total = all.len()
     let started = std.sys.Clock.now()
     let done: std.sync.Channel<Shot> = std.sync.Channel.new(0)
@@ -105,8 +107,8 @@ pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o:
             let from: u64 = 0
             while from < total {
                 let to = from + 1
-                while to < total && steps[to] == steps[from] { to += 1 }
-                std.tasks.for_n_bounded(to - from, WIDE, { n => { let _ = done.try_send(shoot(all[from + n].0, s, all[from + n].1, shared, o)) } })
+                while to < total && steps[line[to]] == steps[line[from]] { to += 1 }
+                std.tasks.for_n_bounded(to - from, WIDE, { n => { let _ = done.try_send(shoot(all[line[from + n]].0, line[from + n], last, s, all[line[from + n]].1, shared, o)) } })
                 from = to
             }
         }
@@ -127,6 +129,7 @@ pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o:
         ended
     }
     let found = std.sync.Mutex.into_inner(move shared)
+    let _ = std.sync.Mutex.into_inner(move last)
     ended?
     s.keep_values(told.env, found.sets)?
     let ms = (std.sys.Clock.now() - started) / 1_000_000

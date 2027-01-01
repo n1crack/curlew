@@ -52,7 +52,7 @@ For a single check, `return` is enough. `true` is good, `false` counts as failed
 return response.json().status === "packed"
 ```
 
-"Send all" and `curlew test` send up to 32 requests at the same time. A request whose script sets a variable or runs another request goes alone, in the order of the list, so that the ones after it have the value. In such a folder everything that isn't a `GET`, `HEAD` or `OPTIONS` goes alone, too. Scripts that only read and check don't slow anything down.
+"Send all" and `curlew test` send up to 32 requests at the same time. Only a request that reads a variable waits, for the ones in the list that set it. When several set the same one, the last in the list wins. If a request in the folder reads what another one sets, everything that isn't a `GET`, `HEAD` or `OPTIONS` goes alone, in its place in the list. So does a request whose script runs another one, or sets a variable whose name isn't written in the script.
 
 ## Sign a request
 

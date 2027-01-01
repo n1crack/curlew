@@ -226,6 +226,12 @@ class Commands(Base):
         put("51", f"GET 127.0.0.1{self.at}/echo?{{{{first}}}}\n# After: return response.json().path === '/echo?two'\n")
         self.assertIn("42 of 42 good", self.run_it("test", "story").stdout.decode())
 
+    def test_the_last_in_the_list_has_the_last_word(self):
+        os.makedirs(self.home + "/requests/words")
+        for i in range(60): open(f"{self.home}/requests/words/{i:02}.req", "w").write(f"GET 127.0.0.1{self.at}/echo\n# After: env.word = '{i}'\n# After: env.own{i} = 'x'\n")
+        open(f"{self.home}/requests/words/99.req", "w").write(f"GET 127.0.0.1{self.at}/echo?{{{{word}}}}{{{{own0}}}}{{{{own59}}}}\n# After: return response.json().path === '/echo?59xx'\n")
+        for _ in range(5): self.assertIn("61 of 61 good", self.run_it("test", "words").stdout.decode())
+
     def test_scripts_link_requests(self):
         def put(name, text):
             os.makedirs(os.path.dirname(f"{self.home}/requests/{name}"), exist_ok=True)

@@ -15,6 +15,9 @@ pub struct Sweep {
     /// How many go at once, and which ones may: those with the same number.
     wide: u64 = 0
     steps: Vec<u64> = []
+    line: Vec<u64> = []
+    /// Which of them set a variable last.
+    last: std.Map<str, u64> = std.Map.new()
     /// Answers for an older round are for nobody.
     round: u64 = 0
     started: u64 = 0
@@ -32,6 +35,7 @@ const SPREAD_H: i64 = 212
 pub fn App.charted(mut a: App, steps: Vec<u64>) {
     a.sweep.wide = if a.sweep.same.is_some() { AT_ONCE } else { SENDERS - 1 }
     a.sweep.steps = steps.clone()
+    a.sweep.line = curlew.flow.line_up(steps)
     a.feed_sweep()
 }
 
@@ -112,8 +116,9 @@ pub fn App.start_sweep(mut a: App, only_safe: bool) {
 priv fn App.feed_sweep(mut a: App) {
     while a.sweep.out < a.sweep.wide && a.sweep.next < a.sweep.shots.len() {
         let n = a.sweep.next
-        if a.sweep.out > 0 && n < a.sweep.steps.len() && a.sweep.steps[n] != a.sweep.steps[n - 1] { return }
-        a.effects.push(.Shoot(a.sweep.next))
+        let line = a.sweep.line.clone()
+        if a.sweep.out > 0 && n < line.len() && a.sweep.steps[line[n]] != a.sweep.steps[line[n - 1]] { return }
+        a.effects.push(.Shoot(if n < line.len() { line[n] } else { n }))
         a.sweep.next += 1
         a.sweep.out += 1
     }

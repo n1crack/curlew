@@ -92,17 +92,24 @@ pub fn in_turn(names: Vec<str>, order: Vec<str>) -> Vec<str> {
     out
 }
 
-/// Which requests of a folder can be on their way at the same time: those with the same number, and every number waits for
-/// the ones before. What leaves a value for the others goes alone, and so does what changes something on the server when
-/// values are handed on, because then the folder is a story: make one, look at it, delete it.
+/// When each request of a folder can go: those with the same number are on their way together, after all with a smaller one.
+/// Only what reads a value waits for what sets it. When values are handed on like this, the folder is a story (make one, look
+/// at it, delete it), and then what changes something on the server goes alone, in its place. Who sets a value last in the
+/// list has the last word, which `settled` sees to.
 pub fn steps(all: Vec<curlew.request.Request>) -> Vec<u64> {
-    let story = all.find_index({ r => curlew.script.leaves(r) }).is_some()
+    let uses = [curlew.script.uses(r) for r in all]
+    let story = false
+    for i in 0..all.len() {
+        if uses[i].open { story = true }
+        for j in 0..i { if meet(uses[i], uses[j]) { story = true } }
+    }
     let out: Vec<u64> = []
     let signed: Vec<str> = []
-    let step: u64 = 0
-    let shut = false
-    for r in all {
-        let alone = story && (curlew.script.leaves(r) || !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS"))
+    // Nothing goes before `floor`, which is behind the last one that went alone
+    let (floor, top) = (0u64, 0u64)
+    for i in 0..all.len() {
+        let r = all[i].clone()
+        let alone = uses[i].open || (story && !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS"))
         if curlew.oauth.is_on(r) {
             // The first one gets the token that the others share
             let way = std.text.join(["${h.0}:${h.1}" for h in r.headers if curlew.request.lower(h.0).starts_with("# oauth")], "\n")
@@ -111,23 +118,52 @@ pub fn steps(all: Vec<curlew.request.Request>) -> Vec<u64> {
                 alone = true
             }
         }
-        if !out.is_empty() && (alone || shut) { step += 1 }
-        shut = alone
+        let step = if alone && !out.is_empty() { std.num.max(floor, top + 1) } else { floor }
+        for j in 0..i { if out[j] >= step && (meet(uses[i], uses[j]) || meet(uses[j], uses[i])) { step = out[j] + 1 } }
         out.push(step)
+        top = std.num.max(top, step)
+        if alone { floor = step + 1 }
     }
     out
 }
 
-test "only what waits for a value waits" {
-    let of = ["GET a", "GET a\n# After: env.a = 1", "GET a/{{a}}", "GET a\n# After: return env.a == 1", "DELETE a", "GET a", "GET a"]
-    let all: Vec<curlew.request.Request> = []
-    for text in of { all.push(curlew.request.parse(text)?) }
-    assert steps(all) == [0, 1, 2, 2, 3, 4, 4]
-    let _ = all.remove(1)?
-    assert steps(all) == [0, 0, 0, 0, 0, 0]
-    let own: Vec<curlew.request.Request> = []
-    for way in ["a", "a", "a", "b"] { own.push(curlew.request.parse("GET x\n# OAuth: client\n# OAuth-Client: $way")?) }
-    assert steps(own) == [0, 1, 1, 2]
+/// Whether one reads what the other sets.
+priv fn meet(reader: curlew.script.Uses, setter: curlew.script.Uses) -> bool { !setter.sets.is_empty() && (reader.any || setter.sets.find_index({ n => reader.reads.contains(n) }).is_some()) }
+
+/// The places of a folder's requests in the order they go.
+pub fn line_up(steps: Vec<u64>) -> Vec<u64> {
+    let line = [i for i in 0..steps.len()]
+    line.sort_by_key({ i => steps[i] })
+    line
+}
+
+/// Of what the request at `place` set, the values that none further down the list has set already. `last` remembers who did.
+pub fn settled(mut last: std.Map<str, u64>, place: u64, sets: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for one in sets {
+        if (last.get(one.0) ?? 0) > place { continue }
+        let _ = last.insert(one.0.clone(), place)
+        out.push((one.0.clone(), one.1.clone()))
+    }
+    out
+}
+
+priv fn steps_of(of: Vec<str>) -> Vec<u64> { steps([curlew.request.parse(text) ?? curlew.request.Request {} for text in of]) }
+
+test "only what reads a value waits for it" {
+    // A story keeps its order
+    assert steps_of(["GET a", "GET a\n# After: env.a = 1", "GET a/{{a}}", "GET a\n# After: return env.a == 1", "DELETE a", "GET a", "GET a"]) == [0, 0, 1, 1, 2, 3, 3]
+    // Nobody reads it
+    assert steps_of(["GET a\n# After: env.a = 1", "POST a\n# After: env.a = 2", "POST a\n# After: env.b = 3"]) == [0, 0, 0]
+    // Pairs don't wait for other pairs
+    assert steps_of(["GET a\n# After: env.a = 1", "GET {{a}}", "GET a\n# After: env.b = 1", "GET {{b}}"]) == [0, 1, 0, 1]
+    // A new value doesn't come before the old one is read
+    assert steps_of(["GET {{a}}", "GET a\n# After: env.a = 1", "GET {{a}}", "GET a\n# After: env.a++", "GET a\n# After: env.a++"]) == [0, 1, 2, 3, 4]
+    assert steps_of(["GET a", "GET a\n# After: await run('b')", "GET a"]) == [0, 1, 2]
+    assert steps_of(["GET x\n# OAuth: client\n# OAuth-Client: a", "GET x\n# OAuth: client\n# OAuth-Client: a", "GET x\n# OAuth: client\n# OAuth-Client: b"]) == [0, 1, 2]
+    assert line_up([0, 1, 0, 1]) == [0, 2, 1, 3]
+    let last: std.Map<str, u64> = std.Map.new()
+    assert settled(mut last, 4, [("a", "4")]).len() == 1 && settled(mut last, 2, [("a", "2"), ("b", "2")]) == [("b", "2")]
 }
 
 test "a login runs first, and its token goes along" {
