@@ -436,24 +436,24 @@ Nine command-line API clients, one machine, the same requests. Lower is better e
 
 | | GET | POST | 50 MB download | 1 MB JSON, coloured | Peak memory, GET | Peak memory, 50 MB |
 |---|---:|---:|---:|---:|---:|---:|
-| **Curlew** | **1.4 ms** | **1.4 ms** | **19.6 ms** | **104 ms** | **4.5 MB** | **5.3 MB** |
-| wget | 3.0 ms | 3.0 ms | 18.4 ms | n/a | 4.9 MB | 5.0 MB |
-| curl | 5.3 ms | 5.4 ms | 17.1 ms | n/a | 11.0 MB | 10.9 MB |
-| xh | 7.6 ms | 7.6 ms | 57.3 ms | 770 ms | 6.7 MB | 57.2 MB |
-| curlie | 8.0 ms | 8.1 ms | 20.0 ms | 114 ms | 10.8 MB | 10.9 MB |
-| Restish | 28.6 ms | 27.6 ms | 834 ms | 8,039 ms | 28.2 MB | 565 MB |
-| HTTPie | 261 ms | 256 ms | 272 ms | 1,243 ms | 38.9 MB | 39.0 MB |
-| Newman (Postman) | 753 ms | 753 ms | n/a | n/a | 148 MB | n/a |
-| Bruno CLI | 1,322 ms | 1,316 ms | n/a | n/a | 232 MB | n/a |
+| **Curlew** | **1.0 ms** | **1.4 ms** | **20.0 ms** | **96.0 ms** | **4.4 MB** | **4.7 MB** |
+| wget | 2.7 ms | 2.7 ms | 19.6 ms | n/a | 4.9 MB | 4.9 MB |
+| curl | 5.3 ms | 5.4 ms | 18.3 ms | n/a | 10.9 MB | 11.0 MB |
+| xh | 7.4 ms | 7.5 ms | 57.5 ms | 778 ms | 6.7 MB | 57.2 MB |
+| curlie | 7.8 ms | 7.8 ms | 19.7 ms | 113 ms | 11.0 MB | 10.9 MB |
+| Restish | 28.0 ms | 27.1 ms | 892 ms | 8,071 ms | 27.6 MB | 586 MB |
+| HTTPie | 256 ms | 250 ms | 269 ms | 1,279 ms | 38.8 MB | 39.0 MB |
+| Newman (Postman) | 741 ms | 749 ms | n/a | n/a | 148 MB | n/a |
+| Bruno CLI | 1,315 ms | 1,313 ms | n/a | n/a | 227 MB | n/a |
 
-- **A small GET takes 1.4 ms**, start to finish: about 4 times faster than curl, almost 190 times faster than HTTPie and 540 times faster than Newman.
-- **A 50 MB download needs 5.3 MB of memory**, because Curlew passes the data on as it arrives. Its time is close to curl's and wget's: in this run a little behind them, in earlier ones ahead.
-- **1 MB of JSON is formatted and coloured in 0.1 seconds**, a little faster than curlie; HTTPie takes 1.2 seconds.
-- **The MCP server sits at 4.5 MB** and answers a tool call, request included, in 0.45 ms.
+- **A small GET takes 1 ms**, start to finish: about 5 times faster than curl, almost 250 times faster than HTTPie and 700 times faster than Newman.
+- **A 50 MB download needs 4.7 MB of memory**, because Curlew passes the data on as it arrives. Its time is close to curl's and wget's: in the two newest runs a little behind them, in earlier ones ahead.
+- **1 MB of JSON is formatted and coloured in 0.1 seconds**, a little faster than curlie; HTTPie takes 1.3 seconds.
+- **The MCP server sits at 4.5 MB** and answers a tool call, request included, in 0.44 ms.
 
-These are medians of version 0.7.0 on one of GitHub's Linux x86-64 machines, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
+These are medians of version 0.7.1 on one of GitHub's Linux x86-64 machines, against a server on the same machine. Over the internet, the network decides most of the time. Newman and Bruno CLI are test runners that load a whole collection, so they do more than send one request. "n/a" means the tool has no comparable mode.
 
-[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2027-01-01/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
+[All results, versions and method](docs/BENCHMARKS.md). [Every single run as CSV](bench/results/2027-01-01-0.7.1/runs.csv). Don't take our word for it: [run it yourself](docs/BENCHMARKS.md#run-it-yourself).
 
 ## What it stores
 
