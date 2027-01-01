@@ -47,6 +47,7 @@ pub fn App.draw(a: App, mut c: Canvas) {
     }
     a.draw_carry(mut c, t)
     a.draw_dock_word(mut c, t)
+    a.draw_tip(mut c, t)
     // What waits for an answer stands out from the rest
     if a.sweep.open || a.leave.open || (if a.list is .Some(l) { l.ask == .Commands } else { false }) { c.dim() }
     a.draw_sweep(mut c, t)
@@ -334,7 +335,8 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
         if b.folder {
             let shut = a.shut.find_index({ f => f == b.name }).is_some()
             if to is .Some(to) && to.onto && to.under == b.name { c.outline(rect(r.x + 4, y + 1, r.w - 12, 24), 4, 1, t.accent) } else if a.hover == .Folder(i) || b.key() == doomed { c.fill(rect(r.x, y, r.w, 26), t.select) }
-            let (cx, cy) = (left - 15, y + 13)
+            a.draw_guides(mut c, t, b, y)
+            let (cx, cy) = (left - SIGN_W - 13, y + 13)
             if shut {
                 c.stroke(cx + 2, cy - 4, cx + 6, cy, t.muted)
                 c.stroke(cx + 6, cy, cx + 2, cy + 4, t.muted)
@@ -342,20 +344,58 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
                 c.stroke(cx, cy - 2, cx + 4, cy + 2, t.muted)
                 c.stroke(cx + 4, cy + 2, cx + 8, cy - 2, t.muted)
             }
-            let _ = c.text(.Mono, left, y + 2, c.cut(.Mono, own, right - left - 12), t.muted)
+            folder_sign(mut c, left - SIGN_W, y + 5, !shut, a.color_of(b.name[..b.name.find("/") ?? b.name.len()].clone(), t))
+            // An empty one looks like an open one; a shut one doesn't show how much there is
+            let many = curlew.batch.names_in([n.0.clone() for n in a.names], b.name).len()
+            let note = if many == 0 { "empty" } else if shut { "$many" } else { "" }
+            let nw = c.width(.Small, note)
+            if a.hover == .Folder(i) { row_dots(mut c, t, right, y) } else { let _ = c.text(.Small, right - 12 - nw, y + 5, note, t.muted) }
+            let _ = c.text(.Mono, left, y + 2, c.cut(.Mono, own, right - 22 - nw - left), t.text)
             continue
         }
         let method = a.names[b.at].1.clone()
         let open = b.name == a.name
         if open || a.hover == .Saved(b.at) || b.name == doomed { c.fill(rect(r.x, y, r.w, 26), t.select) }
         if open { c.fill(rect(r.x, y, 3, 26), t.bill) }
+        a.draw_guides(mut c, t, b, y)
+        page_sign(mut c, left - SIGN_W, y + 5, if open { t.text } else { t.muted })
         let mw = c.width(.Small, method)
-        let _ = c.text(.Small, right - 12 - mw, y + 5, method, t.method(method))
+        if a.hover == .Saved(b.at) { row_dots(mut c, t, right, y) } else { let _ = c.text(.Small, right - 12 - mw, y + 5, method, t.method(method)) }
         let x = c.text(.Mono, left, y + 2, c.cut(.Mono, own, right - 26 - mw - left), t.text)
         if open && a.edited() { c.round(rect(x + 6, y + 10, 6, 6), 3, t.bill) }
     }
     if to is .Some(to) && !to.onto { c.fill(rect(to.x, to.y - 1, right - 10 - to.x, 2), t.accent) }
     if a.naming is .Some(n) && n.what != .Tab { a.draw_name(mut c, t) }
+}
+
+/// Opens the menu of the row under the pointer, which a right-click opens, too.
+priv fn row_dots(mut c: Canvas, t: Theme, right: i64, y: i64) { for i in 0i64..3 { c.round(rect(right - 27 + i * 6, y + 12, 3, 3), 1, t.text) } }
+
+/// A line under each folder that a row is in.
+priv fn App.draw_guides(a: App, mut c: Canvas, t: Theme, b: Branch, y: i64) {
+    let left = a.row_left(b) - SIGN_W - 9
+    for n in 0i64..b.depth { c.fill(rect(left - n * INDENT - INDENT, y, 1, 26), t.line) }
+}
+
+priv fn folder_sign(mut c: Canvas, x: i64, y: i64, open: bool, ink: u32) {
+    for p in if open { [(1i64, 13i64, 1i64, 3i64), (1, 3, 6, 3), (6, 3, 8, 5), (8, 5, 13, 5), (13, 5, 13, 7), (1, 13, 4, 7), (4, 7, 16, 7), (16, 7, 13, 13), (13, 13, 1, 13)] } else { [(1i64, 13i64, 1i64, 3i64), (1, 3, 6, 3), (6, 3, 8, 5), (8, 5, 15, 5), (15, 5, 15, 13), (15, 13, 1, 13), (1, 13, 1, 13), (1, 13, 1, 13), (1, 13, 1, 13)] } { c.stroke(x + p.0, y + p.1, x + p.2, y + p.3, ink) }
+}
+
+/// A sheet with its corner folded.
+priv fn page_sign(mut c: Canvas, x: i64, y: i64, ink: u32) {
+    for p in [(3i64, 2i64, 9i64, 2i64), (9, 2, 13, 6), (13, 6, 13, 14), (13, 14, 3, 14), (3, 14, 3, 2), (9, 2, 9, 6), (9, 6, 13, 6)] { c.stroke(x + p.0, y + p.1, x + p.2, y + p.3, ink) }
+}
+
+/// What a sign without words is for, under it.
+priv fn App.draw_tip(a: App, mut c: Canvas, t: Theme) {
+    let (word, keys, r) = a.tip_of(a.hover)
+    if r.is_empty() || a.list.is_some() || a.sweep.open || a.leave.open { return }
+    let w = c.width(.Small, word) + 20 + if keys.is_empty() { 0 } else { keycaps_width(c, keys) + 10 }
+    let b = rect(std.num.clamp(r.x + (r.w - w) / 2, 8, std.num.max(a.w - w - 8, 8)), r.y + r.h + 5, w, 28)
+    c.round(b, 5, t.select)
+    c.outline(b, 5, 1, t.edge)
+    let x = c.text(.Small, b.x + 10, b.y + 6, word, t.text)
+    if !keys.is_empty() { let _ = keycaps(mut c, t, x + 10, b.y + 5, keys, t.edge) }
 }
 
 priv fn App.draw_dock(a: App, mut c: Canvas, t: Theme) {
@@ -522,12 +562,26 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
         if i == PARAMS || i == HEADERS { let _ = c.text(.Small, end + 5, r.y + 11, if std.text.char_count(note) > 2 { "99" } else { note }, t.muted) } else if !note.is_empty() { c.round(rect(end + 5, r.y + 15, 6, 6), 3, t.green) }
         if on { c.fill(rect(b.x + 9, r.y + 35, end - b.x - 9, 2), t.bill) }
     }
-    if !a.grid { let _ = c.text(.Text, r.x + 15, r.y + 9, "As text", t.text) }
-    // </> changes between the parts and the text
-    let v = a.view_button()
-    let ink = if a.hover == .GridButton || !a.grid { t.text } else { t.muted }
-    if a.hover == .GridButton || !a.grid { c.round(v, 4, t.select) }
-    for p in [(10i64, 8i64, 6i64, 12i64), (6, 12, 10, 16), (17, 7, 13, 17), (20, 8, 24, 12), (24, 12, 20, 16)] { c.stroke(v.x + p.0, v.y + p.1, v.x + p.2, v.y + p.3, ink) }
+    if !a.grid { let _ = c.text(.Text, r.x + 15, r.y + 9, "Request", t.text) }
+    // The parts or the text, and which of them shows
+    c.round(a.view_button(), 5, t.side)
+    for table in [true, false] {
+        let v = a.view_half(table)
+        let on = a.grid == table
+        if on { c.round(v.inset(2), 4, t.select) }
+        let ink = if on || a.hover == .GridButton(table) { t.text } else { t.muted }
+        if v.w > 40 {
+            let word = if table { "Table" } else { "Text" }
+            let _ = c.text(.Text, v.x + (v.w - c.width(.Text, word)) / 2, v.y + 3, word, ink)
+            continue
+        }
+        let (x, y) = (v.x + v.w / 2 - 8, v.y + 5)
+        if table {
+            c.outline(rect(x + 1, y + 2, 14, 12), 2, 1, ink)
+            c.fill(rect(x + 1, y + 6, 14, 1), ink)
+            c.fill(rect(x + 6, y + 6, 1, 8), ink)
+        } else { for p in [(3i64, 14i64), (6, 10), (9, 14), (12, 7)] { c.fill(rect(x + 1, y + p.0, p.1, 1), ink) } }
+    }
     let bad = a.trouble.clone()
     if bad is .Some(what) {
         let y = r.y + r.h - NOTE
@@ -568,6 +622,8 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
     let (_, body) = parts_of(rest)
     let json = curlew.request.looks_like_json(body)
     let here = row_of(rows, a.sheet.caret)
+    // Comments step back, also those over several lines
+    let notes: Vec<Span> = if json { [Span { from: text.len() - body.len() + n.0, to: text.len() - body.len() + n.1, color: t.muted } for n in curlew.request.notes_in(body)] } else { [] }
     for i in a.sheet_top..rows.len() {
         let row = rows[i]
         let ry = y + (i - a.sheet_top).to_i64() * ROW
@@ -601,6 +657,7 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let colors = if row.from <= line_end { first_spans(whole, t) } else if row.from < gap { head_spans(whole, t) } else if json {
             let all = json_spans(whole, t)
             all.append_move(var_spans(whole, t))
+            all.append_move(moved(notes, start))
             all
         } else { var_spans(whole, t) }
         spans(mut c, r.x + 44, ry, line, 0, line.len(), t.text, moved(colors, row.from - start))
@@ -1226,14 +1283,35 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
     let over = s.ended > 0
     let title = if s.same.is_some() { if s.started == 0 { "Repeat ${s.folder}" } else if over && bad.is_empty() { "$total answers in ${quick((s.ended - s.started) / 1_000_000)}" } else if over { "${bad.len()} of $total went wrong" } else { "Repeating" } } else if s.started == 0 { "Send ${if s.folder.is_empty() { "everything" } else { "all in ${s.folder}" }}" } else if !over { "Sending" } else { "${total - bad.len()} of $total good in ${quick((s.ended - s.started) / 1_000_000)}" }
     let note = if s.started == 0 && s.same.is_some() { if a.env.is_empty() { "no environment" } else { "with ${a.env}" } } else if s.started == 0 { "$total requests, ${if a.env.is_empty() { "no environment" } else { "with ${a.env}" }}" } else { "${s.count * 100 / total}%" }
-    // Full says nothing once it is over
-    if over { note = "" }
+    // Full says nothing once it is over, but how much was checked does
+    if over {
+        let checks: Vec<bool> = []
+        for one in s.shots { for k in one.checks { checks.push(k.ok) } }
+        note = if checks.is_empty() { "" } else { "${[1u64 for ok in checks if ok].len()} of ${checks.len()} checks" }
+    }
     let nw = c.width(.Mono, note)
     let _ = c.text(.Bold, b.x + 16, b.y + 13, c.cut(.Bold, title, b.w - nw - 48), if over && !bad.is_empty() { t.red } else { t.text })
     let _ = c.text(.Mono, b.x + b.w - 16 - nw, b.y + 12, note, t.muted)
     // The line under the title fills up
     c.fill(rect(b.x + 1, b.y + 44, b.w - 2, 2), t.line)
     if s.started > 0 { c.fill(rect(b.x + 1, b.y + 44, (b.w - 2) * s.count.to_i64() / std.num.max(total.to_i64(), 1), 2), if bad.is_empty() { t.green } else { t.red }) }
+    let lists = a.sweep_lists()
+    let listed = a.sweep_listed()
+    for n in 0..a.sweep_rows().1 {
+        let r = a.sweep_line(n)
+        let one = curlew.batch.Shot { ..s.shots[listed[n]].clone() }
+        let came = s.started > 0 && s.done[listed[n]]
+        if a.hover == .Sweep(SWEEP_BAD + n) { c.fill(r, t.select) }
+        // Names stand under each other, whatever the methods are
+        let x = if lists { r.x + 92 } else { r.x + 15 + c.width(.Small, one.method) + 8 }
+        let _ = c.text(.Small, if lists { r.x + 37 } else { r.x + 15 }, r.y + 5, c.cut(.Small, one.method, 52), t.method(one.method))
+        // A good status that still isn't what was expected needs its reason
+        let why = std.text.join(one.why(), "; ")
+        let end = if !came { "" } else if one.status >= 400 || why.is_empty() { "${one.status}  ${quick(one.ms)}" } else { c.cut(.Small, why, std.num.max(r.w / 2, r.x + r.w - 43 - x - c.width(.Mono, one.name))) }
+        let ew = c.width(.Small, end)
+        let _ = c.text(.Mono, x, r.y + 2, c.cut(.Mono, one.name, r.x + r.w - 28 - ew - x), t.text)
+        let _ = c.text(.Small, r.x + r.w - 15 - ew, r.y + 5, end, if one.ok { t.muted } else { t.red })
+    }
     for i in 0..total {
         let r = a.sweep_square(i)
         if r.is_empty() { break }
@@ -1244,18 +1322,6 @@ priv fn App.draw_sweep(a: App, mut c: Canvas, t: Theme) {
                 c.stroke(r.x + 8, r.y + 3, r.x + 3, r.y + 8, t.paper)
             }
         } else { c.outline(r, 3, 1, if s.started > 0 && i < s.next { t.accent } else { t.edge }) }
-    }
-    for n in 0..a.sweep_rows().1 {
-        let r = a.sweep_line(n)
-        let one = curlew.batch.Shot { ..s.shots[bad[n]].clone() }
-        if a.hover == .Sweep(SWEEP_BAD + n) { c.fill(r, t.select) }
-        let x = c.text(.Small, r.x + 15, r.y + 5, one.method, t.method(one.method)) + 8
-        // A good status that still isn't what was expected needs its reason
-        let why = std.text.join(one.why(), "; ")
-        let end = if one.status >= 400 || why.is_empty() { "${one.status}  ${quick(one.ms)}" } else { c.cut(.Small, why, r.w / 2) }
-        let ew = c.width(.Small, end)
-        let _ = c.text(.Mono, x, r.y + 2, c.cut(.Mono, one.name, r.x + r.w - 28 - ew - x), t.text)
-        let _ = c.text(.Small, r.x + r.w - 15 - ew, r.y + 5, end, t.red)
     }
     if s.same is .Some(one) {
         if s.started == 0 {

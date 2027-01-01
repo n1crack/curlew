@@ -23,7 +23,7 @@ pub fn is_typed(ask: Ask) -> bool { ask == .NewEnv || ask == .NewVar || ask == .
 
 /// What's under the pointer.
 @derive(Copy, Eq)
-pub enum Zone { None, SignIn, Update, PageBack, Crumb(u64), CrumbDrop(u64), CrumbsOut, VarEnv, VarIn(u64), MoreTabs, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridSplit, GridButton, Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Picker, Sweep(u64), Leave(u64), CopyAnswer }
+pub enum Zone { None, SignIn, Update, PageBack, Crumb(u64), CrumbDrop(u64), CrumbsOut, VarEnv, VarIn(u64), MoreTabs, Line, Method, Env, Send, RailButton, New, Saved(u64), Past(u64), Sheet, SaveButton, View(u64), Body, Thumb, Commands, Latest, Tool(u64), RailEdge, CardEdge, Half(bool), Made, Pane(u64), AnswerButton, Choice(u64), Hint(u64), Forget, Trouble, Cell(u64), Lock(u64), Drop(u64), Side(u64), Use, Panel, Setting(u64), Folder(u64), AddFolder, Cancel, Accept, GridCell(u64), GridCheck(u64), GridDrop(u64), GridSplit, GridButton(bool), Tab(u64), TabClose(u64), NewTab, Dock(u64), DiscardButton, Name, Seek, Picker, Sweep(u64), Leave(u64), CopyAnswer }
 
 /// What a suggestion at the caret puts in the text.
 @derive(Copy, Eq)
@@ -457,7 +457,7 @@ pub fn App.layout(a: App) -> Layout {
     let field = rect(x0, 8, if asking { w - 12 - x0 } else if saves { save.x - 8 - x0 } else { send.x - 8 - x0 }, 40)
     let footer = rect(0, h - 28, w, 28)
     let wide = w >= WIDE
-    let card_w = if a.answer_off { w - cx - 12 } else if wide { std.num.max(LEAST_CARD, std.num.min(if a.card_w > 0 { a.card_w } else { std.num.min((w - r) * 39 / 100, 560) }, w - cx - 340)) } else { w - cx - 12 }
+    let card_w = if a.answer_off { w - cx - 12 } else if wide { std.num.max(LEAST_CARD, std.num.min(if a.card_w > 0 { a.card_w } else { std.num.clamp((w - r) * 39 / 100, 444, 560) }, w - cx - 340)) } else { w - cx - 12 }
     let lines = std.num.min(std.num.max(a.sheet_rows((card_w - 56) / CELL).len(), 3), 8).to_i64() + if a.grid { 8 } else { 0 }
     // Under the request, a hidden answer leaves its top line, with the button that brings it back
     let card_h = if wide { h - 92 - a.strip_h() } else if a.answer_off { h - 136 - a.strip_h() } else { std.num.min(54 + NOTE + ROW * lines, (h - 84 - a.strip_h()) / 2) }
@@ -536,7 +536,7 @@ pub fn App.tool_rect(a: App, i: u64) -> Rect {
     if a.grid && i == 2 { return Rect {} }
     if a.grid { return Rect {} }
     let wide: [i64; 3] = [84, 84, 30]
-    let x = end - 40
+    let x = end - 12 - a.view_button().w
     for n in i..TOOLS { x -= wide[n] + if n > i { 2 } else { 0 } }
     rect(x, r.y + 7, wide[i], 24)
 }
@@ -548,7 +548,7 @@ pub fn App.answer_views(a: App) -> Rect {
     if a.answer_off || a.asks() || s.is_empty() || !(a.state is .Answered) { Rect {} } else { rect(s.x + s.w - 8 - w, s.y + 41, w, 26) }
 }
 
-priv const HEADERS_W: i64 = 100
+priv const HEADERS_W: i64 = 88
 
 /// The ways this body can be shown: what `view_now` says for it, its name and its key.
 pub fn App.body_views(a: App) -> Vec<(u64, str, str)> {
@@ -1360,7 +1360,7 @@ priv fn commands() -> Vec<(str, str, Cmd)> {
         ("New request", "Ctrl N", Cmd.New), ("Close this tab", "Ctrl W", Cmd.Close), ("Bring back the closed tab", "Ctrl Shift T", Cmd.Reopen), ("Next tab", "Ctrl Tab", Cmd.NextTab), ("Previous tab", "Ctrl Shift Tab", Cmd.LastTab), ("Discard the changes", "Alt U", Cmd.Discard), ("Open a saved request", "Ctrl P", Cmd.Open), ("Save", "Ctrl S", Cmd.Save),
         ("Save as", "Ctrl Shift S", Cmd.SaveAs), ("Choose an environment", "Ctrl E", Cmd.Env), ("Edit variables", "Ctrl Shift E", Cmd.EditEnv), ("Settings", "Ctrl ,", Cmd.Settings),
         ("History", "Ctrl H", Cmd.History), ("Cookies", "Alt O", Cmd.Cookies),
-        ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Sign in or out with OAuth 2", "", Cmd.SignIn), ("What changed since the last answer", "Alt B", Cmd.Versus), ("Put the answer aside to compare others with it", "", Cmd.Aside), ("Repeat this request and see how fast it is", "", Cmd.Again), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman, OpenAPI or HAR file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header off or on", "Ctrl /", Cmd.Turn), ("Write a script: before it's sent, or on the answer", "Alt K", Cmd.Script), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
+        ("Show the request as it's sent, or the answer", "", Cmd.Made), ("New environment", "", Cmd.NewEnv), ("Sign in or out with OAuth 2", "", Cmd.SignIn), ("What changed since the last answer", "Alt B", Cmd.Versus), ("Put the answer aside to compare others with it", "", Cmd.Aside), ("Repeat this request and see how fast it is", "", Cmd.Again), ("Clear the history", "", Cmd.Forget), ("New folder", "Ctrl Shift N", Cmd.NewFolder), ("Duplicate this request", "", Cmd.Duplicate), ("Import a Postman, OpenAPI or HAR file", "Ctrl O", Cmd.Import), ("Export as a Postman collection", "Ctrl Shift O", Cmd.Export), ("Insert a variable", "Alt V", Cmd.Var), ("Edit as a table, or as text", "Alt G", Cmd.Grid), ("Add a header", "Alt A", Cmd.Header), ("Add a query parameter", "Alt P", Cmd.Param), ("Type of the body", "Alt T", Cmd.Type), ("Format the body", "Alt J", Cmd.Tidy), ("Send all requests of this folder", "Alt S", Cmd.Sweep), ("Turn a header or a line of JSON off or on", "Ctrl /", Cmd.Turn), ("Write a script: before it's sent, or on the answer", "Alt K", Cmd.Script), ("Authorization", "Alt L", Cmd.Auth), ("Copy the request as", "Alt C", Cmd.CopyAs), ("Choose a method", "Alt M", Cmd.Method), ("Paste a cURL command", "Ctrl V", Cmd.Paste), ("Copy as a cURL command", "Ctrl Shift C", Cmd.Curl),
         ("Copy the answer", "Ctrl Shift B", Cmd.CopyAnswer), ("Save the answer to a file", "Ctrl Shift A", Cmd.KeepAnswer), ("Show answer headers", "Ctrl I", Cmd.Headers), ("Show the answer as received", "Ctrl R", Cmd.Raw), ("Show a web page as Markdown, or as HTML", "Ctrl Shift R", Cmd.Readable), ("Show only the links of a web page", "", Cmd.Links), ("Pick data from the answer", "Alt X", Cmd.Pick),
         ("Find in the answer", "Ctrl F", Cmd.Find), ("Wrap long lines, or not", "Alt Z", Cmd.Wrap), ("Find the next one", "F3", Cmd.Next), ("Find the one before", "Shift F3", Cmd.Before), ("Older in the history", "Alt Up", Cmd.Older), ("Newer in the history", "Alt Down", Cmd.Newer), ("Follow redirects", "Ctrl Shift L", Cmd.Follow), ("Take any certificate, or only trusted ones", "", Cmd.AnyCertificate), ("Use HTTP/2, or not", "", Cmd.Two), ("Show or hide the list on the left", "Ctrl B", Cmd.Rail), ("Show or hide the answer", "Alt R", Cmd.Answer), ("Dark or light", "Ctrl Shift D", Cmd.Theme),
         ("Rename this request", "F2", Cmd.Rename), ("Delete this request", "", Cmd.Delete), ("Larger", "Ctrl +", Cmd.Larger), ("Smaller", "Ctrl -", Cmd.Smaller), ("Normal size", "Ctrl 0", Cmd.Fit), ("Check for a new version", "", Cmd.Update), ("Quit", "Ctrl Q", Cmd.Quit),
@@ -2929,7 +2929,7 @@ pub fn App.zone(a: App, x: i64, y: i64) -> Zone {
     for i in 0..TOOLS { if a.tool_rect(i).has(x, y) { return .Tool(i) } }
     let top = l.card
     if top.has(x, y) && y >= top.y + top.h - NOTE && a.trouble.is_some() { return .Trouble }
-    if a.view_button().has(x, y) { return .GridButton }
+    for table in [true, false] { if a.view_half(table).has(x, y) { return .GridButton(table) } }
     if y < l.card.y + 37 {
         let tabs = a.pane_tabs()
         for i in 0..tabs.len() { if tabs[i].has(x, y) { return .Pane(i) } }
@@ -2994,7 +2994,29 @@ pub fn App.moved(mut a: App, x: i64, y: i64) {
     a.hover = z
     if z is .Choice(i) { a.pick(i) }
     if z is .Hint(i) { a.hint_at = .Some(i) }
-    for one in [old, z] { a.touch(a.area_of(one)) }
+    for one in [old, z] {
+        a.touch(a.area_of(one))
+        a.touch(a.tip_area(one))
+    }
+}
+
+/// What a sign without words is for, and its keys. Nothing for what says so itself.
+pub fn App.tip_of(a: App, z: Zone) -> (str, str, Rect) {
+    let r = a.layout().rail
+    match z {
+        .GridButton(table) => if table { ("Edit as a table", "Alt G", a.view_half(true)) } else { ("Edit as text", "Alt G", a.view_half(false)) },
+        .New => ("New request", "Ctrl N", rect(r.x + r.w - 29, r.y + 3, 22, 22)),
+        .AddFolder => ("Send all, folders, import", "", rect(r.x + r.w - 57, r.y + 3, 22, 22)),
+        .AnswerButton => (if a.answer_off { "Show the answer" } else { "Hide the answer" }, "Alt R", a.answer_button()),
+        .CopyAnswer => ("Copy the answer", "Ctrl Shift B", a.answer_copy()),
+        _ => ("", "", Rect {}),
+    }
+}
+
+/// Where that can be drawn; its words decide how wide it gets.
+priv fn App.tip_area(a: App, z: Zone) -> Rect {
+    let r = a.tip_of(z).2
+    if r.is_empty() { r } else { rect(r.x - 320, r.y + r.h, 660, 36) }
 }
 
 /// What to redraw when a part starts or stops being pointed at.
@@ -3020,7 +3042,7 @@ priv fn App.area_of(a: App, z: Zone) -> Rect {
         .SaveButton => l.save,
         .DiscardButton => l.field,
         .Half(_) => l.status,
-        .GridButton | .Pane(_) => rect(l.card.x, l.card.y, l.card.w, 38),
+        .GridButton(_) | .Pane(_) => rect(l.card.x, l.card.y, l.card.w, 38),
         .View(_) | .CopyAnswer => rect(l.status.x, l.status.y, l.status.w, 37 + RESULT),
         .Commands | .Latest | .Update => l.footer,
         .AnswerButton => a.answer_button(),
@@ -3102,6 +3124,8 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
     a.pressed_at = if again { 0 } else { a.now }
     a.pressed_spot = rect(x, y, 1, 1)
     let z = a.zone(x, y)
+    // The three dots of a row
+    if a.naming.is_none() && (z is .Folder(_) || z is .Saved(_)) && a.hover == z && x >= a.layout().rail.x + a.layout().rail.w - 32 { return a.open_menu(x, y) }
     if a.naming is .Some(n) {
         if z == .Name {
             a.drag = .Name
@@ -3199,7 +3223,7 @@ pub fn App.pressed(mut a: App, x: i64, y: i64, button: u64, m: Mods) {
             }
             a.touch(a.layout().grid)
         }
-        .GridButton => a.run(.Grid),
+        .GridButton(table) => if table != a.grid { a.run(.Grid) },
         .Pane(i) => {
             a.open_pane(i)
             // What is there is only shown; a click on it edits it
@@ -3417,7 +3441,7 @@ priv fn App.open_menu(mut a: App, x: i64, y: i64) {
             rows.push(("", .Line))
             for i in 0..COPIES.len() { rows.push(("Copy Request$INSIDE${COPIES[i]}", .CopyAs(i))) }
         }
-        .Made | .Half(true) | .Pane(_) | .GridButton | .GridCheck(_) | .GridDrop(_) | .GridSplit => for i in 0..COPIES.len() { rows.push(("Copy ${COPIES[i]}", .CopyAs(i))) },
+        .Made | .Half(true) | .Pane(_) | .GridButton(_) | .GridCheck(_) | .GridDrop(_) | .GridSplit => for i in 0..COPIES.len() { rows.push(("Copy ${COPIES[i]}", .CopyAs(i))) },
         .Body | .Thumb => {
             if a.shown.is_empty() { return }
             a.focus(.Body)

@@ -200,6 +200,32 @@ class Commands(Base):
         self.assertEqual([c.get("name") for c in suite if len(c)], ["bad"])
         self.run_it("test", "none", code=1)
 
+    def test_json_can_have_comments(self):
+        body = '{\n  // who\n  "a": "http://x//y", // {{gone}}\n  /* "b": 1, */\n  "c": 2,\n  // "d": 3\n}'
+        os.makedirs(self.home + "/requests")
+        with open(self.home + "/requests/noted.req", "w") as f: f.write(f"POST 127.0.0.1{self.at}/echo\n\n{body}\n")
+        got = json.loads(self.run_it("run", "noted").stdout)
+        self.assertEqual(json.loads(got["body"]), {"a": "http://x//y", "c": 2})
+        self.assertNotIn("who", got["body"])
+        self.assertIn("// who", self.run_it("show", "noted").stdout.decode())
+
+    def test_checks_do_not_wait_for_each_other(self):
+        os.makedirs(self.home + "/requests/many")
+        for i in range(60):
+            with open(f"{self.home}/requests/many/{i}.req", "w") as f: f.write(f"GET 127.0.0.1{self.at}/echo?{i}\n# After: const r = response.json()\n# After: return r.path === '/echo?{i if i != 7 else 'no'}'\n")
+        out = self.run_it("test", "many", code=1).stdout.decode()
+        self.assertIn("59 of 60 good", out)
+        self.assertIn("the script returned false", out)
+
+    def test_a_value_is_there_for_all_that_come_later(self):
+        os.makedirs(self.home + "/requests/story")
+        put = lambda name, text: open(f"{self.home}/requests/story/{name}.req", "w").write(text)
+        put("00", f"GET 127.0.0.1{self.at}/echo\n# After: env.first = 'one'\n")
+        for i in range(1, 40): put(f"{i:02}", f"GET 127.0.0.1{self.at}/echo?{{{{first}}}}\n# After: return response.json().path === '/echo?' + env.first\n")
+        put("50", f"GET 127.0.0.1{self.at}/echo\n# After: env.first = 'two'\n")
+        put("51", f"GET 127.0.0.1{self.at}/echo?{{{{first}}}}\n# After: return response.json().path === '/echo?two'\n")
+        self.assertIn("42 of 42 good", self.run_it("test", "story").stdout.decode())
+
     def test_scripts_link_requests(self):
         def put(name, text):
             os.makedirs(os.path.dirname(f"{self.home}/requests/{name}"), exist_ok=True)
@@ -744,7 +770,7 @@ class Window(Base):
         s.type(f"127.0.0.1{self.at}/long\n")
         self.wait_for(lambda: b"/long" in self.run_it("history").stdout, "the request")
         s.settle()
-        x, y = 720, 196  # In the second line, which is wrapped over many rows
+        x, y = 760, 196  # In the second line, which is wrapped over many rows
         s.click(x, y + 44)
         s.click(x, y + 44)
         s.press("Ctrl", "c")

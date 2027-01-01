@@ -26,6 +26,50 @@ pub fn code(r: curlew.request.Request, when: str) -> str {
 
 pub fn any(r: curlew.request.Request) -> bool { !code(r, BEFORE).is_empty() || !code(r, AFTER).is_empty() }
 
+/// Whether its scripts can leave something for the requests after it: they set a variable, or run another request, which can.
+/// Reading one doesn't count. What can't be told apart counts, so that nothing goes too early.
+pub fn leaves(r: curlew.request.Request) -> bool {
+    let all = "${code(r, BEFORE)}\n${code(r, AFTER)}"
+    let i: u64 = 0
+    while i < all.len() {
+        let from = i
+        while i < all.len() && (is_letter(all.byte(i)) || (i > from && all.byte(i) >= '0' && all.byte(i) <= '9')) { i += 1 }
+        if i == from {
+            i += 1
+            continue
+        }
+        match all[from..i] {
+            "run" | "eval" | "globalThis" => return true,
+            "environment" | "variables" | "globals" | "collectionVariables" => if [".get(", ".has(", ".replaceIn(", ".toObject("].find_index({ w => all[i..].starts_with(w) }).is_none() { return true },
+            "env" => {
+                let before = std.text.trim_end(all[..from])
+                let rest = after_name(all[i..].clone())
+                if rest.is_empty() || before.ends_with("delete") || before.ends_with("++") || before.ends_with("--") { return true }
+                let next = std.text.trim_start(rest[1..])
+                // `=`, `+=`, `??=` and the like, but not `==` and `=>`
+                let sign: u64 = 0
+                while sign < next.len() && "+-*/%&|^?<>".contains(if next.byte(sign) < 0x80 { next[sign..sign + 1] } else { "a" }) { sign += 1 }
+                let end = next[sign..]
+                if next.starts_with("++") || next.starts_with("--") || (end.starts_with("=") && !end.starts_with("==") && !end.starts_with("=>")) { return true }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// What follows `.name` or `["name"]`, after a space of its own; nothing when there's no such name.
+priv fn after_name(text: str) -> str {
+    let i: u64 = 1
+    if text.starts_with(".") {
+        while i < text.len() && (is_letter(text.byte(i)) || (text.byte(i) >= '0' && text.byte(i) <= '9')) { i += 1 }
+        return if i == 1 { "" } else { " ${text[i..]}" }
+    }
+    if text.starts_with("?.") { return after_name(text[1..].clone()) }
+    for q in ["\"", "'"] { if text.starts_with("[$q") { return if (try text.find_from("$q]", 2)) is .Ok(at) { " ${text[at + 2..]}" } else { "" } } }
+    ""
+}
+
 /// A line of a script as it stands in a request's file, without the first space.
 pub fn kept(raw: str) -> str { std.text.trim_end(if raw.starts_with(" ") { raw[1..] } else { raw }).clone() }
 
@@ -54,7 +98,7 @@ priv fn about(a: curlew.send.Answer) -> str { "\"status\":${a.status},\"time\":$
 
 /// What a script sees, for its first step.
 pub fn scene(r: curlew.request.Request, vars: curlew.request.Vars, a: Option<curlew.send.Answer>) -> str {
-    let sent = "{\"method\":${text(r.method)},\"url\":${text(curlew.request.full_url(r.url))},\"body\":${text(r.body)},\"headers\":${pairs([(h.0.clone(), h.1.clone()) for h in r.headers if !h.0.starts_with("#")])}}"
+    let sent = "{\"method\":${text(r.method)},\"url\":${text(curlew.request.full_url(r.url))},\"body\":${text(r.plain_body())},\"headers\":${pairs([(h.0.clone(), h.1.clone()) for h in r.headers if !h.0.starts_with("#")])}}"
     "{\"name\":\"\",\"vars\":${pairs(vars.items)},\"request\":$sent,\"response\":${if a is .Some(got) { "{${about(got)}}" } else { "null" }}}"
 }
 
@@ -139,8 +183,8 @@ pub fn trouble(script: str) -> Option<(u64, str)> needs { Engine } {
 // ---------------------------------------------------------------- what the window offers
 
 /// What starts a line or a value, and what it's for. One with `(` at its end wants something in it.
-pub const WORDS: [(str, str); 24] = [
-    ("env", "your variables"), ("response", "the answer"), ("request", "what is sent"), ("await run(\"", "another saved request first"), ("test(\"", "a check with a name"), ("expect(", "a check in a test"), ("console.log(", "show a value"), ("const ", "a name for a value"), ("if (", "only when it's so"),
+pub const WORDS: [(str, str); 25] = [
+    ("env", "your variables"), ("response", "the answer"), ("request", "what is sent"), ("return ", "false marks it as failed"), ("await run(\"", "another saved request first"), ("test(\"", "a check with a name"), ("expect(", "a check in a test"), ("console.log(", "show a value"), ("const ", "a name for a value"), ("if (", "only when it's so"),
     ("expired(", "a token is missing or out of date"), ("jwt(", "what a token says about itself"), ("uuid()", "a new random id"), ("random(", "a whole number between two"), ("base64(", "text as base64"), ("unbase64(", "text from base64"), ("sha256(", "a checksum"), ("md5(", "a checksum"), ("hmac(", "HMAC-SHA256 of a key and a text"),
     ("encodeURIComponent(", "text for an address"), ("Date.now()", "milliseconds since 1970"), ("new Date().toISOString()", "the time as text"), ("JSON.parse(", "a value from text"), ("JSON.stringify(", "a value as text"), ("pm", "as in Postman"),
 ]
@@ -253,6 +297,26 @@ test "a script sets, checks and changes the request" {
         assert [c.ok for c in t.checks] == [true, false, false, false, true, false, true]
         assert [c.got.clone() for c in t.checks] == ["", "false", "expected 3 to be above 5", "expected 1 to be 2", "", "'nope' is not defined", ""] || t.checks[5].got.contains("nope")
     }
+}
+
+test "a script says with what it returns whether all is well" {
+    provide { std.sys.Random.Live, curlew.script.Engine } {
+        for (script, good) in [("return response.status === 201", true), ("const d = response.json()\nif (d.data.n !== 4) return false\nreturn true", false), ("return (await null) === 1 // no", false)] {
+            let t = ran(script, .Some(answer()))?
+            assert [(c.text.clone(), c.ok) for c in t.checks] == [("the script returned $good", good)] && trouble(script).is_none()
+        }
+        // Neither a way out nor the last value is a check
+        for script in ["if (response.ok) return\nnope()", "env.a = false", "response.status === 1"] { assert ran(script, .Some(answer()))?.checks.is_empty() }
+        let bad = ran("return 1\n", .None)?
+        assert bad.checks.is_empty()
+        let why = ran("const a = 1\nif (a) nope()\nreturn true", .None) catch { curlew.request.Problem { text: told } => Told { said: [told.clone()] } }
+        assert why.said[0].starts_with("line 2: ReferenceError")
+        assert trouble("return 1\na = = 2") is .Some(t) && t.0 == 2
+    }
+    for (line, is) in [
+        ("env.a = 1", true), ("env['a-b']=1", true), ("env.a ??= 1", true), ("env.n++", true), ("delete env.a", true), ("Object.assign(env, {})", true), ("for (const k in env) k", true), ("await run('a')", true), ("pm.environment.set('a', 1)", true), ("env[name] = 1", true),
+        ("return response.ok", false), ("return response.json().id == env.id", false), ("return env.id === '1'", false), ("return env[\"a-b\"] !== env.c", false), ("pm.expect(pm.variables.get('a')).to.eql(1)", false), ("[1].some(running => env.a)", false), ("env.a", false),
+    ] { assert "$line ${leaves(curlew.request.Request { headers: [("# After", line.clone())] })}" == "$line $is" }
 }
 
 test "what goes wrong is told with its line" {

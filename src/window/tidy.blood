@@ -1,17 +1,33 @@
 /// Small help while a body is typed, and values taken out of an answer.
 namespace curlew.window
 
-/// JSON with one value per line. Only white space moves: `{{variables}}` stay as they are.
+/// JSON with one value per line. Only white space moves: `{{variables}}` and comments stay as they are.
 pub fn tidy(text: str) -> str {
     let b = std.bytes.of_str(text)
     let out = std.bytes.Bytes.with_capacity(b.len() * 2)
     let depth: u64 = 0
     let i: u64 = 0
+    // Whether a comment can start right here
+    let fresh = true
     while i < b.len() {
         let c = b[i]
         let from = i
         i += 1
         if c <= ' ' { continue }
+        if c == '/' && i < b.len() && (b[i] == '/' || b[i] == '*') {
+            // It stays on its line, or on one of its own
+            let start = from
+            while start > 0 && (b[start - 1] == ' ' || b[start - 1] == '\t') { start -= 1 }
+            if !fresh { if start > 0 && b[start - 1] == '\n' { new_line(mut out, depth) } else { out.push_byte(' ') } }
+            i = if b[i] == '/' { text.find_from("\n", i) ?? b.len() } else if (try text.find_from("*/", i + 1)) is .Ok(to) { to + 2 } else { b.len() }
+            out.push_str(std.text.trim_end(text[from..i]))
+            let next = i
+            while next < b.len() && b[next] <= ' ' { next += 1 }
+            fresh = next < b.len() && b[next] != '}' && b[next] != ']'
+            if fresh { if b[from + 1] == '/' || text[i..next].contains("\n") { new_line(mut out, depth) } else { out.push_byte(' ') } }
+            continue
+        }
+        fresh = false
         if c == '"' {
             while i < b.len() && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
             i = std.num.min(i + 1, b.len())
@@ -28,7 +44,7 @@ pub fn tidy(text: str) -> str {
                 i += 1
             } else {
                 depth += 1
-                new_line(mut out, depth)
+                open_line(mut out, depth, text, i, mut fresh)
             }
         } else if c == '}' || c == ']' {
             depth -= std.num.min(depth, 1)
@@ -36,7 +52,10 @@ pub fn tidy(text: str) -> str {
             out.push_byte(c)
         } else {
             out.push_byte(c)
-            if c == ',' { new_line(mut out, depth) } else if c == ':' { out.push_byte(' ') }
+            if c == ',' { open_line(mut out, depth, text, i, mut fresh) } else if c == ':' {
+                out.push_byte(' ')
+                fresh = true
+            }
         }
     }
     out.to_str() ?? text.clone()
@@ -45,6 +64,14 @@ pub fn tidy(text: str) -> str {
 priv fn new_line(mut out: std.bytes.Bytes, depth: u64) {
     out.push_byte('\n')
     for _ in 0..depth * 2 { out.push_byte(' ') }
+}
+
+/// The next line, unless a comment still belongs to this one.
+priv fn open_line(mut out: std.bytes.Bytes, depth: u64, text: str, from: u64, mut fresh: bool) {
+    let i = from
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    fresh = true
+    if i + 1 < text.len() && text.byte(i) == '/' && (text.byte(i + 1) == '/' || text.byte(i + 1) == '*') { out.push_byte(' ') } else { new_line(mut out, depth) }
 }
 
 /// Lays the body out again, when it's JSON.
@@ -166,13 +193,44 @@ pub fn App.turn_two(mut a: App) {
     a.say(if on { "This request asks for HTTP/2" } else { "This request uses HTTP/1.1 again" })
 }
 
-/// Switches the header line at the caret off, or on again.
+/// Makes the selected lines of a JSON body comments, or takes that back.
+priv fn App.turn_notes(mut a: App) {
+    let (first, last) = a.sheet.span()
+    let text = a.sheet.text.clone()
+    let from = if (try text[..first].rfind("\n")) is .Ok(i) { i + 1 } else { 0 }
+    let to = text.find_from("\n", last - if last > first && text.byte(last - 1) == '\n' { 1 } else { 0 }) ?? text.len()
+    let old = text[from..to].clone()
+    let lines = [l.clone() for l in old.split("\n")]
+    let on = lines.find_index({ l => !l.trim().is_empty() && !l.trim().starts_with("//") }).is_some()
+    let out: Vec<str> = []
+    for l in lines {
+        let rest = std.text.trim_start(l).clone()
+        let indent = l[..l.len() - rest.len()].clone()
+        let sign: u64 = if rest.starts_with("// ") { 3 } else { 2 }
+        out.push(if rest.is_empty() { l.clone() } else if on { "$indent// $rest" } else { "$indent${rest[sign..]}" })
+    }
+    let new = std.text.join(out, "\n")
+    let caret = a.sheet.caret
+    let many = last > first
+    a.sheet.go(from, false)
+    a.sheet.go(to, true)
+    a.sheet.insert(new)
+    if many { a.sheet.go(from, false) }
+    a.sheet.go(if many { from + new.len() } else { std.num.clamp(if on { caret + 3 } else { caret - std.num.min(caret, to - from - new.len()) }, from, from + new.len()) }, many)
+    a.touch_all()
+}
+
+/// Switches the header line at the caret off, or on again. In a JSON body the line becomes a comment.
 pub fn App.turn_line(mut a: App) {
-    if a.part != .Sheet || a.grid { return a.say("Put the caret in a header first") }
+    if a.part == .Sheet {
+        let (heads, body) = parts_of(a.request_text())
+        if a.sheet.text[..a.sheet.span().0].contains("\n\n") && type_name(heads, body) == "JSON" { return a.turn_notes() }
+    }
+    if a.part != .Sheet || a.grid { return a.say("Put the caret in a header or in a JSON body first") }
     let from = a.sheet.line_start()
     let to = a.sheet.line_end()
     let line = a.sheet.text[from..to].clone()
-    if from == 0 || line.trim().is_empty() || a.sheet.text[..from].contains("\n\n") { return a.say("Only headers can be switched off") }
+    if from == 0 || line.trim().is_empty() || a.sheet.text[..from].contains("\n\n") { return a.say("Only headers and lines of JSON can be switched off") }
     let at = a.sheet.caret
     let new = if line.starts_with("# ") { line[2..].clone() } else { "# $line" }
     a.sheet.go(from, false)
@@ -258,6 +316,9 @@ test "a value knows how a script gets to it" {
 
 test "a body is laid out, and nothing but white space changes" {
     assert tidy("{\"a\":[1,{\"b\":\"x, \\\"{y\"}],\"c\":{{v}},\"d\":{ },\"e\":[]}") == "{\n  \"a\": [\n    1,\n    {\n      \"b\": \"x, \\\"{y\"\n    }\n  ],\n  \"c\": {{v}},\n  \"d\": {},\n  \"e\": []\n}"
+    let noted = "// top\n{ // one\n\"a\":1, // two\n/* three */ \"b\": /* x */ 2 // four\n// five\n}\n// end"
+    assert tidy(noted) == "// top\n{ // one\n  \"a\": 1, // two\n  /* three */ \"b\": /* x */ 2 // four\n  // five\n}\n// end"
+    assert tidy(tidy(noted)) == tidy(noted)
     let once = tidy("[{\"a\": true}, null]")
     assert tidy(once) == once
 }
@@ -285,6 +346,24 @@ test "brackets come in pairs, and lines move in and out" {
     assert a.request_text().starts_with("# A: 1\n")
     a.run(.Turn)
     assert a.request_text().starts_with("A: 1\n")
+}
+
+test "a line of JSON is switched off, and on again" {
+    let a = App { w: 1200, h: 760 }
+    let body = "{\n  \"a\": 1,\n  \"b\": 2\n}"
+    a.show("", curlew.request.Request { method: "POST", url: "x.dev", body: body.clone() })
+    a.focus(.Sheet)
+    a.sheet.go(a.sheet.text.find("\"b\"")?, false)
+    a.run(.Turn)
+    assert parts_of(a.request_text()).1 == "{\n  \"a\": 1,\n  // \"b\": 2\n}"
+    a.run(.Turn)
+    assert parts_of(a.request_text()).1 == body
+    a.sheet.go(a.sheet.text.find("  \"a\"")?, false)
+    a.sheet.go(a.sheet.text.find("\n}")? + 1, true)
+    a.run(.Turn)
+    assert parts_of(a.request_text()).1 == "{\n  // \"a\": 1,\n  // \"b\": 2\n}"
+    a.run(.Turn)
+    assert parts_of(a.request_text()).1 == body
 }
 
 test "a value is found in an answer" {

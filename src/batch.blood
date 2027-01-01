@@ -8,7 +8,7 @@ pub struct Shot { name: str, method: str, status: u64 = 0, ms: u64 = 0, us: u64 
 pub struct Told { from: str = "", each: bool = false, junit: str = "", env: str = "" }
 
 /// Requests on their way at once.
-priv const WIDE: u64 = 16
+priv const WIDE: u64 = 32
 priv const ROW: u64 = 50
 
 /// The saved requests in a folder; all of them for an empty name.
@@ -85,12 +85,12 @@ priv fn junit(all: Vec<Shot>, ms: u64) -> str {
 pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o: curlew.send.Options, told: Told) -> bool needs { http.Client, curlew.ws.Wire, curlew.script.Engine, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
     let all: Vec<(str, curlew.request.Request)> = []
     for n in names { all.push((n.clone(), s.load(n)?)) }
-    // What one of them finds out, the next one can need: then they go one after the other, as the list has them
-    let chained = all.find_index({ one => curlew.script.any(one.1) }).is_some()
-    if chained {
-        let turn = curlew.flow.in_turn(names, s.order())
-        all.sort_by_key({ one => turn.find_index({ n => n == one.0 }) ?? 0 })
-    }
+    // As the list has them, because what one of them finds out, a later one can need
+    let turn = curlew.flow.in_turn(names, s.order())
+    let place: std.Map<str, u64> = std.Map.new()
+    for i in 0..turn.len() { let _ = place.insert(turn[i].clone(), i) }
+    all.sort_by_key({ one => place.get(one.0) ?? 0 })
+    let steps = curlew.flow.steps([one.1.clone() for one in all])
     // One of them renews a token for all that share it. Why it fails is told by the request itself
     for one in all { if curlew.oauth.is_on(one.1) && (try curlew.oauth.plan(one.1, vars)) is .Ok(p) { let _ = (try curlew.oauth.token(s, p, o)).is_ok() } }
     if all.is_empty() { fail curlew.request.problem(if told.from.is_empty() { "Nothing is saved yet" } else { "There are no requests in \"${told.from}\"" }) }
@@ -102,7 +102,13 @@ pub fn run(s: curlew.store.Store, names: Vec<str>, vars: curlew.request.Vars, o:
     let shots: Vec<Shot> = []
     let ended = scope {
         let sending = fork {
-            std.tasks.for_n_bounded(total, if chained { 1 } else { WIDE }, { i => { let _ = done.try_send(shoot(all[i].0, s, all[i].1, shared, o)) } })
+            let from: u64 = 0
+            while from < total {
+                let to = from + 1
+                while to < total && steps[to] == steps[from] { to += 1 }
+                std.tasks.for_n_bounded(to - from, WIDE, { n => { let _ = done.try_send(shoot(all[from + n].0, s, all[from + n].1, shared, o)) } })
+                from = to
+            }
         }
         let ended = try {
             for i in 1..total + 1 {

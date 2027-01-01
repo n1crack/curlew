@@ -213,14 +213,7 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
     let ended = scope {
         // Requests of different tabs don't wait for each other
         let ear = fork { listen(waker) }
-        let w1 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
-        let w2 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
-        let w3 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
-        let w4 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
-        let w5 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
-        let w6 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
-        let w7 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
-        let w8 = fork { work(s, gone, says, jobs, done, waker, source, browser) }
+        let senders = fork { std.tasks.for_n_bounded(SENDERS, SENDERS, { _ => work(s, gone, says, jobs, done, waker, source, browser) }) }
         let ended = try { run(mut a, mut d, s, fd, files, desk, mut poller, gone, says, jobs, done, options, automatic)? }
         std.sync.Channel.close(jobs)
         http.ClientReactorCtrl.cancel_all()
@@ -228,14 +221,7 @@ priv fn converse(move a: App, move d: Display, s: curlew.store.Store, fd: std.os
         // A request over a connection of our own can't be called back, and nobody waits for it any more
         if ended.is_ok() && (a.state is .Sending || a.others_wait()) { std.sys.Process.exit(0) }
         std.tasks.Task.join_ok(move ear)
-        std.tasks.Task.join_ok(move w1)
-        std.tasks.Task.join_ok(move w2)
-        std.tasks.Task.join_ok(move w3)
-        std.tasks.Task.join_ok(move w4)
-        std.tasks.Task.join_ok(move w5)
-        std.tasks.Task.join_ok(move w6)
-        std.tasks.Task.join_ok(move w7)
-        std.tasks.Task.join_ok(move w8)
+        std.tasks.Task.join_ok(move senders)
         ended
     }
     ended?
@@ -739,9 +725,9 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     }
                     .Cookies => s.save_cookies(a.cookies) catch { curlew.request.Problem { text } => a.say(text) },
                     .Chart => {
-                        // What one of them finds out, the next one can need
-                        let chained = if a.sweep.same is .Some(one) { curlew.script.any(one) } else { a.sweep.shots.find_index({ one => curlew.script.any(s.load(one.name) ?? curlew.request.Request {}) || curlew.oauth.is_on(s.load(one.name) ?? curlew.request.Request {}) }).is_some() }
-                        a.charted(chained)
+                        let all: Vec<curlew.request.Request> = []
+                        for one in a.sweep.shots { all.push(if a.sweep.same is .Some(r) { r.clone() } else { s.load(one.name) ?? curlew.request.Request {} }) }
+                        a.charted(curlew.flow.steps(all))
                     }
                     .Shoot(n) => {
                         if n >= a.sweep.done.len() { continue }

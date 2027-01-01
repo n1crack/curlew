@@ -81,7 +81,7 @@ pub fn App.landing(a: App) -> Option<Landing> {
             let b = Branch { ..a.branches[i].clone() }
             let by = p.1 - y
             let open = b.folder && i + 1 < a.branches.len() && a.branches[i + 1].depth > b.depth
-            to = Landing { under: parent(b.key()), y, x: a.row_left(b) - 14 }
+            to = Landing { under: parent(b.key()), y, x: a.row_left(b) - SIGN_W }
             if by < (if b.folder { 8i64 } else { 13 }) { to.next = b.key() } else if b.folder && (by < 18 || open) {
                 to = Landing { under: b.name.clone(), onto: true }
             } else {
@@ -105,9 +105,14 @@ pub fn App.land(mut a: App) {
 
 // ---------------------------------------------------------------- names
 
-/// Where a row's text starts.
+/// How far what is in a folder stands to the right of it.
+pub const INDENT: i64 = 16
+/// From a row's icon to its text.
+pub const SIGN_W: i64 = 22
+
+/// Where a row's text starts. Its icon is before it, and a folder's arrow before that.
 pub fn App.row_left(a: App, b: Branch) -> i64 {
-    a.layout().rail.x + (if a.branches.find_index({ one => one.folder }).is_none() { 10i64 } else { 24 }) + b.depth * 12
+    a.layout().rail.x + (if a.branches.find_index({ one => one.folder }).is_none() { 10i64 } else { 22 }) + SIGN_W + b.depth * INDENT
 }
 
 /// The list, with everything in it: names are typed there.
@@ -486,5 +491,20 @@ test "saving never asks for a name" {
     for one in [("https://x.dev/orders/1042?a=/b", "orders"), ("google.com", "google.com"), ("{{host}}/users/{{id}}", "users"), ("http://localhost:3000/", "localhost"), ("{{host}}", "request"), ("https://10.0.0.1/", "10.0.0.1"), (":3000", "request")] {
         assert name_from(one.0) == one.1
         curlew.store.check_name(name_from(one.0))?
+    }
+}
+
+test "the dots of a row open its menu" {
+    let a = App { w: 1200, h: 760, names: [("orders/add", "POST", "")] }
+    a.grow()
+    let (first, _) = a.rail_rows()
+    let r = a.layout().rail
+    for row in 0i64..2 {
+        let (x, y) = (r.x + r.w - 20, first + row * 26 + 13)
+        a.moved(x, y)
+        a.pressed(x, y, 1, Mods {})
+        a.released()
+        assert !a.menu.is_empty() && a.shut.is_empty() && a.carry.is_none()
+        a.menu.clear()
     }
 }

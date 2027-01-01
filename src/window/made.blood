@@ -200,6 +200,7 @@ pub fn App.made(a: App) -> Made {
     // As in `Request.filled`, and what the library says about any other body
     if !body.is_empty() && !names.contains("content-type") { all.push(("Content-Type", if curlew.request.looks_like_json(body) { "application/json" } else { "application/octet-stream" }, false)) }
     own.append_move(all)
+    let body = if type_name(heads, body) == "JSON" { curlew.request.without_notes(body) } else { body }
     let cut = std.num.min(body.len(), MOST_SHOWN)
     while cut < body.len() && !std.text.is_char_boundary(body, cut) { cut -= 1 }
     Made { first: "$word ${full[..end]}${if path.starts_with("/") { path } else { "/$path" }}", heads: own, body: "${a.with_values(body[..cut])}${if cut < body.len() { "\n…" } else { "" }}" }

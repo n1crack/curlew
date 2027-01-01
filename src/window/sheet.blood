@@ -55,13 +55,16 @@ pub fn trouble_in(text: str, known: Vec<str>, env: str) -> Option<(u64, str)> {
         // A variable stands for a value of the same length
         let plain = [b for b in std.bytes.of_str(body)]
         for v in vars_in(body) { for i in v.0..v.1 { plain[i] = '1' } }
+        for n in curlew.request.notes_in(body) { for i in n.0..n.1 { plain[i] = ' ' } }
         let _ = std.json.Doc.parse(std.text.from_utf8_lossy(plain)) catch {
-            std.json.Bad { at: spot, expected, .. } => return .Some((text.len() - body.len() + std.num.min(spot, std.text.trim_end(body).len() - 1), "Not valid JSON. Expected $expected"))
+            std.json.Bad { at: spot, expected, .. } => return .Some((text.len() - body.len() + std.num.min(spot, std.text.trim_end(body).len() - 1), "Not valid JSON. Expected ${if expected == "str" { "text in double quotes" } else { expected }}"))
         }
     }
     if first.1.is_empty() && !rest.trim().is_empty() { return .Some((0, "The address is missing")) }
     if sets { return .None }
+    let notes = if type_name(heads, body) == "JSON" { curlew.request.notes_in(body) } else { [] }
     for v in vars_in(text) {
+        if notes.find_index({ n => v.0 >= text.len() - body.len() + n.0 && v.0 < text.len() - body.len() + n.1 }).is_some() { continue }
         // What is switched off needs no value
         if v.0 < text.len() - body.len() && text[(text[..v.0].rfind("\n") ?? 0)..].trim().starts_with("#") { continue }
         let name = text[v.0 + 2..v.1 - 2].trim().clone()
@@ -164,6 +167,8 @@ priv fn with_field(body: str, item: curlew.items.Item) -> str fails { curlew.req
     let own = "${std.json.encode(item.key)}: $value"
     if !body.trim().is_empty() {
         let other = curlew.request.problem("The body isn't a JSON object. Edit it on the left")
+        // Written again, it would lose them
+        if curlew.request.looks_like_json(body) && !curlew.request.notes_in(body).is_empty() { fail curlew.request.problem("The body has comments. Add ${item.key} there yourself") }
         if !body.trim().starts_with("{") { fail other }
         let _ = std.json.Doc.parse(body) catch { std.json.Bad { .. } => fail other }
         let bytes = std.bytes.of_str(body)
@@ -214,6 +219,8 @@ test "what is wrong is found, and where" {
     let .Some(bad) = trouble_in("POST x\n\n{\"a\": }", known, "") else { assert false; return }
     assert bad.0 == 14
     assert trouble_in("POST x\n\n{\"a\": 1", known, "").is_some()
+    assert trouble_in("POST x\n\n{\"a\": 1, // {{m}}\n/* \"b\" */ \"c\": 2\n// \"d\"\n}", known, "").is_none()
+    assert (try placed("a=1", "\n{} // b")).is_err()
     let .Some(bad) = trouble_in("GET x/{{m}}", known, "dev") else { assert false; return }
     assert bad.0 == 6 && bad.1 == "m has no value in dev"
 }

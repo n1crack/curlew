@@ -202,12 +202,12 @@ curlew window users/add       # a saved one
 
 Type an address and press Enter. That's all a request needs; the rest is there when you want it.
 
-- **Edit in parts or as text.** Parameters, headers, authorization and body each have a page. `</>` shows the same request as the text of its file.
+- **Edit in parts or as text.** Parameters, headers, authorization and body each have a page. "Table" and "Text" switch between those and the same request as the text of its file.
 - **See what goes out.** Beside the answer, "Request" shows exactly what will be sent, with the variables filled in. Redirects are followed, and each step is listed.
 - **Type it all in one line.** After the address you can add the same items as on the command line, like `name=Ada`. Tab adds one, Enter adds it and sends.
 - **Tabs.** Each has its own request and answer. What was open is back the next time you open the window, also what you hadn't saved. One click in the list shows a request in a slanted tab that the next click takes over; a double click, a change or sending keeps it open.
 - **Folders.** `Ctrl S` saves at once under a name made from the address. `F2` or a right-click changes a name. Drag requests and folders into the order you like.
-- **Send a whole folder at once.** "Send all" shows a square for each answer, so you see at a glance which one failed.
+- **Send a whole folder at once.** "Send all" shows how each answer was, so you see at a glance which one failed. A script that ends with `return response.json().id === 7` decides itself what counts as good.
 - **One history.** It also lists what your terminal and your agent sent, the moment they send it.
 - **Live answers.** Server-sent events appear one by one. `Esc` stops them and keeps what came.
 - **Answers as you need them.** The name over an answer opens a list: a web page as Markdown, its links or its HTML, JSON as received, or only the data you pick. `Alt X` picks.
@@ -215,6 +215,7 @@ Type an address and press Enter. That's all a request needs; the rest is there w
 - **How fast?** "Repeat this request" sends it 20, 100 or 500 times and draws how long the answers took.
 - **You keep your place.** History, variables, cookies and settings open over the tab you're in. `Esc` or "Back" brings you back to it.
 - **Scripts in JavaScript.** The Script part has a box for what runs before the request and one for what runs on its answer, with suggestions from the last answer.
+- **Comments in JSON.** `// like this` or `/* this */`. They are saved with the request and left out when it's sent. `Ctrl /` turns lines into comments and back.
 - **Variables where you need them.** Select a part of an address, a header or a body, right-click, and turn it into a variable of the environment you choose.
 - **Sign in with OAuth 2.** The Auth part has a button for it, and says how long the token lasts.
 - **WebSocket.** Type a `wss://` address and connect. What you send and what comes stand in one list.
@@ -372,6 +373,8 @@ curlew test users/ --junit report.xml     # a folder, with a report for your CI 
 ```
 
 It prints what was different and exits with 1 if anything was. A request without expectations passes with any answer below 400. A status can be `2xx` or a list like `200, 404`. Headers and values in a JSON body can be compared with `==`, `!=`, `<`, `>`, `<=`, `>=`, `contains`, `exists` and `missing`, and `.length` counts a list. `# Expect-Body: contains text` looks at the whole body.
+
+For anything else there is a script: `# After: return response.json().items.length > 3`. `false` counts as failed.
 
 ## From Postman and OpenAPI
 

@@ -99,7 +99,7 @@ priv fn on(first: bool) -> u64 { if first { 0 } else { 1 } }
 pub fn App.settings(a: App) -> Vec<Setting> {
     let out: Vec<Setting> = [
         Setting { name: "Theme", note: "The colours of the window", choices: ["System", "Dark", "Light"], on: if a.system { 0 } else { 1 + on(a.dark) } },
-        Setting { name: "Requests", note: "Edit them in parts, or as the text of their file", choices: ["Parts", "Text"], on: on(a.grid) },
+        Setting { name: "Requests", note: "Edit them as a table, or as the text of their file", choices: ["Table", "Text"], on: on(a.grid) },
         Setting { name: "Long lines", note: "In an answer that is wider than the window", choices: ["Wrap", "Run on"], on: on(a.wrap) },
         Setting { name: "Redirects", note: "When an answer points to another address", choices: ["Follow", "Stop"], on: on(a.follow) },
         Setting { name: "New versions", note: "Look for one once a day, and show a button here and below", choices: ["Look", "Don't"], on: on(a.looks) },

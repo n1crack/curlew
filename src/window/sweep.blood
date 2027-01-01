@@ -12,8 +12,9 @@ pub struct Sweep {
     next: u64 = 0
     out: u64 = 0
     count: u64 = 0
-    /// How many go at once.
+    /// How many go at once, and which ones may: those with the same number.
     wide: u64 = 0
+    steps: Vec<u64> = []
     /// Answers for an older round are for nobody.
     round: u64 = 0
     started: u64 = 0
@@ -27,14 +28,16 @@ pub const TIMES: [u64; 3] = [20, 100, 500]
 pub const SWEEP_TIMES: u64 = 10
 const SPREAD_H: i64 = 212
 
-/// Whether they go one after the other, because a script in one of them can set what the next one needs.
-/// Then they go in the order of the list.
-pub fn App.charted(mut a: App, chained: bool) {
-    a.sweep.wide = if chained { 1 } else { AT_ONCE }
+/// They go in the order of the list; `steps` are those of `flow.blood`.
+pub fn App.charted(mut a: App, steps: Vec<u64>) {
+    a.sweep.wide = if a.sweep.same.is_some() { AT_ONCE } else { SENDERS - 1 }
+    a.sweep.steps = steps.clone()
     a.feed_sweep()
 }
 
-/// One of the window's eight senders stays free for the request on show.
+/// What sends requests beside the window. One of them stays free for the request on show.
+const SENDERS: u64 = 33
+/// One request again and again is there to measure it, and a crowd would only measure the crowd.
 const AT_ONCE: u64 = 7
 const SQUARE: i64 = 16
 /// Numbers of the jobs, apart from those of the tabs: the round, then the place in it.
@@ -108,6 +111,8 @@ pub fn App.start_sweep(mut a: App, only_safe: bool) {
 
 priv fn App.feed_sweep(mut a: App) {
     while a.sweep.out < a.sweep.wide && a.sweep.next < a.sweep.shots.len() {
+        let n = a.sweep.next
+        if a.sweep.out > 0 && n < a.sweep.steps.len() && a.sweep.steps[n] != a.sweep.steps[n - 1] { return }
         a.effects.push(.Shoot(a.sweep.next))
         a.sweep.next += 1
         a.sweep.out += 1
@@ -146,11 +151,18 @@ pub fn App.bad_shots(a: App) -> Vec<u64> { [i for i in 0..a.sweep.done.len() if 
 
 priv fn App.squares(a: App) -> i64 { std.num.max((std.num.min(620, a.w - 24) - 28) / SQUARE, 1) }
 
-/// Rows of squares, and how many bad ones have a line.
+/// Whether every request has its own line, with its square at its start. In a large folder only the bad ones get one.
+pub fn App.sweep_lists(a: App) -> bool { a.sweep.same.is_none() && a.sweep.shots.len().to_i64() <= (a.h - 190) / 26 }
+
+/// The requests that have a line.
+pub fn App.sweep_listed(a: App) -> Vec<u64> { if a.sweep_lists() { [i for i in 0..a.sweep.shots.len()] } else { a.bad_shots() } }
+
+/// Rows of squares, and how many requests have a line.
 /// ponytail: more than 14 rows of squares (about 500 requests) aren't drawn, only counted
 pub fn App.sweep_rows(a: App) -> (i64, u64) {
     let rows = std.num.min((a.sweep.shots.len().to_i64() + a.squares() - 1) / a.squares(), std.num.min(std.num.max((a.h - 260) / SQUARE, 1), 14))
     if a.sweep.same.is_some() { return (rows, 0) }
+    if a.sweep_lists() { return (0, a.sweep.shots.len()) }
     (rows, std.num.min(a.bad_shots().len(), std.num.max((a.h - 190 - rows * SQUARE) / 26, 0).to_u64()))
 }
 
@@ -163,6 +175,7 @@ pub fn App.sweep_box(a: App) -> Rect {
 
 pub fn App.sweep_square(a: App, i: u64) -> Rect {
     let b = a.sweep_box()
+    if a.sweep_lists() { let r = a.sweep_line(i); return rect(r.x + 15, r.y + 7, 12, 12) }
     let row = i.to_i64() / a.squares()
     if row >= a.sweep_rows().0 { return Rect {} }
     rect(b.x + 16 + i.to_i64() % a.squares() * SQUARE, b.y + 58 + row * SQUARE, 12, 12)
@@ -209,7 +222,7 @@ pub fn App.sweep_pressed(mut a: App, z: Zone) {
     }
     if n >= SWEEP_TIMES && n < SWEEP_TIMES + TIMES.len() { return a.start_repeat(TIMES[n - SWEEP_TIMES]) }
     if a.sweep.same.is_some() && n != SWEEP_STOP { return }
-    if n == SWEEP_STOP { a.close_sweep() } else if n == SWEEP_SAFE || n == SWEEP_ALL { a.start_sweep(n == SWEEP_SAFE) } else if n >= SWEEP_CELL { a.open_shot(n - SWEEP_CELL) } else if n >= SWEEP_BAD { a.open_shot(a.bad_shots()[n - SWEEP_BAD]) }
+    if n == SWEEP_STOP { a.close_sweep() } else if n == SWEEP_SAFE || n == SWEEP_ALL { a.start_sweep(n == SWEEP_SAFE) } else if n >= SWEEP_CELL { a.open_shot(n - SWEEP_CELL) } else if n >= SWEEP_BAD { a.open_shot(a.sweep_listed()[n - SWEEP_BAD]) }
 }
 
 test "a folder is sent a few at a time, and an old round counts for nothing" {
@@ -221,17 +234,19 @@ test "a folder is sent a few at a time, and an old round counts for nothing" {
     let b = a.sweep_button(SWEEP_ALL)
     a.pressed(b.x + 3, b.y + 3, 1, Mods {})
     a.effects.clear()
-    a.charted(true)
-    assert a.effects.len() == 1
-    a.charted(false)
-    assert a.effects.len() == 7 && a.sweep_place(a.sweep_job(3)) == Option.Some(3) && a.sweep_place(3).is_none()
+    a.charted([if i == 0 { 0 } else { 1 } for i in 0..20])
+    assert a.effects.len() == 1 && !a.shot_done(0, 200, 1, "", []) && a.effects.len() == 20
+    a.start_sweep(false)
+    a.effects.clear()
+    a.charted([])
+    assert a.effects.len() == 20 && a.sweep_place(a.sweep_job(3)) == Option.Some(3) && a.sweep_place(3).is_none()
     let old = a.sweep_job(0)
     a.start_sweep(true)
-    a.charted(false)
+    a.charted([])
     assert a.sweep_place(old).is_none() && a.sweep.shots.len() == 15
     for i in 0..15 { assert a.shot_done(i, 200, 1, "", if i == 4 { [curlew.checks.Check { text: "status 201", ok: false, got: "200" }] } else { [] }) == (i == 14) }
     assert !a.shot_done(3, 500, 1, "", []) && a.bad_shots() == [4] && a.sweep.ended > 0
-    let r = a.sweep_line(0)
+    let r = a.sweep_line(4)
     a.effects.clear()
     a.pressed(r.x + 9, r.y + 9, 1, Mods {})
     let .Load(name) = a.effects[0] else { assert false; return }

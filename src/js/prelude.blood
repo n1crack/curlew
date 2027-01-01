@@ -294,6 +294,8 @@ const PRELUDE: str = r##"// What a script can use, besides the language itself. 
       const end = async () => { for (let i = 0; i < waiting.length; i++) await waiting[i] }
       all.then(end).then(() => { if (state === "stuck") state = "done" }, failed)
     },
+    // What a script returns says whether all is well
+    judge(all) { this.follow(all.then(v => { if (typeof v === "boolean") checks.push({ text: `the script returned ${v}`, ok: v, got: "" }) })) },
     reply(told) {
       told = JSON.parse(told)
       for (const [k, v] of told.sets ?? []) { put(k, v) }

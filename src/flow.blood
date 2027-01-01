@@ -92,6 +92,44 @@ pub fn in_turn(names: Vec<str>, order: Vec<str>) -> Vec<str> {
     out
 }
 
+/// Which requests of a folder can be on their way at the same time: those with the same number, and every number waits for
+/// the ones before. What leaves a value for the others goes alone, and so does what changes something on the server when
+/// values are handed on, because then the folder is a story: make one, look at it, delete it.
+pub fn steps(all: Vec<curlew.request.Request>) -> Vec<u64> {
+    let story = all.find_index({ r => curlew.script.leaves(r) }).is_some()
+    let out: Vec<u64> = []
+    let signed: Vec<str> = []
+    let step: u64 = 0
+    let shut = false
+    for r in all {
+        let alone = story && (curlew.script.leaves(r) || !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS"))
+        if curlew.oauth.is_on(r) {
+            // The first one gets the token that the others share
+            let way = std.text.join(["${h.0}:${h.1}" for h in r.headers if curlew.request.lower(h.0).starts_with("# oauth")], "\n")
+            if !signed.contains(way) {
+                signed.push(way)
+                alone = true
+            }
+        }
+        if !out.is_empty() && (alone || shut) { step += 1 }
+        shut = alone
+        out.push(step)
+    }
+    out
+}
+
+test "only what waits for a value waits" {
+    let of = ["GET a", "GET a\n# After: env.a = 1", "GET a/{{a}}", "GET a\n# After: return env.a == 1", "DELETE a", "GET a", "GET a"]
+    let all: Vec<curlew.request.Request> = []
+    for text in of { all.push(curlew.request.parse(text)?) }
+    assert steps(all) == [0, 1, 2, 2, 3, 4, 4]
+    let _ = all.remove(1)?
+    assert steps(all) == [0, 0, 0, 0, 0, 0]
+    let own: Vec<curlew.request.Request> = []
+    for way in ["a", "a", "a", "b"] { own.push(curlew.request.parse("GET x\n# OAuth: client\n# OAuth-Client: $way")?) }
+    assert steps(own) == [0, 1, 1, 2]
+}
+
 test "a login runs first, and its token goes along" {
     provide { curlew.ws.Echo, curlew.script.Engine, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, http.Client.Stub(.empty()) } {
         let s = curlew.store.Store { root: "/p", state: "/s" }

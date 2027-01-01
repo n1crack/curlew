@@ -555,7 +555,18 @@ pub fn App.grid_zone(a: App, x: i64, y: i64) -> Zone {
 /// Between making the request in parts and writing it as text.
 pub fn App.view_button(a: App) -> Rect {
     let r = a.seen().card
-    if r.is_empty() { r } else { rect(r.x + r.w - 38 - a.corner_w(), r.y + 7, 30, 24) }
+    if r.is_empty() { return r }
+    let w: i64 = if r.w - a.corner_w() >= WORDS_FROM { 98 } else { 60 }
+    rect(r.x + r.w - 8 - w - a.corner_w(), r.y + 6, w, 26)
+}
+
+/// A narrower request has signs for the two instead of words, so that its tabs keep their room.
+priv const WORDS_FROM: i64 = 432
+
+/// One half of it: the table, or the text.
+pub fn App.view_half(a: App, table: bool) -> Rect {
+    let r = a.view_button()
+    rect(if table { r.x } else { r.x + r.w / 2 }, r.y, r.w / 2, r.h)
 }
 
 /// At the end of the address, beside Save, only while there is something to go back to.
@@ -841,6 +852,20 @@ test "the tabs of a request stand still" {
     assert a.pane == SCRIPT && a.part == .Grid
     a.w = 700
     assert a.pane_tabs()[SCRIPT].x + a.pane_tabs()[SCRIPT].w <= a.view_button().x
+}
+
+test "the table and the text are two halves of one switch" {
+    for w in [1200i64, 960, 700] {
+        let a = App { w, h: 760, grid: true }
+        a.line = Edit.of("x.dev")
+        assert a.pane_tabs()[SCRIPT].x + a.pane_tabs()[SCRIPT].w <= a.view_button().x
+        for (table, now) in [(true, true), (false, false), (false, false), (true, true)] {
+            let r = a.view_half(table)
+            a.pressed(r.x + 5, r.y + 5, 1, Mods {})
+            a.released()
+            assert a.grid == now
+        }
+    }
 }
 
 test "a click beside the table closes its box" {

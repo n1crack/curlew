@@ -105,7 +105,70 @@ pub fn Request.add_query(mut r: Request, text: str) {
 /// Good enough to choose a Content-Type; the server decides whether it's valid.
 pub fn looks_like_json(body: str) -> bool {
     let start = std.text.trim_start(body)
+    // Comments can stand before it
+    while start.starts_with("//") || start.starts_with("/*") {
+        let end = if start.starts_with("//") { "\n" } else { "*/" }
+        let to = start.find_from(end, 2) catch { std.NotFound {} => return false }
+        start = std.text.trim_start(start[to + end.len()..])
+    }
     start.starts_with("{") || start.starts_with("[")
+}
+
+/// What stands in a JSON body only for its writer, from where to where: `// comments`, `/* comments */`, and a comma that
+/// is the last one only because what came after it is a comment now.
+pub fn notes_in(body: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if !body.contains("//") && !body.contains("/*") { return out }
+    let comma: Option<u64> = .None
+    let noted = false
+    let i: u64 = 0
+    while i < body.len() {
+        let c = body.byte(i)
+        let next = if i + 1 < body.len() { body.byte(i + 1) } else { ' ' }
+        // An address without quotes isn't JSON, but it isn't a comment either
+        if c == '/' && (next == '*' || (next == '/' && (i == 0 || body.byte(i - 1) != ':'))) {
+            let to = if next == '/' { body.find_from("\n", i) ?? body.len() } else if (try body.find_from("*/", i + 2)) is .Ok(at) { at + 2 } else { break }
+            out.push((i, to))
+            noted = true
+            i = to
+            continue
+        }
+        i += 1
+        if c <= ' ' { continue }
+        if (c == '}' || c == ']') && noted && comma is .Some(at) { out.push((at, at + 1)) }
+        comma = if c == ',' { .Some(i - 1) } else { .None }
+        noted = false
+        if c == '"' {
+            while i < body.len() && body.byte(i) != '"' { i += if body.byte(i) == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, body.len())
+        } else if c == '{' && next == '{' { i = if (try body.find_from("}}", i)) is .Ok(at) { at + 2 } else { i } }
+    }
+    out.sort_by_key({ one => one.0 })
+    out
+}
+
+/// JSON without its comments. A line that was only a comment goes with it.
+pub fn without_notes(body: str) -> str {
+    let notes = notes_in(body)
+    if notes.is_empty() { return body.clone() }
+    let out = ""
+    let at: u64 = 0
+    for n in notes {
+        out.push(body[at..n.0])
+        at = n.1
+        if at < body.len() && body.byte(at) != '\n' { continue }
+        let end = out.len()
+        while end > 0 && (out.byte(end - 1) == ' ' || out.byte(end - 1) == '\t') { end -= 1 }
+        out = out[..end].clone()
+        if (end == 0 || out.byte(end - 1) == '\n') && at < body.len() { at += 1 }
+    }
+    out.push(body[at..])
+    out
+}
+
+/// The body as it goes out: JSON without its comments, anything else as it is.
+pub fn Request.plain_body(r: Request) -> str {
+    if if r.header("content-type") is .Some(kind) { lower(kind).contains("json") } else { looks_like_json(r.body) } { without_notes(r.body) } else { r.body.clone() }
 }
 
 // ---------------------------------------------------------------- file format
@@ -221,7 +284,7 @@ pub fn expand(s: str, vars: Vars) -> str fails { Problem } {
 }
 
 pub fn Request.filled(r: Request, vars: Vars) -> Request fails { Problem } {
-    let out = Request { method: r.method.clone(), url: full_url(expand(r.url, vars)?), body: expand(r.body, vars)?, any: curlew.secure.takes_any(r), proxy: expand(r.header(curlew.proxy.LINE) ?? "", vars)?, two: curlew.secure.wants_two(r) }
+    let out = Request { method: r.method.clone(), url: full_url(expand(r.url, vars)?), body: expand(r.plain_body(), vars)?, any: curlew.secure.takes_any(r), proxy: expand(r.header(curlew.proxy.LINE) ?? "", vars)?, two: curlew.secure.wants_two(r) }
     if r.body.is_empty() && r.header(curlew.upload.BODY_FILE) is .Some(file) { out.file = expand(file, vars)? }
     for h in r.headers {
         if h.0.starts_with("#") { continue }
@@ -245,6 +308,22 @@ test "a name and a password become base64 on their way out" {
     assert r.header("x-a") == Option.Some("Basic a:b")
     assert Request { url: "x.dev", body: "{}" }.filled(v)?.header("content-type") == Option.Some("application/json")
     assert Request { url: "x.dev", body: "{}", headers: [("content-type", "text/plain")] }.filled(v)?.headers.len() == 1
+}
+
+test "JSON can have comments, which stay here" {
+    for (body, sent) in [
+        ("{\n  // who\n  \"a\": \"http://x//y\", // \"b\"\n  /* \"c\": 1,\n  */\n  \"d\": [1, /* two */ 2]\n}", "{\n  \"a\": \"http://x//y\",\n  \"d\": [1,  2]\n}"),
+        ("// first\n{\"a\": \"\\\"//\"} // last", "{\"a\": \"\\\"//\"}"), ("{\n  \"a\": 1,\n  // \"b\": 2\n}", "{\n  \"a\": 1\n}"), ("{\"a\": {{n}}, // {{gone}}\n\"b\": 2}", "{\"a\": 7,\n\"b\": 2}"),
+        ("{\"a\": 1,}", "{\"a\": 1,}"), ("[x](http://y)", "[x](http://y)"), ("{\"a\": 1 /* open", "{\"a\": 1 /* open"), ("/* ş */[]", "[]"), ("hi // you", "hi // you"),
+    ] {
+        let v = Vars {}
+        v.set("n", "7")
+        assert Request { url: "x.dev", body: body.clone() }.filled(v)?.body == sent
+        assert Request { body: sent.clone() }.plain_body() == sent
+    }
+    let text = Request { url: "x.dev", body: "{} // a", headers: [("Content-Type", "text/plain")] }
+    assert text.filled(Vars {})?.body == "{} // a"
+    assert looks_like_json("/* a */ // b\n [1]") && !looks_like_json("// a") && !looks_like_json("/* {")
 }
 
 test "a request survives its file format" {

@@ -46,6 +46,14 @@ test("is fast", () => expect(response.time).to.be.below(300))
 
 A check fails when its function returns `false` or throws. `curlew test` counts the checks and can write a JUnit report.
 
+For a single check, `return` is enough. `true` is good, `false` counts as failed, in "Send all" and in `curlew test`:
+
+```js
+return response.json().status === "packed"
+```
+
+"Send all" and `curlew test` send up to 32 requests at the same time. A request whose script sets a variable or runs another request goes alone, in the order of the list, so that the ones after it have the value. In such a folder everything that isn't a `GET`, `HEAD` or `OPTIONS` goes alone, too. Scripts that only read and check don't slow anything down.
+
 ## Sign a request
 
 ```js

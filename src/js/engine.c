@@ -39,7 +39,7 @@ typedef struct Run {
     size_t body_len;
     char *out;
     size_t out_len;
-    int started;
+    int started, returns;
 } Run;
 
 /* ---------------------------------------------------------------- checksums */
@@ -264,6 +264,29 @@ static void keep_out(Run *r, JSValue v) {
     JS_FreeValue(r->ctx, v);
 }
 
+/* Reads the script, and runs it unless `flags` say not to. One with a `return` of its own is the inside of a function, on the same lines */
+static JSValue start(Run *r, int flags) {
+    static const char open[] = "(async()=>{", shut[] = "\n})()";
+    JSContext *ctx = r->ctx;
+    JSValue v = JS_Eval(ctx, r->script, r->script_len, "script", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_ASYNC | flags);
+    if (!JS_IsException(v)) return v;
+    JSValue e = JS_GetException(ctx), text = JS_GetPropertyStr(ctx, e, "message");
+    const char *why = JS_ToCString(ctx, text);
+    r->returns = why && strstr(why, "return not in a function");
+    if (why) JS_FreeCString(ctx, why);
+    JS_FreeValue(ctx, text);
+    char *all = r->returns ? malloc(r->script_len + sizeof open + sizeof shut) : NULL;
+    if (!all) return JS_Throw(ctx, e);
+    JS_FreeValue(ctx, e);
+    size_t n = sizeof open - 1;
+    memcpy(all, open, n);
+    memcpy(all + n, r->script, r->script_len);
+    memcpy(all + n + r->script_len, shut, sizeof shut);
+    v = JS_Eval(ctx, all, n + r->script_len + sizeof shut - 1, "script", JS_EVAL_TYPE_GLOBAL | flags);
+    free(all);
+    return v;
+}
+
 static void begin(Run *r, const char *prelude) {
     JSContext *ctx = r->ctx;
     JSValue make = JS_Eval(ctx, prelude, strlen(prelude), "curlew", JS_EVAL_TYPE_GLOBAL);
@@ -272,8 +295,8 @@ static void begin(Run *r, const char *prelude) {
     for (int i = 0; i < 2; i++) JS_FreeValue(ctx, args[i]);
     JS_FreeValue(ctx, make);
     if (JS_IsException(r->host)) return;
-    JSValue all = JS_Eval(ctx, r->script, r->script_len, "script", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_ASYNC);
-    JS_FreeValue(ctx, JS_IsException(all) ? call(r, "failed", JS_GetException(ctx)) : call(r, "follow", all));
+    JSValue all = start(r, 0);
+    JS_FreeValue(ctx, JS_IsException(all) ? call(r, "failed", JS_GetException(ctx)) : call(r, r->returns ? "judge" : "follow", all));
 }
 
 /* One step: from the start, or from the answer of a request, to the end or to the next request */
@@ -303,7 +326,7 @@ static void check(Run *r, const char *prelude) {
     open_engine(r);
     if (!r->ctx) return;
     r->end = seconds() + 1;
-    JSValue v = JS_Eval(r->ctx, r->script, r->script_len, "script", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue v = start(r, JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(v)) {
         JSValue e = JS_GetException(r->ctx);
         JSValue line = JS_GetPropertyStr(r->ctx, e, "stack"), text = JS_GetPropertyStr(r->ctx, e, "message");
