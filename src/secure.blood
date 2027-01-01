@@ -11,12 +11,14 @@ pub const ANY: str = "Curlew-Any-Certificate"
 pub const TWO: str = "Curlew-Http2"
 /// A method that the library doesn't have.
 pub const METHOD: str = "Curlew-Method"
+/// The answer goes straight on to somewhere else, so it takes a way that copies less.
+pub const STRAIGHT: str = "Curlew-Straight"
 
 /// The same wishes in a request's file: `# Certificate: any` and `# HTTP: 2`.
 pub const CERTIFICATE: str = "# Certificate"
 pub const HTTP: str = "# HTTP"
 
-pub fn is_own(name: str) -> bool { [ANY, TWO, METHOD, curlew.proxy.HEADER].find_index({ n => std.text.eq_ignore_ascii_case(n, name) }).is_some() }
+pub fn is_own(name: str) -> bool { [ANY, TWO, METHOD, STRAIGHT, curlew.proxy.HEADER].find_index({ n => std.text.eq_ignore_ascii_case(n, name) }).is_some() }
 
 pub fn takes_any(r: curlew.request.Request) -> bool { curlew.request.lower((r.header(CERTIFICATE) ?? "").trim()) == "any" }
 pub fn wants_two(r: curlew.request.Request) -> bool { (r.header(HTTP) ?? "").trim().starts_with("2") }
@@ -116,7 +118,7 @@ fn dial(host: str, port: u16, until: u64) -> std.os.Fd needs { std.sys.Net, std.
 }
 
 /// How to get to a server.
-pub struct How { any: bool = false, old: bool = false, two: bool = false, proxy: Option<curlew.proxy.Proxy> = Option.None, tunnel: bool = true }
+pub struct How { any: bool = false, old: bool = false, two: bool = false, proxy: Option<curlew.proxy.Proxy> = Option.None, tunnel: bool = true, straight: bool = false }
 
 /// A line to the server, through the proxy when there is one.
 priv fn reach(u: http.Url, how: How, until: u64) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.RequestError } {
@@ -162,6 +164,7 @@ pub fn connect(u: http.Url, how: How, until: u64) -> (curlew.tls12.Talk, bool) n
     let plain = !(u.scheme is .Https)
     if plain || !(how.any || how.old) {
         let fd = reach(u, how, until)?
+        if plain && how.straight { return (curlew.tls12.plain(move fd) catch { std.sys.IoError { kind, .. } => fail http.RequestError.Connect { detail: kind.message() } }, false) }
         if plain {
             let sock = http.Socket.from_fd(move fd) catch { std.sys.IoError { kind, .. } => fail http.RequestError.Connect { detail: kind.message() } }
             // Nobody can ask here, so the user has to know
@@ -362,6 +365,15 @@ priv fn Open.more(mut o: Open) -> bool needs { std.sys.Net, std.sys.Poll, std.sy
 
 priv fn Open.short(o: Open) -> http.ClientError { failed(o.method, o.url, .BodyRead { detail: "the server hung up before the answer was complete" }) }
 
+/// What came, as it is when all of it fits: a large answer isn't copied once more.
+priv fn Open.part(mut o: Open, most: u64) -> std.bytes.Bytes {
+    if o.rest.len() <= most { return std.mem.replace(mut o.rest, std.bytes.Bytes.new()) }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(o.rest.view_range(0, most))
+    o.rest.consume(most)
+    out
+}
+
 /// The next piece of the body, as soon as there is any.
 priv fn Open.read(mut o: Open, most: u64) -> http.ClientBodyChunk needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
     let out = std.bytes.Bytes.new()
@@ -376,9 +388,8 @@ priv fn Open.read(mut o: Open, most: u64) -> http.ClientBodyChunk needs { std.sy
         .Empty => done = true,
         .Sized { len } => {
             if len > 0 && o.rest.is_empty() && !o.more()? { fail o.short() }
-            let n = std.num.min(std.num.min(len, most), o.rest.len())
-            out.push_bytes(o.rest.view_range(0, n))
-            o.rest.consume(n)
+            out = o.part(std.num.min(len, most))
+            let n = out.len()
             o.framing = .Sized { len: len - n }
             done = len == n
         }
@@ -388,9 +399,7 @@ priv fn Open.read(mut o: Open, most: u64) -> http.ClientBodyChunk needs { std.sy
                 if !o.talk.ended { fail o.short() }
                 done = true
             }
-            let n = std.num.min(most, o.rest.len())
-            out.push_bytes(o.rest.view_range(0, n))
-            o.rest.consume(n)
+            out = o.part(most)
         }
         .Chunked => {
             while out.is_empty() && !o.chunks.is_done() {
@@ -432,8 +441,8 @@ pub layer Secure(proxies: curlew.proxy.Proxies): http.Client needs { http.Client
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
         let .Ok(u) = try http.parse_url(req.url) else { return http.Client.open(req)? }
         let own = if req.headers.get(curlew.proxy.HEADER) is .Some(text) { text } else { "" }
-        let how = How { any: req.headers.contains(ANY), two: req.headers.contains(TWO), proxy: curlew.proxy.pick(proxies, own, u) catch { curlew.request.Problem { text } => fail failed(req.method, req.url, .Connect { detail: text }) } }
-        if how.two || how.proxy.is_some() || req.headers.contains(METHOD) { return alone(cap, state, req, u, how)? }
+        let how = How { any: req.headers.contains(ANY), two: req.headers.contains(TWO), straight: req.headers.contains(STRAIGHT) && !req.headers.contains(TWO), proxy: curlew.proxy.pick(proxies, own, u) catch { curlew.request.Problem { text } => fail failed(req.method, req.url, .Connect { detail: text }) } }
+        if how.two || how.proxy.is_some() || req.headers.contains(METHOD) || (u.scheme is .Http && how.straight) { return alone(cap, state, req, u, how)? }
         if u.scheme is .Http {
             if !how.any && own.is_empty() { return http.Client.open(req)? }
             let q = req.clone()

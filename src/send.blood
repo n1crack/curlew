@@ -11,6 +11,8 @@ pub struct Options {
     max_bytes: u64 = 67_108_864
     /// Somebody watches: events may come for longer than the time limit.
     live: bool = false
+    /// The body only passes through.
+    straight: bool = false
 }
 
 /// A redirect that was followed: its status, and the address that gave it.
@@ -136,6 +138,7 @@ priv fn prepared(r: curlew.request.Request, o: Options) -> http.ClientRequest fa
     if r.any { q = q.with_header(curlew.secure.ANY, "1")? }
     if curlew.request.is_custom(r.method) { q = q.with_header(curlew.secure.METHOD, r.method)? }
     if r.two { q = q.with_header(curlew.secure.TWO, "1")? }
+    if o.straight && r.raw.is_empty() && r.body.is_empty() { q = q.with_header(curlew.secure.STRAIGHT, "1")? }
     if !r.proxy.is_empty() { q = q.with_header(curlew.proxy.HEADER, r.proxy)? }
     q
 }
@@ -315,7 +318,7 @@ priv fn once(r: curlew.request.Request, o: Options, each: (Answer, [u8]) -> bool
 /// The answer that comes back has no body, only its size.
 pub fn stream(r: curlew.request.Request, o: Options) -> Answer needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { curlew.request.Problem, std.sys.IoError } {
     let trouble: Option<std.sys.IoError> = Option.None
-    let a = receive(with_cookies(r), o, { _, data => std.sys.Stdio.write_out_or_broken_pipe(data) catch { e => {
+    let a = receive(with_cookies(r), Options { straight: true, ..o }, { _, data => std.sys.Stdio.write_out_or_broken_pipe(data) catch { e => {
         trouble = .Some(e.clone())
         false
     } } })?

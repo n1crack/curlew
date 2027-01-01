@@ -43,7 +43,7 @@ for key, (field, title, unit) in CHARTS.items():
 
 # The same numbers as Markdown tables, on standard output
 everything = json.load(open(sys.argv[1]))
-TITLES = {"get": "GET, small JSON", "post": "POST, small JSON", "start": "Start and exit (`--version`)", "big": "GET, 50 MB to a pipe", "pretty": "GET, 1 MB of JSON, formatted and coloured in a terminal"}
+TITLES = {"get": "GET, small JSON", "post": "POST, small JSON", "start": "Start and exit (`--version`)", "big": "GET, 50 MB to `/dev/null`", "pretty": "GET, 1 MB of JSON, formatted and coloured in a terminal"}
 for case, title in TITLES.items():
     print(f"\n### {title}\n\n| | Time | Peak memory | CPU time | Runs |\n|---|---:|---:|---:|---:|")
     for n, r in sorted(everything[case].items(), key=lambda x: x[1]["ms"]):

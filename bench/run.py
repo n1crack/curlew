@@ -182,7 +182,7 @@ def main():
     out, rows = {}, []
     for case, title in TITLES.items():
         if a.only and case not in a.only: continue
-        runs = {"start": 60, "get": 60, "post": 60, "big": 9, "pretty": 15}[case]
+        runs = {"start": 60, "get": 60, "post": 60, "big": 40, "pretty": 15}[case]
         if a.quick: runs = max(3, runs // 5)
         cmds = {n: [p, *(x.replace("{u}", url).replace("{h}", home) for x in TOOLS[n][case])] for n, p in paths.items() if case in TOOLS[n]}
         run = in_terminal if case == "pretty" else piped

@@ -48,7 +48,7 @@ We made Curlew and we made this test, so don't take our word for it: [run it you
 | Newman (Postman) | 530 ms | 131 MB | 646 ms | 7 |
 | Bruno CLI | 1,199 ms | 216 MB | 1,729 ms | 7 |
 
-### GET, 50 MB to a pipe
+### GET, 50 MB to `/dev/null`
 
 | | Time | Peak memory | CPU time | Runs |
 |---|---:|---:|---:|---:|

@@ -512,6 +512,21 @@ class Commands(Base):
     def test_stdin_body(self):
         self.assertEqual(self.echo(self.at + "/echo", "-d", "@-", stdin="çay".encode())["body"], "çay")
 
+    def test_a_download_that_is_cut_or_stops_fails(self):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            def answer():
+                for stops in (False, True):
+                    c, _ = server.accept()
+                    with c:
+                        c.recv(4096)
+                        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 300000\r\n\r\n" + b"x" * 200000)
+                        if stops: c.recv(1)  # until the other side gives up
+            threading.Thread(target=answer, daemon=True).start()
+            for words in ("the server hung up before the answer was complete", "timed out"):
+                got = subprocess.run([PROGRAM, "--timeout", "1", f"http://127.0.0.1:{server.getsockname()[1]}/"], env={**os.environ, "CURLEW_HOME": self.home, "NO_PROXY": "*"}, capture_output=True, text=True, timeout=20)
+                self.assertEqual((got.returncode, len(got.stdout)), (1, 200000))
+                self.assertIn(words, got.stderr)
+
     def test_large_and_encoded_bodies_arrive_whole(self):
         self.assertEqual(self.run_it(self.at + "/big").stdout, BIG)
         self.assertEqual(self.run_it(self.at + "/gzip").stdout, b"unpacked")

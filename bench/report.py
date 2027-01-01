@@ -35,7 +35,7 @@ def ordered(case, by="ms", of=got): return sorted(of[case].items(), key=lambda i
 
 page = ROOT / "docs/BENCHMARKS.md"
 text = page.read_text()
-for heading, case in (("### GET, small JSON", "get"), ("### POST, small JSON", "post"), ("### Start and exit", "start"), ("### GET, 50 MB to a pipe", "big"), ("### GET, 1 MB of JSON", "pretty")):
+for heading, case in (("### GET, small JSON", "get"), ("### POST, small JSON", "post"), ("### Start and exit", "start"), ("### GET, 50 MB to `/dev/null`", "big"), ("### GET, 1 MB of JSON", "pretty")):
     text = replace(text, heading, [row(n, [f"{show(v['ms'])} ms", f"{show(v['mb'])} MB", f"{show(v['cpu_ms'])} ms", str(v["runs"])], 2) for n, v in ordered(case)])
 if "benchexec" in got:
     b = got["benchexec"]
