@@ -106,13 +106,13 @@ pub fn App.land(mut a: App) {
 // ---------------------------------------------------------------- names
 
 /// How far what is in a folder stands to the right of it.
-pub const INDENT: i64 = 16
+pub const INDENT: i64 = 20
 /// From a row's icon to its text.
 pub const SIGN_W: i64 = 22
 
-/// Where a row's text starts. Its icon is before it, and a folder's arrow before that.
+/// Where a row's text starts. Its icon is before it.
 pub fn App.row_left(a: App, b: Branch) -> i64 {
-    a.layout().rail.x + (if a.branches.find_index({ one => one.folder }).is_none() { 10i64 } else { 22 }) + SIGN_W + b.depth * INDENT
+    a.layout().rail.x + 10 + SIGN_W + b.depth * INDENT
 }
 
 /// The list, with everything in it: names are typed there.

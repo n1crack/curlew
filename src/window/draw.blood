@@ -335,33 +335,25 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
         if b.folder {
             let shut = a.shut.find_index({ f => f == b.name }).is_some()
             if to is .Some(to) && to.onto && to.under == b.name { c.outline(rect(r.x + 4, y + 1, r.w - 12, 24), 4, 1, t.accent) } else if a.hover == .Folder(i) || b.key() == doomed { c.fill(rect(r.x, y, r.w, 26), t.select) }
-            a.draw_guides(mut c, t, b, y)
-            let (cx, cy) = (left - SIGN_W - 13, y + 13)
-            if shut {
-                c.stroke(cx + 2, cy - 4, cx + 6, cy, t.muted)
-                c.stroke(cx + 6, cy, cx + 2, cy + 4, t.muted)
-            } else {
-                c.stroke(cx, cy - 2, cx + 4, cy + 2, t.muted)
-                c.stroke(cx + 4, cy + 2, cx + 8, cy - 2, t.muted)
-            }
-            folder_sign(mut c, left - SIGN_W, y + 5, !shut, a.color_of(b.name[..b.name.find("/") ?? b.name.len()].clone(), t))
+            a.draw_guides(mut c, t, i, y)
+            folder_sign(mut c, t, left - SIGN_W, y + 5, !shut)
             // An empty one looks like an open one; a shut one doesn't show how much there is
             let many = curlew.batch.names_in([n.0.clone() for n in a.names], b.name).len()
             let note = if many == 0 { "empty" } else if shut { "$many" } else { "" }
             let nw = c.width(.Small, note)
             if a.hover == .Folder(i) { row_dots(mut c, t, right, y) } else { let _ = c.text(.Small, right - 12 - nw, y + 5, note, t.muted) }
-            let _ = c.text(.Mono, left, y + 2, c.cut(.Mono, own, right - 22 - nw - left), t.text)
+            let _ = c.text(.Text, left, y + 3, c.cut(.Text, own, right - 22 - nw - left), t.text)
             continue
         }
         let method = a.names[b.at].1.clone()
         let open = b.name == a.name
         if open || a.hover == .Saved(b.at) || b.name == doomed { c.fill(rect(r.x, y, r.w, 26), t.select) }
         if open { c.fill(rect(r.x, y, 3, 26), t.bill) }
-        a.draw_guides(mut c, t, b, y)
+        a.draw_guides(mut c, t, i, y)
         page_sign(mut c, left - SIGN_W, y + 5, if open { t.text } else { t.muted })
         let mw = c.width(.Small, method)
         if a.hover == .Saved(b.at) { row_dots(mut c, t, right, y) } else { let _ = c.text(.Small, right - 12 - mw, y + 5, method, t.method(method)) }
-        let x = c.text(.Mono, left, y + 2, c.cut(.Mono, own, right - 26 - mw - left), t.text)
+        let x = c.text(.Text, left, y + 3, c.cut(.Text, own, right - 26 - mw - left), t.text)
         if open && a.edited() { c.round(rect(x + 6, y + 10, 6, 6), 3, t.bill) }
     }
     if to is .Some(to) && !to.onto { c.fill(rect(to.x, to.y - 1, right - 10 - to.x, 2), t.accent) }
@@ -371,14 +363,23 @@ priv fn App.draw_rail(a: App, mut c: Canvas, t: Theme, l: Layout) {
 /// Opens the menu of the row under the pointer, which a right-click opens, too.
 priv fn row_dots(mut c: Canvas, t: Theme, right: i64, y: i64) { for i in 0i64..3 { c.round(rect(right - 27 + i * 6, y + 12, 3, 3), 1, t.text) } }
 
-/// A line under each folder that a row is in.
-priv fn App.draw_guides(a: App, mut c: Canvas, t: Theme, b: Branch, y: i64) {
-    let left = a.row_left(b) - SIGN_W - 9
-    for n in 0i64..b.depth { c.fill(rect(left - n * INDENT - INDENT, y, 1, 26), t.line) }
+/// A line under the icon of each folder that a row is in, which shows on the chosen row, too. It keeps a little off
+/// the folder above it and off what comes after.
+priv fn App.draw_guides(a: App, mut c: Canvas, t: Theme, i: u64, y: i64) {
+    let b = Branch { ..a.branches[i].clone() }
+    let above = if i > 0 { a.branches[i - 1].depth } else { 0 }
+    let below = if i + 1 < a.branches.len() { a.branches[i + 1].depth } else { 0 }
+    for n in 0i64..b.depth {
+        let top = if above <= n { 2i64 } else { 0 }
+        let end = if below <= n { 22i64 } else { 26 }
+        c.fill(rect(a.row_left(b) - SIGN_W + 7 - (b.depth - n) * INDENT, y + top, 1, end - top), t.edge)
+    }
 }
 
-priv fn folder_sign(mut c: Canvas, x: i64, y: i64, open: bool, ink: u32) {
-    for p in if open { [(1i64, 13i64, 1i64, 3i64), (1, 3, 6, 3), (6, 3, 8, 5), (8, 5, 13, 5), (13, 5, 13, 7), (1, 13, 4, 7), (4, 7, 16, 7), (16, 7, 13, 13), (13, 13, 1, 13)] } else { [(1i64, 13i64, 1i64, 3i64), (1, 3, 6, 3), (6, 3, 8, 5), (8, 5, 15, 5), (15, 5, 15, 13), (15, 13, 1, 13), (1, 13, 1, 13), (1, 13, 1, 13), (1, 13, 1, 13)] } { c.stroke(x + p.0, y + p.1, x + p.2, y + p.3, ink) }
+/// A folder; an open one shows its front.
+priv fn folder_sign(mut c: Canvas, t: Theme, x: i64, y: i64, open: bool) {
+    if open { for n in 0i64..5 { c.fill(rect(x + 4 - n / 2, y + 8 + n, 11, 1), t.edge) } }
+    for p in if open { [(2i64, 13i64, 1i64, 12i64), (1, 12, 1, 4), (1, 4, 2, 3), (2, 3, 5, 3), (5, 3, 7, 5), (7, 5, 12, 5), (12, 5, 13, 6), (13, 6, 13, 7), (4, 7, 15, 7), (4, 7, 2, 13), (15, 7, 13, 13), (13, 13, 2, 13)] } else { [(2i64, 13i64, 1i64, 12i64), (1, 12, 1, 4), (1, 4, 2, 3), (2, 3, 5, 3), (5, 3, 7, 5), (7, 5, 12, 5), (12, 5, 13, 6), (13, 6, 13, 12), (13, 12, 12, 13), (12, 13, 2, 13), (2, 13, 2, 13), (2, 13, 2, 13)] } { c.stroke(x + p.0, y + p.1, x + p.2, y + p.3, t.muted) }
 }
 
 /// A sheet with its corner folded.
@@ -562,7 +563,6 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
         if i == PARAMS || i == HEADERS { let _ = c.text(.Small, end + 5, r.y + 11, if std.text.char_count(note) > 2 { "99" } else { note }, t.muted) } else if !note.is_empty() { c.round(rect(end + 5, r.y + 15, 6, 6), 3, t.green) }
         if on { c.fill(rect(b.x + 9, r.y + 35, end - b.x - 9, 2), t.bill) }
     }
-    if !a.grid { let _ = c.text(.Text, r.x + 15, r.y + 9, "Request", t.text) }
     // The parts or the text, and which of them shows
     c.round(a.view_button(), 5, t.side)
     for table in [true, false] {
@@ -570,11 +570,6 @@ priv fn App.draw_card(a: App, mut c: Canvas, t: Theme, l: Layout) {
         let on = a.grid == table
         if on { c.round(v.inset(2), 4, t.select) }
         let ink = if on || a.hover == .GridButton(table) { t.text } else { t.muted }
-        if v.w > 40 {
-            let word = if table { "Table" } else { "Text" }
-            let _ = c.text(.Text, v.x + (v.w - c.width(.Text, word)) / 2, v.y + 3, word, ink)
-            continue
-        }
         let (x, y) = (v.x + v.w / 2 - 8, v.y + 5)
         if table {
             c.outline(rect(x + 1, y + 2, 14, 12), 2, 1, ink)

@@ -202,7 +202,7 @@ curlew window users/add       # a saved one
 
 Type an address and press Enter. That's all a request needs; the rest is there when you want it.
 
-- **Edit in parts or as text.** Parameters, headers, authorization and body each have a page. "Table" and "Text" switch between those and the same request as the text of its file.
+- **Edit in parts or as text.** Parameters, headers, authorization and body each have a page. The two icons at the top right switch between those and the same request as the text of its file.
 - **See what goes out.** Beside the answer, "Request" shows exactly what will be sent, with the variables filled in. Redirects are followed, and each step is listed.
 - **Type it all in one line.** After the address you can add the same items as on the command line, like `name=Ada`. Tab adds one, Enter adds it and sends.
 - **Tabs.** Each has its own request and answer. What was open is back the next time you open the window, also what you hadn't saved. One click in the list shows a request in a slanted tab that the next click takes over; a double click, a change or sending keeps it open.

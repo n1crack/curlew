@@ -556,12 +556,8 @@ pub fn App.grid_zone(a: App, x: i64, y: i64) -> Zone {
 pub fn App.view_button(a: App) -> Rect {
     let r = a.seen().card
     if r.is_empty() { return r }
-    let w: i64 = if r.w - a.corner_w() >= WORDS_FROM { 98 } else { 60 }
-    rect(r.x + r.w - 8 - w - a.corner_w(), r.y + 6, w, 26)
+    rect(r.x + r.w - 68 - a.corner_w(), r.y + 6, 60, 26)
 }
-
-/// A narrower request has signs for the two instead of words, so that its tabs keep their room.
-priv const WORDS_FROM: i64 = 432
 
 /// One half of it: the table, or the text.
 pub fn App.view_half(a: App, table: bool) -> Rect {

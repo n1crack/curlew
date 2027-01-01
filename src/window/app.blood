@@ -526,15 +526,10 @@ pub const TOOLS: u64 = 3
 pub fn App.tool_rect(a: App, i: u64) -> Rect {
     let r = a.seen().card
     if r.is_empty() || i >= TOOLS || a.page != .Request { return Rect {} }
-    let end = r.x + r.w - a.corner_w()
-    if a.grid && i < 2 {
-        return if a.pane != SIGN_IN + i { Rect {} } else { rect(r.x + 8, r.y + 41, 110, 24) }
-    }
-    if a.grid && i == 2 { return Rect {} }
-    if a.grid { return Rect {} }
+    if a.grid { return if i == 2 || a.pane != SIGN_IN + i { Rect {} } else { rect(r.x + 8, r.y + 41, 110, 24) } }
     let wide: [i64; 3] = [84, 84, 30]
-    let x = end - 12 - a.view_button().w
-    for n in i..TOOLS { x -= wide[n] + if n > i { 2 } else { 0 } }
+    let x = r.x + 8
+    for n in 0..i { x += wide[n] + 2 }
     rect(x, r.y + 7, wide[i], 24)
 }
 
