@@ -108,8 +108,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class Base(unittest.TestCase):
-    def wait_for(self, check, what):
-        for _ in range(300):
+    def wait_for(self, check, what, tries=300):
+        for _ in range(tries):
             try:
                 got = check()
                 if got: return got
@@ -957,6 +957,19 @@ class Window(Base):
         s = self.window()
         s.press("Ctrl", "Shift", "c")
         self.assertIn("/echo", s.copied())
+
+    def test_window_has_many_senders_only_when_it_needs_them(self):
+        os.makedirs(f"{self.home}/requests/f")
+        for i in range(24): pathlib.Path(self.home, f"requests/f/{i:02}.req").write_text(f"GET http://127.0.0.1{self.at}/slow\n")
+        s = self.window("f/00")
+        threads = f"/proc/{s.program.pid}/task"
+        if os.path.exists(threads): self.assertLess(len(os.listdir(threads)), 16)
+        s.press("Alt", "s")
+        start = time.monotonic()
+        s.press("Enter")
+        self.wait_for(lambda: self.run_it("history").stdout.count(b"/slow") == 24, "all of the folder", 1000)
+        # Three seconds each, and one more or two for those that this small server lets in late. Eight at a time take nine
+        self.assertLess(time.monotonic() - start, 7.5)
 
     def test_window_makes_a_request_in_parts(self):
         os.remove(self.home + "/window")
