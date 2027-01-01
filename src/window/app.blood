@@ -473,10 +473,7 @@ pub fn App.layout(a: App) -> Layout {
     if a.page != .Request {
         // Everything between the bar and the footer
         let y = 56 + a.strip_h()
-        // With room to spare it keeps off the edges; the room grows with the window, so nothing jumps
-        let all = w - cx - 12
-        let air = std.num.max(std.num.min((all - 720) / 4, 48), 0)
-        let card = rect(cx + air, y, all - 2 * air, h - 36 - y)
+        let card = rect(cx, y, w - cx - 12, h - 36 - y)
         return Layout {
             docked, rail, rail_to: if rail.is_empty() { if w >= NARROW { DOCK } else { 0 } } else { rail.x + rail.w }, left: cx, edge: w, stacked: false,
             rail_button: if w >= NARROW { Rect {} } else { rect(if a.bird { 44 } else { 8 }, 14, 28, 28) },

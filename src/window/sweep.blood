@@ -8,14 +8,14 @@ pub struct Sweep {
     shots: Vec<curlew.batch.Shot> = []
     asked: Vec<curlew.request.Request> = []
     done: Vec<bool> = []
-    /// The next one to send, and how many are on their way.
+    /// Who can go together, by `turns.blood`; the next one to send, in which turn; and how many are on their way.
+    turns: Vec<Vec<u64>> = []
+    turn: u64 = 0
     next: u64 = 0
     out: u64 = 0
     count: u64 = 0
-    /// How many go at once, and which ones may: those with the same number.
+    /// How many go at once.
     wide: u64 = 0
-    steps: Vec<u64> = []
-    line: Vec<u64> = []
     /// Which of them set a variable last.
     last: std.Map<str, u64> = std.Map.new()
     /// Answers for an older round are for nobody.
@@ -31,11 +31,9 @@ pub const TIMES: [u64; 3] = [20, 100, 500]
 pub const SWEEP_TIMES: u64 = 10
 const SPREAD_H: i64 = 212
 
-/// They go in the order of the list; `steps` are those of `flow.blood`.
-pub fn App.charted(mut a: App, steps: Vec<u64>) {
+pub fn App.charted(mut a: App, turns: Vec<Vec<u64>>) {
     a.sweep.wide = if a.sweep.same.is_some() { AT_ONCE } else { SENDERS - 1 }
-    a.sweep.steps = steps.clone()
-    a.sweep.line = curlew.flow.line_up(steps)
+    a.sweep.turns = [t.clone() for t in turns]
     a.feed_sweep()
 }
 
@@ -114,11 +112,14 @@ pub fn App.start_sweep(mut a: App, only_safe: bool) {
 }
 
 priv fn App.feed_sweep(mut a: App) {
-    while a.sweep.out < a.sweep.wide && a.sweep.next < a.sweep.shots.len() {
-        let n = a.sweep.next
-        let line = a.sweep.line.clone()
-        if a.sweep.out > 0 && n < line.len() && a.sweep.steps[line[n]] != a.sweep.steps[line[n - 1]] { return }
-        a.effects.push(.Shoot(if n < line.len() { line[n] } else { n }))
+    while a.sweep.out < a.sweep.wide && a.sweep.turn < a.sweep.turns.len() {
+        if a.sweep.next == a.sweep.turns[a.sweep.turn].len() {
+            if a.sweep.out > 0 { return }
+            a.sweep.turn += 1
+            a.sweep.next = 0
+            continue
+        }
+        a.effects.push(.Shoot(a.sweep.turns[a.sweep.turn][a.sweep.next]))
         a.sweep.next += 1
         a.sweep.out += 1
     }
@@ -239,15 +240,15 @@ test "a folder is sent a few at a time, and an old round counts for nothing" {
     let b = a.sweep_button(SWEEP_ALL)
     a.pressed(b.x + 3, b.y + 3, 1, Mods {})
     a.effects.clear()
-    a.charted([if i == 0 { 0 } else { 1 } for i in 0..20])
+    a.charted([[0], [i for i in 1..20]])
     assert a.effects.len() == 1 && !a.shot_done(0, 200, 1, "", []) && a.effects.len() == 20
     a.start_sweep(false)
     a.effects.clear()
-    a.charted([])
+    a.charted([[i for i in 0..20]])
     assert a.effects.len() == 20 && a.sweep_place(a.sweep_job(3)) == Option.Some(3) && a.sweep_place(3).is_none()
     let old = a.sweep_job(0)
     a.start_sweep(true)
-    a.charted([])
+    a.charted([[i for i in 0..15]])
     assert a.sweep_place(old).is_none() && a.sweep.shots.len() == 15
     for i in 0..15 { assert a.shot_done(i, 200, 1, "", if i == 4 { [curlew.checks.Check { text: "status 201", ok: false, got: "200" }] } else { [] }) == (i == 14) }
     assert !a.shot_done(3, 500, 1, "", []) && a.bad_shots() == [4] && a.sweep.ended > 0

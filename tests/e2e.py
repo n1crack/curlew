@@ -219,7 +219,7 @@ class Commands(Base):
 
     def test_a_value_is_there_for_all_that_come_later(self):
         os.makedirs(self.home + "/requests/story")
-        put = lambda name, text: open(f"{self.home}/requests/story/{name}.req", "w").write(text)
+        put = lambda name, text: pathlib.Path(f"{self.home}/requests/story/{name}.req").write_text(text)
         put("00", f"GET 127.0.0.1{self.at}/echo\n# After: env.first = 'one'\n")
         for i in range(1, 40): put(f"{i:02}", f"GET 127.0.0.1{self.at}/echo?{{{{first}}}}\n# After: return response.json().path === '/echo?' + env.first\n")
         put("50", f"GET 127.0.0.1{self.at}/echo\n# After: env.first = 'two'\n")
@@ -228,8 +228,8 @@ class Commands(Base):
 
     def test_the_last_in_the_list_has_the_last_word(self):
         os.makedirs(self.home + "/requests/words")
-        for i in range(60): open(f"{self.home}/requests/words/{i:02}.req", "w").write(f"GET 127.0.0.1{self.at}/echo\n# After: env.word = '{i}'\n# After: env.own{i} = 'x'\n")
-        open(f"{self.home}/requests/words/99.req", "w").write(f"GET 127.0.0.1{self.at}/echo?{{{{word}}}}{{{{own0}}}}{{{{own59}}}}\n# After: return response.json().path === '/echo?59xx'\n")
+        for i in range(60): pathlib.Path(f"{self.home}/requests/words/{i:02}.req").write_text(f"GET 127.0.0.1{self.at}/echo\n# After: env.word = '{i}'\n# After: env.own{i} = 'x'\n")
+        pathlib.Path(f"{self.home}/requests/words/99.req").write_text(f"GET 127.0.0.1{self.at}/echo?{{{{word}}}}{{{{own0}}}}{{{{own59}}}}\n# After: return response.json().path === '/echo?59xx'\n")
         for _ in range(5): self.assertIn("61 of 61 good", self.run_it("test", "words").stdout.decode())
 
     def test_scripts_link_requests(self):

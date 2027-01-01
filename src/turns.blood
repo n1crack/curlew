@@ -1,0 +1,225 @@
+/// Which requests of a folder can be on their way together, and which one has to wait for another.
+namespace curlew.turns
+
+/// The variables that a request with its scripts reads, and the ones it sets. An empty name among the read ones stands for
+/// every variable, and whoever sets one has it among the set ones. `open` can do anything: it runs another request, or sets
+/// a variable whose name can't be told.
+priv struct Uses { reads: Vec<str> = [], sets: Vec<str> = [], open: bool = false }
+
+/// What can't be told apart counts as the worst, so that nothing goes too early.
+priv fn uses(r: curlew.request.Request) -> Uses {
+    let u = Uses {}
+    filled(mut u, "${r.url}\n${r.body}\n${std.text.join(["${h.0}\n${h.1}" for h in r.headers], "\n")}")
+    for when in [curlew.script.BEFORE, curlew.script.AFTER] { scripted(mut u, std.text.join([l.clone() for l in curlew.script.code(r, when).split("\n") if !std.text.trim_start(l).starts_with("//")], "\n")) }
+    if !u.sets.is_empty() { u.sets.push("") }
+    u
+}
+
+/// The values that are filled in. A script can put the name of one together, and then it can be any.
+priv fn filled(mut u: Uses, text: str) {
+    let at: u64 = 0
+    while (try text.find_from("{{", at)) is .Ok(from) {
+        at = from + 2
+        let name = text[at..text.find_from("}}", at) ?? text.len()].trim().clone()
+        u.reads.push(if ["'", "\"", "`", "$"].find_index({ q => name.contains(q) }).is_some() { "" } else { name })
+    }
+}
+
+priv fn scripted(mut u: Uses, code: str) {
+    let i: u64 = 0
+    while i < code.len() {
+        let from = i
+        i = word_end(code, from)
+        if i == from {
+            i += 1
+            continue
+        }
+        let rest = code[i..].clone()
+        match code[from..i] {
+            "run" | "eval" | "Function" | "globalThis" => u.open = true,
+            "environment" | "variables" | "globals" | "collectionVariables" => {
+                let call = rest[..(rest.find("(") ?? 0)].clone()
+                let name = quoted(rest[std.num.min(call.len() + 1, rest.len())..].clone())
+                match call {
+                    ".get" | ".has" => u.reads.push(name ?? ""),
+                    ".toObject" | ".replaceIn" => u.reads.push(""),
+                    ".set" | ".unset" => if name is .Some(n) { u.sets.push(n) } else { u.open = true },
+                    _ => u.open = true,
+                }
+            }
+            "env" => if member(rest) is .Some(m) {
+                let before = std.text.trim_end(code[..from])
+                while before.ends_with("(") { before = std.text.trim_end(before[..before.len() - 1]) }
+                let sign = sign_of(m.1)
+                if ["delete", "++", "--"].find_index({ w => before.ends_with(w) }).is_some() { sign = .Both }
+                if sign != .Set { u.reads.push(m.0.clone()) }
+                if sign != .Read { u.sets.push(m.0.clone()) }
+            } else { u.open = true },
+            _ => {}
+        }
+    }
+}
+
+priv fn word_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (curlew.script.is_letter(s.byte(i)) || (i > from && s.byte(i) >= '0' && s.byte(i) <= '9')) { i += 1 }
+    i
+}
+
+/// The name in `.name`, `?.name` or `["name"]`, and what follows it.
+priv fn member(text: str) -> Option<(str, str)> {
+    let s = if text.starts_with("?.") { text[1..].clone() } else { text.clone() }
+    if s.starts_with(".") {
+        let end = word_end(s, 1)
+        return if end > 1 { .Some((s[1..end].clone(), s[end..].clone())) } else { .None }
+    }
+    if !s.starts_with("[") { return .None }
+    let .Some(name) = quoted(s[1..].clone()) else { return .None }
+    let rest = after_space(s[name.len() + 3..].clone())
+    if rest.starts_with("]") { .Some((name, rest[1..].clone())) } else { .None }
+}
+
+/// A text in quotes that is all there is before the next comma or bracket.
+priv fn quoted(text: str) -> Option<str> {
+    let s = after_space(text)
+    for q in ["\"", "'"] {
+        if !s.starts_with(q) { continue }
+        let end = s.find_from(q, 1) ?? return Option.None
+        let rest = after_space(s[end + 1..].clone())
+        return if rest.starts_with(",") || rest.starts_with(")") || rest.starts_with("]") { .Some(s[1..end].clone()) } else { .None }
+    }
+    .None
+}
+
+/// Without the space and the comments at its start.
+priv fn after_space(text: str) -> str {
+    let s = std.text.trim_start(text).clone()
+    for c in [("//", "\n"), ("/*", "*/")] { if s.starts_with(c.0) { return if (try s.find_from(c.1, 2)) is .Ok(end) { after_space(s[end + c.1.len()..].clone()) } else { "" } } }
+    s
+}
+
+@derive(std.Eq, Copy)
+priv enum Sign { Read, Set, Both }
+
+/// What happens to a variable, by what stands after it.
+priv fn sign_of(after: str) -> Sign {
+    let s = after_space(after)
+    if s.starts_with("==") || s.starts_with("=>") { return .Read }
+    if s.starts_with("=") { return .Set }
+    if ["++", "--", "+=", "-=", "*=", "**=", "/=", "%=", "&=", "&&=", "|=", "||=", "^=", "??=", "<<=", ">>=", ">>>="].find_index({ w => s.starts_with(w) }).is_some() { return .Both }
+    match s[..word_end(s, 0)] { "of" | "in" => return .Both, _ => {} }
+    // In brackets, as in `[env.a, env.b] = pair`, it depends on what stands after them
+    if [")", "]", "}", ","].find_index({ w => s.starts_with(w) }).is_none() { return .Read }
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        match s.byte(i) {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                if depth == 0 { return if sign_of(s[i + 1..].clone()) == .Read { .Read } else { .Both } }
+                depth -= 1
+            }
+            '"' | '\'' | '`' => i = s.find_from(s[i..i + 1], i + 1) ?? return .Both,
+            ';' => if depth == 0 { return .Read },
+            _ => {}
+        }
+        i += 1
+    }
+    .Read
+}
+
+/// The requests of a folder, by their places in the list, in turns: those of one are on their way together, and the next one
+/// starts when they are all back.
+///
+/// Only what reads a value waits for what sets it. When values are handed on like this, the folder is a story (make one,
+/// look at it, delete it), and then what changes something on the server goes alone, in its place. Who sets a value last in
+/// the list has the last word, which `settled` sees to.
+pub fn of(all: Vec<curlew.request.Request>) -> Vec<Vec<u64>> {
+    let each = [uses(r) for r in all]
+    // Who sets a variable; `all.len()` when it's more than one
+    let setter: std.Map<str, u64> = std.Map.new()
+    for i in 0..each.len() { for n in each[i].sets { let _ = setter.insert(n.clone(), if (setter.get(n) ?? i) == i { i } else { all.len() }) } }
+    let story = false
+    for i in 0..each.len() { if each[i].open || each[i].reads.find_index({ n => (setter.get(n) ?? i) != i }).is_some() { story = true } }
+
+    let turns: Vec<Vec<u64>> = []
+    let signed: Vec<str> = []
+    // The first turn after the last one that set a variable, or read it
+    let (after_set, after_read): (std.Map<str, u64>, std.Map<str, u64>) = (std.Map.new(), std.Map.new())
+    // The first turn after the last request that went alone
+    let floor: u64 = 0
+    for i in 0..each.len() {
+        let (r, u) = (all[i].clone(), Uses { reads: each[i].reads.clone(), sets: each[i].sets.clone(), open: each[i].open })
+        let alone = u.open || (story && !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS"))
+        if curlew.oauth.is_on(r) {
+            // The first one gets the token that the others share
+            let way = std.text.join(["${h.0}:${h.1}" for h in r.headers if curlew.request.lower(h.0).starts_with("# oauth")], "\n")
+            if !signed.contains(way) {
+                signed.push(way)
+                alone = true
+            }
+        }
+        let turn = if alone { turns.len() } else { floor }
+        for n in u.reads { turn = std.num.max(turn, after_set.get(n) ?? 0) }
+        for n in u.sets { turn = std.num.max(turn, after_read.get(n) ?? 0) }
+        // What reads any variable reads this one, too
+        if !u.sets.is_empty() { turn = std.num.max(turn, after_read.get("") ?? 0) }
+        for n in u.sets { let _ = after_set.insert(n.clone(), std.num.max(turn + 1, after_set.get(n) ?? 0)) }
+        for n in u.reads { let _ = after_read.insert(n.clone(), std.num.max(turn + 1, after_read.get(n) ?? 0)) }
+        if alone { floor = turn + 1 }
+        if turn == turns.len() { turns.push([]) }
+        turns[turn].push(i)
+    }
+    turns
+}
+
+/// Of what the request at `place` set, the values that none further down the list has set already. `last` remembers who did.
+pub fn settled(mut last: std.Map<str, u64>, place: u64, sets: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for one in sets {
+        if (last.get(one.0) ?? 0) > place { continue }
+        let _ = last.insert(one.0.clone(), place)
+        out.push((one.0.clone(), one.1.clone()))
+    }
+    out
+}
+
+test "what a script does with variables" {
+    for (line, is) in [
+        ("env.a = 1", "|a"), ("env['a-b']=1", "|a-b"), ("env.a ??= 1", "a|a"), ("env.n++", "n|n"), ("--env.n", "n|n"), ("env.a **= 2", "a|a"), ("delete env.a", "a|a"), ("env.a = env.b", "b|a"), ("env.a /* now */ = 1", "|a"), ("env.a=-1", "|a"),
+        // Ways around
+        ("[env.a] = [1]", "a|a"), ("[env.a, env.b] = pair", "a,b|a,b"), ("({ x: env.a, y: [env.b] } = it)", "a,b|a,b"), ("[env.a, x = ')'] = pair", "a|a"), ("(env.a) = 1", "a|a"), ("((env.a))++", "a|a"), ("delete (env.a)", "a|a"), ("++(env.a)", "a|a"), ("for (env.a of [1]) x()", "a|a"),
+        ("pm.environment.set('a', 1)", "|a"), ("pm.globals.unset(\"a\")", "|a"), ("pm.environment.set( 'a', 1)", "|a"), ("pm.environment.set('a' + i, 1)", "|!"), ("pm.environment.set(a, 1)", "|!"), ("const e = pm.environment", "|!"),
+        ("Object.assign(env, {})", "|!"), ("for (const k in env) k", "|!"), ("await run('a')", "|!"), ("env[name] = 1", "|!"), ("env['a' + b] = 1", "|!"), ("const { env: e } = x", "|!"),
+        // Not set at all, but too much like it; that only costs time
+        ("const s = `$${env.a}=1`", "a|a"),
+        // Only reading
+        ("return response.ok", "|"), ("// puts it into env", "|"), ("return response.json().id == env.id", "id|"), ("return env?.id === '1'", "id|"), ("return env[\"a-b\"] !== env.c", "a-b,c|"), ("if (env.a <= 1) x = 2", "a|"), ("f(env.a, x => x)", "a|"), ("const all = [env.a]; x = 1", "a|"),
+        ("pm.expect(pm.variables.get('a')).to.eql(1)", "a|"), ("pm.variables.get(a)", "*|"), ("pm.variables.toObject()", "*|"), ("request.url = '{{ x }}'", "x|"), ("request.url = '{{' + x + '}}'", "*|"), ("[1].some(running => env.a)", "a|"),
+    ] {
+        let u = uses(curlew.request.Request { headers: [("# After", line.clone())] })
+        assert "$line ${std.text.join([if n.is_empty() { "*" } else { n.clone() } for n in u.reads], ",")}|${std.text.join([n.clone() for n in u.sets if !n.is_empty()], ",")}${if u.open { "!" } else { "" }}" == "$line $is"
+    }
+}
+
+priv fn turns_of(texts: Vec<str>) -> Vec<Vec<u64>> { of([curlew.request.parse(text) ?? curlew.request.Request {} for text in texts]) }
+
+test "only what reads a value waits for it" {
+    // A story keeps its order
+    assert turns_of(["GET a", "GET a\n# After: env.a = 1", "GET a/{{a}}", "GET a\n# After: return env.a == 1", "DELETE a", "GET a", "GET a"]) == [[0, 1], [2, 3], [4], [5, 6]]
+    // Nobody else reads it
+    assert turns_of(["GET a\n# After: env.a = 1", "POST a\n# After: env.a = 2", "POST a\n# After: env.b = 3; return env.b == 3"]) == [[0, 1, 2]]
+    // Pairs don't wait for other pairs
+    assert turns_of(["GET a\n# After: env.a = 1", "GET {{a}}", "GET a\n# After: env.b = 1", "GET {{b}}"]) == [[0, 2], [1, 3]]
+    // A new value doesn't come before the old one is read
+    assert turns_of(["GET {{a}}", "GET a\n# After: env.a = 1", "GET {{a}}", "GET a\n# After: env.a++", "GET a\n# After: env.a++"]) == [[0], [1], [2], [3], [4]]
+    // The one that reads any, and the one that does anything
+    assert turns_of(["GET a\n# After: env.a = 1", "GET a\n# After: pm.variables.toObject()", "GET a\n# After: env.b = 1", "GET a"]) == [[0, 3], [1], [2]]
+    assert turns_of(["GET a", "GET a\n# After: await run('b')", "GET a"]) == [[0], [1], [2]]
+    assert turns_of(["GET x\n# OAuth: client\n# OAuth-Client: a", "GET x\n# OAuth: client\n# OAuth-Client: a", "GET x\n# OAuth: client\n# OAuth-Client: b"]) == [[0], [1], [2]]
+}
+
+test "the last in the list has the last word" {
+    let last: std.Map<str, u64> = std.Map.new()
+    assert settled(mut last, 4, [("a", "4")]) == [("a", "4")] && settled(mut last, 2, [("a", "2"), ("b", "2")]) == [("b", "2")]
+}

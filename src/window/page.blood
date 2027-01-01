@@ -158,14 +158,21 @@ pub fn App.outside(mut a: App, dark: bool) {
     a.touch_all()
 }
 
-/// A choice of a setting; they stand at the right of a column that doesn't get too wide.
+/// The column of the settings, in the middle and not too wide to read across.
+priv fn App.settings_column(a: App) -> (i64, i64) {
+    let r = a.layout().card
+    let w = std.num.min(r.w - 48, 720)
+    (r.x + (r.w - w) / 2, w)
+}
+
+/// A choice of a setting; they stand at the right of the column.
 pub fn App.setting_rect(a: App, i: u64, choice: u64) -> Rect {
     let r = a.layout().card
-    let w = std.num.min(r.w - 48, 620)
+    let (x, w) = a.settings_column()
     let all = a.settings()
     let many = all[i].choices.len().to_i64()
     let row = a.setting_h()
-    rect(r.x + 24 + w - (many - choice.to_i64()) * choice_w(many), r.y + SETTINGS_TOP + i.to_i64() * row + (row - 30) / 2, choice_w(many), std.num.min(30, row - 2))
+    rect(x + w - (many - choice.to_i64()) * choice_w(many), r.y + SETTINGS_TOP + i.to_i64() * row + (row - 30) / 2, choice_w(many), std.num.min(30, row - 2))
 }
 
 /// Rows get lower in a window that isn't high, so that none is out of reach.
@@ -187,6 +194,7 @@ pub fn App.draw_settings(a: App, mut c: Canvas, t: Theme) {
     c.outline(r, 6, 1, t.line)
     let all = a.settings()
     let row = a.setting_h()
+    let (x, w) = a.settings_column()
     let old = within(mut c, r)
     for i in 0..all.len() {
         let s = a.setting_rect(i, 0)
@@ -195,9 +203,9 @@ pub fn App.draw_settings(a: App, mut c: Canvas, t: Theme) {
         // Without room for two lines the name stands alone
         let two = row >= 46
         let y = if two { s.y - 6 } else { s.y + 5 }
-        let _ = c.text(.Bold, r.x + 24, y, all[i].name, t.text)
-        if two { let _ = c.text(.Small, r.x + 24, y + 22, c.cut(.Small, all[i].note, s.x - r.x - 40), t.muted) }
-        if i > 0 { c.fill(rect(r.x + 24, s.y - (row - 30) / 2, whole.x + whole.w - r.x - 24, 1), t.line) }
+        let _ = c.text(.Bold, x, y, all[i].name, t.text)
+        if two { let _ = c.text(.Small, x, y + 22, c.cut(.Small, all[i].note, s.x - x - 16), t.muted) }
+        if i > 0 { c.fill(rect(x, s.y - (row - 30) / 2, w, 1), t.line) }
         for n in 0..all[i].choices.len() {
             let b = a.setting_rect(i, n)
             let on = all[i].on == n
@@ -280,9 +288,8 @@ test "a page hides the list of requests and gives it back, and the tabs stay in 
         for page in [Page.Variables, .Settings, .History, .Cookies] {
             a.go_page(page)
             let r = a.layout().card
-            assert a.layout().rail.is_empty() && a.tab_strip() == tabs && r.x == DOCK + 4 + 48 && r.x + r.w == a.w - 12 - 48
+            assert a.layout().rail.is_empty() && a.tab_strip() == tabs && r.x == DOCK + 4 && r.x + r.w == a.w - 12 && a.back_button().x + a.back_button().w == r.x + r.w
         }
-        // Small windows have no room to spare
         a.w = 700
         assert a.layout().card.w > 620
         a.w = 1400

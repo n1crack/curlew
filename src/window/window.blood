@@ -410,6 +410,8 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
         }
         a.code_check()
         more = !a.effects.is_empty()
+        // What a folder's scripts set is saved once for all that came back together, and before the next ones go
+        let found: Vec<(str, str)> = []
         while done.try_recv() is .Ok(r) {
             if r.id == LOOK_UP {
                 a.looked_up(r.version, r.problem)
@@ -435,8 +437,8 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
             if trip is .Some(t) {
                 judged = t.checks.clone()
                 told = std.text.join(t.said, " · ")
-                if !t.sets.is_empty() {
-                    s.keep_values(r.env, if is_sweep(r.id) && a.sweep_place(r.id) is .Some(n) { curlew.flow.settled(mut a.sweep.last, n, t.sets) } else { t.sets.clone() }) catch { curlew.request.Problem { text } => told = text.clone() }
+                if r.env == a.env && a.sweep_place(r.id) is .Some(n) { found.append_move(curlew.turns.settled(mut a.sweep.last, n, t.sets)) } else if !t.sets.is_empty() {
+                    s.keep_values(r.env, t.sets) catch { curlew.request.Problem { text } => told = text.clone() }
                     a.read_values(s)
                     if told.is_empty() { told = "${std.text.join([one.0.clone() for one in t.sets], ", ")} ${if t.sets.len() == 1 { "has" } else { "have" }} a new value" }
                 }
@@ -448,7 +450,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     .Some(answer) => {
                         // Hundreds of the same would push everything else out of the history
                         if a.sweep.same.is_none() { minding(s, a.crumbs).note(a.sweep.asked[n], answer, "window") }
-                        a.shot_done(n, answer.status, answer.ms, "", also(curlew.checks.run(a.sweep.asked[n], s.vars(r.env) ?? curlew.request.Vars {}, answer), judged), answer.us)
+                        a.shot_done(n, answer.status, answer.ms, "", also(curlew.checks.run(a.sweep.asked[n], if trip is .Some(t) { t.vars.clone() } else { s.vars(r.env) ?? curlew.request.Vars {} }, answer), judged), answer.us)
                     }
                     .None => a.shot_done(n, 0, 0, r.problem, []),
                 }
@@ -489,6 +491,10 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                 }
                 .None => if here { a.failed(r.problem) } else { a.answered_behind(i, .Failed(r.problem.clone()), curlew.send.Answer { status: 0, url: "" }, "") },
             }
+        }
+        if !found.is_empty() {
+            s.keep_values(a.env, found) catch { curlew.request.Problem { text } => a.say(text) }
+            a.read_values(s)
         }
         // Work can lead to more work, like opening a request and then sending it
         while !a.effects.is_empty() {
@@ -727,7 +733,7 @@ priv fn run(mut a: App, mut d: Display, s: curlew.store.Store, fd: std.os.Fd, fi
                     .Chart => {
                         let all: Vec<curlew.request.Request> = []
                         for one in a.sweep.shots { all.push(if a.sweep.same is .Some(r) { r.clone() } else { s.load(one.name) ?? curlew.request.Request {} }) }
-                        a.charted(curlew.flow.steps(all))
+                        a.charted(curlew.turns.of(all))
                     }
                     .Shoot(n) => {
                         if n >= a.sweep.done.len() { continue }

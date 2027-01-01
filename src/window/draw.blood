@@ -1003,7 +1003,7 @@ priv fn App.draw_message(a: App, mut c: Canvas, t: Theme, l: Layout) {
 priv fn App.draw_welcome(a: App, mut c: Canvas, t: Theme, x: i64, y: i64, room: i64) {
     if !a.history.is_empty() || a.edited() || !a.name.is_empty() { return }
     let _ = c.text(.Large, x, y, c.cut(.Large, "Press Enter to send your first request", room), t.text)
-    let _ = c.text(.Text, x, y + 34, c.cut(.Text, "The line above is ready with example.com. Or type any address.", room), t.text)
+    let _ = c.text(.Text, x, y + 34, c.cut(.Text, "example.com is ready above. Or type any address.", room), t.text)
     let _ = c.text(.Bold, x, y + 74, "Find your way", t.text)
     let rows: [(str, str); 3] = [("Ctrl P", "Saved requests, also in the list on the left"), ("Ctrl E", "Environments, also the env button"), ("Ctrl K", "Everything else, also at the bottom right")]
     for i in 0..3 {

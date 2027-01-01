@@ -490,7 +490,7 @@ python3 bench/run.py ./curlew --quick
 | `src/items.blood` | `key=value` items |
 | `src/batch.blood` | Whole folders at once, `curlew test` and its report |
 | `src/checks.blood` | What a request expects of its answer |
-| `src/script.blood`, `src/js`, `src/flow.blood` | Scripts with QuickJS, and requests that run others first |
+| `src/script.blood`, `src/js`, `src/flow.blood`, `src/turns.blood` | Scripts with QuickJS, requests that run others first, and which of a folder wait for another |
 | `src/oauth.blood`, `src/cookies.blood` | OAuth 2, cookies |
 | `src/compare.blood`, `src/repeat.blood` | `curlew diff`, `--repeat` |
 | `src/upload.blood` | Files in a request |
