@@ -9,7 +9,7 @@
 <meta property="og:title" content="Curlew: a small, fast API client">
 <meta property="og:description" content="An API client for Mac, Linux and Windows: a desktop window, a command line and an MCP server for AI agents in one 6 MB file. No account.">
 <meta property="og:url" content="https://usecurlew.com/">
-<meta property="og:image" content="https://usecurlew.com/assets/social.png?v=0.7.0">
+<meta property="og:image" content="https://usecurlew.com/assets/social.png?v=0.7.1">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta name="twitter:card" content="summary_large_image">
@@ -119,7 +119,7 @@ footer span{margin-right:auto}
     </div>
   </div>
   <div class="shot">
-    <picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png?v=0.7.0"><img src="assets/window-light.png?v=0.7.0" width="1200" height="760" alt="The Curlew window: saved requests on the left, a POST request in the middle, and its coloured JSON answer on the right."></picture>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-dark.png?v=0.7.1"><img src="assets/window-light.png?v=0.7.1" width="1200" height="760" alt="The Curlew window: saved requests on the left, a POST request in the middle, and its coloured JSON answer on the right."></picture>
     <button type="button" id="film" hidden>Watch it work</button>
   </div>
 </div>
@@ -258,8 +258,8 @@ film.hidden = false
 image.style.cursor = "pointer"
 image.onclick = film.onclick = () => {
   const play = film.textContent != "Stop"
-  image.src = play ? "assets/demo.gif?v=0.7.0-2" : still[0]
-  source.srcset = play ? "assets/demo.gif?v=0.7.0-2" : still[1]
+  image.src = play ? "assets/demo.gif?v=0.7.1" : still[0]
+  source.srcset = play ? "assets/demo.gif?v=0.7.1" : still[1]
   film.textContent = play ? "Stop" : "Watch it work"
 }
 </script>
